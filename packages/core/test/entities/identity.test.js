@@ -71,6 +71,50 @@ test('registerAdapterClaims：之前按普通账号建过档案的主人账号�
   } finally { await cleanup(); }
 });
 
+test('主人在几个入口下是同一个人（D178）：每个入口「账号 + principal」各给一条证据，挂到唯一的主人档案；只有一个入口时主人也有证据；远程访客不是主人', async () => {
+  const { core, cleanup } = await entitiesCore({ name: 'owner-multi' });
+  try {
+    const E = core.mods.entities;
+    const PR = { kind: 'principal', strength: 'config' };
+    const web = { kind: 'account', namespace: 'zweb', id: 'owner-opaque-1', verifiedBy: 'config' };
+    const qq = { kind: 'account', namespace: 'zqq', id: 'u-owner-7', verifiedBy: 'config' };
+    const ctx = (adapterId) => ({ adapterId, settingKey: `S-${adapterId}`, at: T0 });
+    const p = E.ensurePrincipal(core);
+    const evOf = (id) => core.store.all('SELECT namespace FROM identity_evidence WHERE entity_id = ? ORDER BY namespace', id).map((r) => r.namespace);
+
+    // 只有 principal 声明：认得出是主人，但主人没有任何身份证据（memory_note 的授权会因此被拒）
+    E.registerAdapterClaims(core, 'zweb', { selfClaims: [], principalClaims: [PR] });
+    assert.equal(E.resolveActor(core, { claims: [PR] }, ctx('zweb')).entityId, p);
+    assert.deepEqual(evOf(p), []);
+
+    // 「账号 + principal」：只有一个入口时主人也有证据；消息里的 actor 同样补上
+    E.registerAdapterClaims(core, 'zweb', { selfClaims: [], principalClaims: [web, PR] });
+    assert.equal(E.resolveActor(core, { claims: [web, PR] }, ctx('zweb')).entityId, p);
+    assert.deepEqual(evOf(p), ['zweb']);
+
+    // 再接上第二个入口：还是同一个主人，证据并排，不另立档案
+    E.registerAdapterClaims(core, 'zqq', { selfClaims: [], principalClaims: [qq, PR] });
+    assert.equal(E.resolveActor(core, { claims: [{ ...qq, verifiedBy: 'platform' }, PR] }, ctx('zqq')).entityId, p);
+    assert.deepEqual(evOf(p), ['zqq', 'zweb']);
+    assert.deepEqual(E.principals(core), [p], '只有一个主人');
+    // 重复调用幂等
+    E.resolveActor(core, { claims: [web, PR] }, ctx('zweb'));
+    E.registerAdapterClaims(core, 'zweb', { selfClaims: [], principalClaims: [web, PR] });
+    assert.equal(core.store.get('SELECT COUNT(*) AS n FROM identity_evidence WHERE entity_id = ?', p).n, 2);
+
+    // 盐变了（账号 id 换了）：新 id 照样挂到同一个主人上，不冲突
+    const web2 = { ...web, id: 'owner-opaque-2' };
+    assert.equal(E.resolveActor(core, { claims: [web2, PR] }, ctx('zweb')).entityId, p);
+    assert.deepEqual(E.principals(core), [p]);
+
+    // 远程访客：同一个命名空间、另一个账号、没有 principal → 不是主人
+    const visitor = E.resolveActor(core, { claims: [{ kind: 'account', namespace: 'zweb', id: 'visitor-opaque-9', verifiedBy: 'platform' }] }, ctx('zweb'));
+    assert.notEqual(visitor.entityId, p);
+    assert.equal(visitor.isPrincipal, false);
+    assert.equal(E.rightsHolder(core, visitor.entityId, p), false, '访客不会被当成主人');
+  } finally { await cleanup(); }
+});
+
 test('resolveActor：同命名空间同作用域同 id → 同一个人；不同 id → 不同的人（显示名一样也不合并）', async () => {
   const { core, cleanup } = await entitiesCore({ name: 'actor-id' });
   try {

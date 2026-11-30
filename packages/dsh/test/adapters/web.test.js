@@ -39,7 +39,13 @@ test('契约：适配器和绑定的形状；没有说话类工具（模型文�
   assert.equal(adapter.id, ADAPTER_ID);
   assert.deepEqual(validateBinding(b), { ok: true, errors: [] });
   assert.deepEqual(b.tools, []);
-  assert.deepEqual(adapter.principalClaims(), [{ kind: 'principal', strength: 'config' }]);
+  // D178：主人是「账号 + principal」（和 QQ 一样），账号让主人实体在只用 DSH 时也有身份证据
+  const pc = adapter.principalClaims();
+  assert.equal(pc.length, 2);
+  assert.deepEqual(pc[0], { kind: 'account', namespace: ADAPTER_ID, id: pc[0].id, verifiedBy: 'config' });
+  assert.deepEqual(pc[1], { kind: 'principal', strength: 'config' });
+  assert.match(pc[0].id, /\S{16,}/, '账号 id 是不透明串，不是 owner 这种字面量');
+  assert.deepEqual(adapter.principalClaims(), pc, '稳定：每次都是同一个 id');
   assert.throws(() => createWebAdapter({ salt: 'x' }), TypeError);
 });
 
@@ -121,7 +127,7 @@ test('主人的消息、她的回答、她定的提醒；别的 source.kind 不�
   const sid = adapter.ownerSettingId;
   const [u] = b.fromSessionEvent(userMsg('帮我记一下明天交报告'), sid, 'sess-1').map(ok);
   assert.equal(u.kind, 'utterance');
-  assert.deepEqual(u.actor.claims, [{ kind: 'principal', strength: 'config' }]);
+  assert.deepEqual(u.actor.claims, adapter.principalClaims(), '主人的消息带「账号 + principal」（D178）');
   assert.equal(u.addressed, 'to-her');
   assert.equal(u.visibleTo, 'participants');
   assert.deepEqual(u.sessionRef, { sessionId: 'sess-1', seq: 1 });
@@ -170,6 +176,8 @@ test('远程访客：带 principal 的消息记在「和这位访客」的场合
   assert.equal(o.actor.claims[0].kind, 'account');
   assert.equal(o.actor.claims[0].displayName, '小王');
   assert.ok(!o.actor.claims[0].id.includes(visitor.id), '账号 id 是 HMAC，不是原样');
+  assert.notEqual(o.actor.claims[0].id, adapter.principalClaims()[0].id, '访客的账号 id 不会和主人的撞上（D178）');
+  assert.ok(!o.actor.claims.some((c) => c.kind === 'principal'), '访客不带 principal');
   assert.deepEqual(sessions.rebinds, [{ sessionId: 'sess-r', settingId: o.settingId }]);
   const d = sink.described.find((x) => x.id === o.settingId);
   assert.ok(validateSettingDescriptor(d).ok);

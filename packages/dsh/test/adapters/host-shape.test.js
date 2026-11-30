@@ -291,3 +291,41 @@ test('端到端（真核心）：网页会话经宿主的会话中心和绑定�
   const s = pm.admin.list({ view: 'settings' }).items.find((x) => x.adapter === WEB_ID);
   assert.deepEqual(s.descriptor.capabilities, { preSendGate: false, canHold: false });
 });
+
+test('端到端（真核心）：只有网页适配器（没配 QQ）时主人也有身份证据，memory_note / memory_fix 不会被 trigger-no-identity 拒掉（D178）', async (t) => {
+  const later = cleanup(t);
+  const root = mkTmp('e2e-web-note');
+  later(() => rmTmp(root));
+  const dshHome = path.join(root, 'home');
+  fs.mkdirSync(dshHome, { recursive: true });
+  const dataDir = path.join(root, 'data');
+  const clock = new FakeClock(Date.UTC(2026, 10, 4, 9, 0, 0));
+  const pm = await createPersonaMemory({ dataDir, keyFile: path.join(dshHome, IDENTITY_KEY_FILE), ports: fakePorts({ clock }), startWorker: false });
+  later(() => pm.close());
+  const web = createWebAdapter(hostDeps({ dshHome, dataDir, acfg: { presets: ['her-web'] }, now: () => clock.now(), gate: (sid) => pm.modeOf(sid) !== 'off' }));
+  const unreg = pm.registerAdapter(web);
+  later(() => unreg());
+  const mkMsg = (text) => ({ id: rid('m'), role: 'user', content: [{ type: 'text', text }], source: { kind: 'user', rpcId: rid('r'), clientTimeZone: 'Asia/Shanghai' } });
+  const m1 = mkMsg('记住我下周三要去体检');
+  const claim = web.binding.claimSession({ id: 'sess-n', preset: 'her-web', header: {}, messages: [m1] });
+  const feed = (m, seq) => {
+    const ev = { type: 'user/message', data: m, seq };
+    pm.observe(web.binding.fromSessionEvent(ev, claim.settingId, 'sess-n'), { adapter: WEB_ID });
+    return web.binding.resolveFocus(ev, 'sess-n');
+  };
+  const obs1 = feed(m1, 1);
+  const percepts = () => pm.admin.list({ view: 'percepts', limit: 50 });
+  assert.ok(await waitFor(() => percepts().total >= 1));
+  const speaker = { claims: [{ kind: 'principal', strength: 'config' }] };
+  const r = await pm.note({ triggerObsId: obs1, speaker, op: 'remember', text: '下周三要去体检', evidenceQuote: '下周三要去体检' });
+  assert.equal(r.status, 'done', `只有 DSH 的主人也能记：${JSON.stringify(r)}`);
+  // 一条消息一个操作照旧
+  const again = await pm.note({ triggerObsId: obs1, speaker, op: 'remember', text: '下周三要去体检', evidenceQuote: '下周三要去体检' });
+  assert.equal(again.reason, 'one-op-per-message');
+  // 第二条消息、memory_fix 同样不再被身份证据挡住
+  const m2 = mkMsg('忘掉我下周三要去体检这件事');
+  const obs2 = feed(m2, 2);
+  assert.ok(await waitFor(() => percepts().total >= 2));
+  const f = await pm.fix({ triggerObsId: obs2, speaker, op: 'forget', target: '下周三要去体检', evidenceQuote: '忘掉我下周三要去体检' });
+  assert.notEqual(f.reason, 'trigger-no-identity');
+});

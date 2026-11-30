@@ -77,6 +77,11 @@ export function createWebAdapter(deps) {
   const label = () => (typeof cfg().principalLabel === 'string' && cfg().principalLabel.trim() ? cfg().principalLabel.trim().slice(0, 20) : '主人');
 
   const OWNER_SETTING = opaqueFrom(salt, 'dsh-web/setting', 'owner');
+  // 【D178】主人在 DSH 里的账号：一个稳定的不透明 id（盐派生，purpose 和访客的 'dsh-web/principal' 分开，访客 id 不可能撞上它）。
+  // 只有 principal 声明时主人没有任何身份证据（只用 DSH、没配 QQ 的用户）→ memory_note / memory_fix 一律被核心拒（trigger-no-identity）。
+  // 和 QQ 一样「账号 + principal」：principal 把他认到唯一的主人实体上，账号给这个实体一条 dsh-web 的证据（盐变了也只是多一条，不冲突）
+  const OWNER_ACCOUNT = Object.freeze({ kind: 'account', namespace: ADAPTER_ID, id: opaqueFrom(salt, 'dsh-web/owner', 'owner'), verifiedBy: 'config' });
+  const ownerClaims = () => [{ ...OWNER_ACCOUNT }, { ...PRINCIPAL }];
   /** 远程访客 → 场合（按访客分，不按会话分：同一位访客的几个会话记在一起）。 */
   const remotes = new Map();          // settingId → {actor, name}
   /** 会话 → 现在记在哪个场合。 */
@@ -110,7 +115,7 @@ export function createWebAdapter(deps) {
         id: OWNER_SETTING, label: `和${label()}的 DSH 聊天`, labelKind: 'description', stability: 'persistent',
         audience: { size: 2, entry: 'closed', unknownObservers: false, membersKnown: 'exact' },
         disclosure: { visibleTo: 'participants', persistence: 'logged', searchable: false, attributedToHer: true },
-        ownership: { owner: { claims: [{ ...PRINCIPAL }] }, herRole: '助理', herModerates: false, actsOnBehalfOfPrincipal: true },
+        ownership: { owner: { claims: ownerClaims() }, herRole: '助理', herModerates: false, actsOnBehalfOfPrincipal: true },
         capabilities: { preSendGate: false, canHold: false },
         attending: true,
       };
@@ -157,7 +162,7 @@ export function createWebAdapter(deps) {
     if (ev.type === 'user/message') {
       const src = isRecord(msg.source) ? msg.source : {};
       if (src.kind === 'user') {
-        let actor = { claims: [{ ...PRINCIPAL }] };
+        let actor = { claims: ownerClaims() };
         if (isRecord(src.principal) && src.principal.kind !== 'owner') {
           const r = remoteOf(src.principal, !peek);
           actor = r.actor;
@@ -292,7 +297,7 @@ export function createWebAdapter(deps) {
     },
     /** 一对一：她和对方。 */
     async members(id) {
-      if (id === OWNER_SETTING) return [{ self: true, claims: [] }, { claims: [{ ...PRINCIPAL }] }];
+      if (id === OWNER_SETTING) return [{ self: true, claims: [] }, { claims: ownerClaims() }];
       const r = remotes.get(id);
       return r ? [{ self: true, claims: [] }, r.actor] : null;
     },
@@ -319,7 +324,7 @@ export function createWebAdapter(deps) {
       const names = list(cfg().selfNames).map((n) => n.trim().slice(0, 30)).filter(Boolean).slice(0, 16);
       return names.map((name) => ({ kind: 'display-name', name, observedAt: now() }));
     },
-    principalClaims: () => [{ ...PRINCIPAL }],
+    principalClaims: () => ownerClaims(),
     /** 网页的场合不能挂起（canHold:false）。 */
     async onHoldDecision(_token, approve) { log.warn('web.hold.unsupported', { approve: !!approve }); },
     binding,
