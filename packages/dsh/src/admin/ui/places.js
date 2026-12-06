@@ -3,6 +3,8 @@
 // 一个开关（设计说明 8.3 第 3 条）：用现有的 setting.mode、setting.remember 两个动作组合，不加新动作（映射在 logic.planSwitch，测试直接调）：
 //   开 = 模式开 + 记这里开；关 = 模式关。展开的细项里：跟着默认（去掉这个场合的覆盖）、只想起不记新的（模式开 + 记这里关）、改名、属性（只读）。
 //   两个动作之间失败了一个：把已经做了的那一步退回去，重新读一遍显示真实的状态，并说清楚。
+// 展开的细项最上面（有的话）列「她在这里守着的规矩」（D179）：她学到的、群里的人说的、群公告里的、你认可过的，每条能看到原文和来源；
+//   她学到的和你认可过的能撤下（settingRule.revoke，走确认框），群公告来的不能（公告还在就会再出现）。「待处理」里的「新规矩」卡片指到这里。
 // 关掉一个场合：延迟提交，提示条写清后果并带「撤销」。新场合的默认（和你一对一 / 封闭的群 / 公开场合）在「设置 · 基本」里改，这里只读地显示。
 // 样式在 places.css，类名带 plc- 前缀。
 Rugu.define('places', (R) => {
@@ -115,6 +117,21 @@ Rugu.define('places', (R) => {
     const restriction = f.kind === 'strict' ? 'strict' : f.kind === 'soft' ? 'soft' : 'none';
     return { kind: 'disclosure', target, value: { restriction, ...(deny.length ? { deny } : {}) }, ...(note ? { note } : {}) };
   }
+  /** 一个场合现在生效的规矩（她学到的、群公告里的、你认可过的；视图 places 的 settingRules，新的在前）。 */
+  const rulesOfPlace = (d, key) => (d.settingRules?.items ?? []).filter((x) => x.settingKey === key);
+  const RULE_LIMIT = { strict: '别提', soft: '最多说个大概' };
+  /** 一条场合规矩 → 页面上的几句话：规矩原文、松紧和点名的人、哪儿来的、能不能撤（群公告来的不能：撤了公告还在就会再出现）。 */
+  function ruleLine(d, r) {
+    const who = nameOf(d, r.authorEntityId);
+    const names = (ids) => (ids ?? []).map((id) => nameOf(d, id) ?? '一个人');
+    const deny = names(r.deny);
+    const allow = r.allow ? names(r.allow) : [];
+    const limit = [RULE_LIMIT[r.restriction] ?? (r.info ? '只是场合的说明，不限制什么' : null), deny.length ? `别告诉${deny.join('、')}` : null, allow.length ? `只能告诉${allow.join('、')}` : null].filter(Boolean);
+    const from = r.source === 'adapter-notes' ? (who ? `${who}写在群公告里的` : '场合自己的说明（群公告）')
+      : r.source === 'owner' ? `你认可过的${who ? `（最早是${who}提的）` : ''}`
+        : who ? `${who}说的，她记成了规矩` : '她自己从这里的经历里总结的';
+    return { text: String(r.text ?? '').trim() || '（没有文字）', limit, from, at: r.at ?? null, learned: r.source === 'learned', revocable: r.source !== 'adapter-notes' && r.revocable !== false };
+  }
   /** 属性的一句话（只读）：几个人、谁能进、谁看得到、留不留存、她是什么身份。 */
   const ENTRY = { closed: '封闭的', invite: '邀请才能进', open: '谁都能进' };
   const VIS = { participants: '只有你们俩看得到', members: '成员看得到', anyone: '谁都看得到' };
@@ -149,7 +166,7 @@ Rugu.define('places', (R) => {
     return `她所在的群里每个人说的话都会被记下，${keep}；群友不知道的，请你告诉他们。`;
   }
 
-  const logic = { classOf, defaultMode, stateOf, planSwitch, planFollow, planRecall, runSteps, ruleText, ruleBody, attrsText, titleOf, groupsOf, noticeText, CLASS };
+  const logic = { classOf, defaultMode, stateOf, planSwitch, planFollow, planRecall, runSteps, ruleText, ruleBody, rulesOfPlace, ruleLine, attrsText, titleOf, groupsOf, noticeText, CLASS };
 
   // ════════════════════════════════════════════════════════════════════════
   // 页面
@@ -220,7 +237,8 @@ Rugu.define('places', (R) => {
     const rc = p.reception ?? {};
     const open = S.open.has(p.key);
     const lastLine = rc.state === 'never' ? '还没收到过消息' : rc.state === 'quiet' ? '现在收不到' : rc.lastAt ? `最近一条 ${fmt.when(rc.lastAt, d.now)}` : null;
-    const meta = R.metaLine(h('span', { class: `plc-st ${st.status}` }, st.text), lastLine);
+    const nRules = rulesOfPlace(d, p.key).length;
+    const meta = R.metaLine(h('span', { class: `plc-st ${st.status}` }, st.text), lastLine, nRules ? `${nRules} 条规矩` : null);
     const toggle = h('button', { type: 'button', class: 'btn btn-ghost btn-sm btn-icon plc-exp', 'aria-expanded': String(open), 'aria-controls': `plc-d-${p.key}`,
       'aria-label': `「${t.name}」的更多设置`, title: '更多设置', 'data-focus': `exp-${p.key}`,
       onclick: () => { if (S.open.has(p.key)) S.open.delete(p.key); else S.open.add(p.key); draw(`exp-${p.key}`); } }, icon('down', 16));
@@ -241,7 +259,11 @@ Rugu.define('places', (R) => {
     swR.dataset.focus = `rc-${p.key}`;
     const rc = p.reception ?? {};
     const facts = [attrsText(p), rc.percepts > 0 ? `收到 ${rc.percepts} 条` : null, p.adapter === 'dsh-web' && rc.sessions > 0 ? `接上过 ${rc.sessions} 个对话` : null].filter(Boolean).join(' · ');
+    const rl = rulesOfPlace(d, p.key);
     return h('div', { class: 'plc-detail', id: `plc-d-${p.key}` }, h('div', { class: 'form' },
+      rl.length ? R.frow({ title: `她在这里守着的规矩（${rl.length} 条）`, stack: true, cls: 'plc-rules',
+        hint: '她在这个场合说话、想起事情时都按这些办。有的是她自己从经历里总结的，有的是群里的人说的、写在群公告里的；不合适的撤下来。',
+        control: h('div', { class: 'plc-rulelist' }, rl.map((r) => ruleItem(d, r))) }) : null,
       R.frow({ title: '跟着默认走', cls: 'sw', right: true, control: swF,
         hint: `默认：${CLASS[st.cls]}${st.def === 'live' ? '在记' : '不记'}。关掉以后这里单独设定，默认改了也不跟着变。` }),
       R.frow({ title: '只想起，不记新的', cls: 'sw', right: true, control: swR,
@@ -251,6 +273,29 @@ Rugu.define('places', (R) => {
         control: btn(t.unnamed ? '起个名字' : '改名', { size: 'sm', disabled: ro, title: ro ? RO : null, onclick: () => rename(p) }) }),
       h('div', { class: 'frow plc-facts' }, h('div', { class: 'ftext' }, h('div', { class: 'ftitle' }, '这个场合'), h('div', { class: 'fhint' }, facts),
         (rc.state === 'never' || rc.state === 'quiet') && rc.reason ? h('div', { class: 'fhint plc-warn' }, rc.reason) : null))));
+  }
+
+  /** 一条规矩：原文、松紧和点名的人、哪儿来的、什么时候；能撤的带「撤下…」。 */
+  function ruleItem(d, r) {
+    const v = ruleLine(d, r);
+    const b = v.revocable ? btn('撤下…', { size: 'sm', disabled: d.readOnly, title: d.readOnly ? RO : null, onclick: () => revokeRule(d, r) }) : null;
+    if (b) b.dataset.focus = `rr-${r.settingKey}-${r.version}`;
+    return h('div', { class: 'plc-rule' },
+      h('div', { class: 'plc-rule-main' }, h('div', { class: 'plc-rule-text' }, v.text),
+        R.metaLine(v.limit.length ? v.limit.join('，') : null, v.from, v.at != null ? fmt.when(v.at, d.now) : null, v.revocable ? null : '来自群公告，要改得在群里改')),
+      b);
+  }
+  /** 撤下一条规矩：撤了就回不去（要恢复，只能等有人再说一次、或她再学到一次），所以走确认框，确认后立即提交。 */
+  async function revokeRule(d, r) {
+    const v = ruleLine(d, r);
+    const yes = await R.confirmSimple({ title: '撤下这条规矩', okText: '撤下',
+      text: `撤下以后，她在「${clip(placeOf(d, r.settingKey), 14)}」不再按这条办：「${clip(v.text, 40)}」。撤下了就回不去${v.learned ? '；她以后要是又从这里的经历里学到类似的，会再写一条新的，并在「待处理」里告诉你' : ''}。` });
+    if (!yes) return;
+    try {
+      const res = await act('settingRule.revoke', { settingKey: r.settingKey, version: r.version });
+      R.toast(res?.applied ? '这条规矩撤下了' : res?.reason === 'from-notice' ? '这条来自群公告，撤不掉：公告还在就会再出现' : '这条已经不在生效了');
+    } catch (e) { R.toast(R.errorText(e), { tone: 'bad' }); return; }
+    reloadQuiet();
   }
 
   /** 主开关。开：立即做（两步），失败了退回去并说清；关：延迟提交，提示条写清后果、带「撤销」。 */

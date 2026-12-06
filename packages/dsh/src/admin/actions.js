@@ -319,6 +319,19 @@ export function createActions(deps) {
     'memory.restore': { parse: (b) => ({ ref: opaque(onlyKeys(b, ['action', 'ref']).ref, 'ref') }), run: (p) => { pm.admin.restore(p.ref); return {}; } },
     // 解除一条她在守的叮嘱（D113，「分寸」页）：只认 discretion.explicitLimit 认的条目
     'limit.relax': { parse: (b) => ({ ref: opaque(onlyKeys(b, ['action', 'ref']).ref, 'ref') }), run: (p) => ({ applied: !!pm.admin.relaxLimit(p.ref)?.applied }) },
+    // 撤下一条场合规矩（D179，「场合」里展开的细项）：只认她学到的和主人认可过的；群公告来的、已经不在生效的返回 applied: false 和原因
+    'settingRule.revoke': {
+      parse: (b) => {
+        onlyKeys(b, ['action', 'settingKey', 'version']);
+        return { settingKey: opaque(b.settingKey, 'settingKey'), version: posInt(b.version, 'version') };
+      },
+      run: (p) => {
+        settingByKey(p.settingKey);   // 没有这个场合：404
+        if (typeof pm.admin.revokeSettingRule !== 'function') throw unavailable('撤下场合的规矩');
+        const r = pm.admin.revokeSettingRule(p.settingKey, p.version);
+        return { applied: !!r?.applied, ...(r?.reason ? { reason: r.reason } : {}) };
+      },
+    },
     'memory.purge': {
       parse: (b) => {
         onlyKeys(b, ['action', 'refs', 'alsoBackups']);

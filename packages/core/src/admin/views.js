@@ -413,6 +413,28 @@ const VIEWS = {
     const { limit, offset } = pageArgs(core, q);
     return { items: all.slice(offset, offset + limit), total: all.length, next: nextOf(offset, limit, all.length) };
   },
+  /**
+   * 「场合的规矩」（D179，管理页「场合」展开的细项）：每个场合现在生效的规矩（active、没被取代、来源没撤下）：哪个场合、哪一版、文字、
+   * 松紧（none / soft / strict）、点名的人（allow / deny）、来源（adapter-notes 群公告 / learned 她学到的 / owner 主人认可的）、
+   * 谁说的、权限、什么时候；info = 只是场合的说明（不限制什么）。revocable = 主人能撤（群公告来的不行：撤了公告也会再贴回来）。
+   * 可以按 settingKey、source 筛；admin.revokeSettingRule 撤下。
+   */
+  settingRules(core, q) {
+    const where = ["t.status = 'active'", 't.superseded_at IS NULL', 't.withdrawn_at IS NULL'];
+    const params = [];
+    if (typeof q.settingKey === 'string') { where.push('t.setting_key = ?'); params.push(q.settingKey); }
+    if (typeof q.source === 'string') { where.push('t.source = ?'); params.push(q.source); }
+    return paged(core, q, {
+      from: 'setting_rules t', where, params, order: 't.at DESC, t.version DESC',
+      map: (r) => {
+        const rule = j(r.rule_json, {});
+        const ids = (a) => (Array.isArray(a) ? a.filter((x) => Number.isSafeInteger(x)) : []);
+        return { settingKey: r.setting_key, version: r.version, text: String(rule.text ?? ''), restriction: ['soft', 'strict'].includes(rule.restriction) ? rule.restriction : 'none',
+          allow: rule.scope?.allow ? ids(rule.scope.allow) : null, deny: ids(rule.scope?.deny), info: !!rule.info,
+          source: r.source, authorEntityId: r.author_entity_id ?? null, authority: r.authority, at: r.at, revocable: r.source !== 'adapter-notes' };
+      },
+    });
+  },
   /** 「想起来但被代码拦下」（§13.3，D102）：第二段模型自己的结论和最后落下的结论不一样的判定（model_verdict ≠ verdict），带每一步底线。 */
   floorOverrides(core, q) {
     const where = ['t.stage = 2', 't.model_verdict IS NOT NULL', 't.model_verdict <> t.verdict'];

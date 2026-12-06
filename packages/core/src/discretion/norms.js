@@ -675,6 +675,37 @@ export function withdrawSettingRules(core, settingKey, q, ctx = {}) {
   });
 }
 
+/**
+ * 主人撤下一条生效中的场合规矩（D179，管理页「场合」里她守着的规矩）：
+ *   - 只撤她自己学到的（source = learned）和主人认可过的（source = owner）；群公告来的（adapter-notes）撤了公告也会再贴回来，
+ *     由公告那边撤（withdrawSettingRules），这里返回 {applied: false, reason: 'from-notice'}；
+ *   - 撤下 = 标成被取代（superseded_at）：主人有权限放宽，规矩从此不再约束任何内容（和主人批准的放宽同一个口径），评估缓存失效；
+ *   - 版本不存在、已经不在生效（被取代、被驳回、还在等审核、来源撤下了）：{applied: false, reason: 'not-active'}，什么都不改。
+ * 同步，在调用方的事务里调用也行。
+ * @param {import('../core-types.js').CoreContext} core
+ * @param {string} settingKey
+ * @param {number} version
+ * @param {{at?: number}} [ctx]
+ * @returns {{applied: boolean, reason?: 'not-active'|'from-notice'}}
+ */
+export function revokeSettingRule(core, settingKey, version, ctx = {}) {
+  if (!isOpaqueId(settingKey) || !Number.isSafeInteger(version)) throw new TypeError('revokeSettingRule：场合键或版本不对');
+  const at = Number.isFinite(ctx.at) ? Math.trunc(ctx.at) : core.now();
+  return core.store.tx((db) => {
+    const row = db.get('SELECT source, status, superseded_at, withdrawn_at FROM setting_rules WHERE setting_key = ? AND version = ?', settingKey, version);
+    if (!row || row.status !== 'active' || row.superseded_at != null || row.withdrawn_at != null) return { applied: false, reason: 'not-active' };
+    if (row.source === 'adapter-notes') return { applied: false, reason: 'from-notice' };
+    db.run('UPDATE setting_rules SET superseded_at = ? WHERE setting_key = ? AND version = ?', at, settingKey, version);
+    // 规矩变了：引用它的记忆和这个场合的原文，评估缓存失效（同 writeSettingRule）
+    const now = core.now();
+    db.run(`UPDATE appraisals SET expires_at = ? WHERE cache_key IS NOT NULL AND (expires_at IS NULL OR expires_at > ?) AND (
+              (memory_kind, memory_id) IN (SELECT owner_kind, owner_id FROM flow_norms WHERE setting_rule_ref = ?)
+              OR (memory_kind = 'percept' AND memory_id IN (SELECT id FROM percepts WHERE setting_key = ?)))`, now, now, settingKey, settingKey);
+    metric(core, 'settingRule.ownerRevoked');
+    return { applied: true };
+  });
+}
+
 /** 场合当前生效的规矩。 */
 export function settingRules(core, settingKey) {
   const eff = effectiveRules(core, settingKey, null);

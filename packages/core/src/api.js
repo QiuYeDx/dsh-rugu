@@ -501,6 +501,8 @@ function buildApi(core, { startup, files }) {
       hide: (ref) => { writable(core); return core.mods.admin.suppress(core, ref, { state: 'hidden', by: 'owner', at: at() }); },
       restore: (ref) => { writable(core); return core.mods.admin.restore(core, ref, { by: 'owner', at: at() }); },
       relaxLimit: (ref) => { writable(core); return core.mods.admin.relaxLimit(core, ref, { by: 'owner', at: at() }); },
+      /** 【D179】撤下一条场合规矩（admin.list 的 settingRules 列出来的；只认她学到的和主人认可过的，群公告来的不撤）。 */
+      revokeSettingRule: (settingKey, version) => { writable(core); return core.mods.admin.revokeSettingRule(core, settingKey, version, { by: 'owner', at: at() }); },
       purge: async (refs, o = {}) => { writable(core); return core.mods.admin.purge(core, refs, { ...o, by: 'owner', at: at() }); },
       withdrawBySource: (q) => { writable(core); return core.mods.admin.withdrawBySource(core, { ...q, by: 'owner', at: at() }); },
       retention: {

@@ -777,6 +777,9 @@ export function createViews(deps) {
             about: clip(row?.text ?? row?.narrative ?? row?.title ?? null, 400) };
         }),
       };
+      // 场合的规矩（D179）：每个场合现在生效的（她学到的、群公告里的、你认可过的），在「场合」展开的细项里列出来、能撤下；老核心没有 → 不列
+      const sr = await part(() => pm.admin.list({ view: 'settingRules', limit: 200 }));
+      const settingRules = sr?.error ? { items: [], total: 0, unsupported: true } : { items: sr.items ?? [], total: Number(sr.total ?? sr.items?.length ?? 0) };
       const retention = await part(() => pm.admin.retention.get());
       return {
         now: now(),
@@ -784,6 +787,7 @@ export function createViews(deps) {
         places: { items, total },
         defaults: modeConfig(config().core),
         rules: { items: (rules.items ?? []).filter((r) => r.kind !== 'mode'), total: (rules.items ?? []).filter((r) => r.kind !== 'mode').length },
+        settingRules,
         limits,
         retention: retention?.error ? null : retention?.current ?? null,
         settings: rules.settings, names: rules.names, pickable: rules.pickable, people: rules.people,

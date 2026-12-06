@@ -232,6 +232,19 @@ export function decideSettingRule(core, settingKey, version, approve, ctx) { ret
 export function withdrawSettingRules(core, settingKey, q, ctx) { return NRM.withdrawSettingRules(core, settingKey, q, ctx ?? {}); }
 
 /**
+ * 【补】主人撤下一条生效中的场合规矩（D179，管理页「场合」里她守着的规矩；admin.revokeSettingRule 调用）：只认她自己学到的（learned）
+ * 和主人认可过的（owner）；群公告来的（adapter-notes）不在这里撤（公告还在就会再贴回来），返回 {applied: false, reason: 'from-notice'}。
+ * 撤下 = 标成被取代（主人有权限放宽，和主人批准的放宽同一个口径），评估缓存失效；不在生效（被取代、被驳回、等审核、来源撤下了）的
+ * 返回 {applied: false, reason: 'not-active'}。同步，可以在调用方的事务里调用。
+ * @param {import('../core-types.js').CoreContext} core
+ * @param {string} settingKey
+ * @param {number} version
+ * @param {{at?: number}} [ctx]
+ * @returns {{applied: boolean, reason?: 'not-active'|'from-notice'}}
+ */
+export function revokeSettingRule(core, settingKey, version, ctx) { return NRM.revokeSettingRule(core, settingKey, version, ctx ?? {}); }
+
+/**
  * 场合当前生效的规矩（MAX(version) 的 active 链）。
  * @param {import('../core-types.js').CoreContext} core
  * @param {string} settingKey

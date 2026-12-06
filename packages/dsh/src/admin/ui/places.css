@@ -27,6 +27,13 @@
 .plc-warn { color: var(--warning); }
 .plc-link { font-size: 13px; }
 
+/* 场合展开后她守着的规矩（D179）：一条一块，原文在上、来源和时间在下，能撤的右边一个「撤下…」 */
+.plc-rulelist { display: flex; flex-direction: column; gap: 12px; margin-top: 4px; }
+.plc-rule { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.plc-rule-main { min-width: 0; flex: 1 1 auto; }
+.plc-rule-text { font-size: 14px; color: var(--foreground); overflow-wrap: anywhere; }
+.plc-rule .btn { flex: none; }
+
 .plc-bar { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 8px; }
 .plc-bar .sdesc { margin: 4px 0 0; }
 .plc-bar .btn { flex: none; }
@@ -40,6 +47,7 @@
 
 @media (max-width: 560px) {
   .plc-detail { padding-left: 12px; }
+  .plc-rule { flex-direction: column; gap: 8px; }
   .plc-bar { flex-direction: column; gap: 12px; }
   .plc-toolbar .search { max-width: none; flex-basis: 100%; }
 }

@@ -260,6 +260,20 @@ export function relaxLimit(core, ref, ctx) {
 }
 
 /**
+ * 【补】撤下一条场合规矩（D179，管理页「场合」里她守着的规矩，admin.list 的 settingRules）：discretion.revokeSettingRule——
+ * 只认她自己学到的和主人认可过的；群公告来的、已经不在生效的返回 {applied: false, reason}，什么都不改。
+ * @param {import('../core-types.js').CoreContext} core @param {string} settingKey @param {number} version @param {{by: string, at: number}} ctx
+ * @returns {{applied: boolean, reason?: 'not-active'|'from-notice'}}
+ */
+export function revokeSettingRule(core, settingKey, version, ctx) {
+  const errs = [];
+  if (typeof settingKey !== 'string' || !settingKey) errs.push({ path: 'settingKey', message: '场合键必填' });
+  if (!Number.isSafeInteger(version) || version <= 0) errs.push({ path: 'version', message: '应为正整数' });
+  if (errs.length) throw new ContractError('admin.revokeSettingRule', errs);
+  return core.mods.discretion.revokeSettingRule(core, settingKey, version, { at: ctx?.at ?? core.now() });
+}
+
+/**
  * 【补】新写出来的派生内容（今天到目前为止的小结、日记、原文窗口、提炼出的事实）：证据里有被直接隐藏的，就一起对别人隐藏
  * （和 suppress 的级联同一套规则）。写派生内容的模块在写入的事务里调：encode.writeEpisode / writeAssertion / formIntention
  *（有消息作证据的；今天到目前为止的小结也经 writeEpisode 写），consolidate 写日记（证据是小结，不是消息）时再调一次；

@@ -68,6 +68,8 @@ export const API_MAP = [
   ['admin.hide', ['a1'], 'admin.suppress'],
   ['admin.restore', ['a1'], 'admin.restore'],
   ['admin.relaxLimit', ['a1'], 'admin.relaxLimit'],
+  // D179：撤下一条场合规矩
+  ['admin.revokeSettingRule', ['k1', 1], 'admin.revokeSettingRule'],
   // 【D116】她看过的媒体
   ['media.noteViewed', [{ adapter: 'zz', obsId: 'm1', thoughts: '看到一只小狗' }], 'intake.perceiveMedia'],
   ['admin.purge', [['a1']], 'admin.purge'],

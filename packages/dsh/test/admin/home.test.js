@@ -6,7 +6,7 @@ import { homeHeadline, homeHealth, homeView } from '../../src/admin/views.js';
 import { makeFakePm, makeFakeHost } from './fixtures.js';
 import { setup, ORIGIN } from './helpers.js';
 
-const WRITES = /^admin\.(forget|hide|restore|purge|rules\.(add|revoke)|setMode|review\.decide|needToKnow\.markRead|backup\.(now|restore)|relaxLimit|renameSetting|withdrawBySource)/;
+const WRITES = /^admin\.(forget|hide|restore|purge|rules\.(add|revoke)|setMode|review\.decide|needToKnow\.markRead|backup\.(now|restore)|relaxLimit|revokeSettingRule|renameSetting|withdrawBySource)/;
 const writesOf = (s) => s.pm.calls.filter((c) => WRITES.test(c.name));
 
 test('home：正常——她在记着；今天听到 / 记下的数；待处理总数和最要紧的 3 条；最近记住的；入口；四行健康；今天的花费', async () => {

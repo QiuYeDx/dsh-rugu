@@ -115,7 +115,7 @@ Rugu.define('pending', (R) => {
     }
     if (x.kind === 'foreign_write') {
       return { ...base, ic: 'chat', cap: '新规矩', title: '她准备给一个场合写一条规矩，来源不是你（群里的人说的，或者她自己学到的）。',
-        desc: '不合适就去「场合」里看看；没问题点「知道了」。', secondary: { type: 'go', label: '去场合看看', path: 'places/list' } };
+        desc: '不合适就去「场合」里，点开那个场合，在「她在这里守着的规矩」里看看、撤下；没问题点「知道了」。', secondary: { type: 'go', label: '去场合看看', path: 'places/list' } };
     }
     if (x.kind === 'T1' && r === 'secrecy-request') {
       return { ...base, ic: 'eyeoff', cap: '有人要她瞒着你', title: '她不会因此瞒你，这一条就是在告诉你。', ...pair('withdraw') };

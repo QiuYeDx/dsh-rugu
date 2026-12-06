@@ -94,6 +94,49 @@ test('places 视图：场合（生效档、覆盖、别记、属性、收没收�
   assert.equal((await setup({ scenario: 'empty' }).view('places')).body.data.places.items.length, 0);
 });
 
+test('场合的规矩（D179）：places 视图带着每个场合生效的规矩；页面把来源说成人话、群公告来的不能撤；撤下交给后端，撤完就没有了', async () => {
+  const { places } = loadUi();
+  const s = setup();
+  const d = (await s.view('places')).body.data;
+  assert.equal(d.settingRules.total, 4);
+  assert.deepEqual(places.rulesOfPlace(d, 'sk-group-small').map((x) => x.version), [3, 2, 1]);
+  assert.deepEqual(places.rulesOfPlace(d, 'sk-private-owner'), [], '没有规矩的场合什么都不列');
+  const line = (k, v) => plain(places.ruleLine(d, places.rulesOfPlace(d, k).find((x) => x.version === v)));
+  // 她自己总结的、群里的人说的、群公告里的、你认可过的
+  assert.deepEqual(line('sk-group-small', 3), { text: '聊到别人的工作变动时只说个大概', limit: ['最多说个大概'], from: '她自己从这里的经历里总结的', at: d.settingRules.items.find((x) => x.version === 3).at, learned: true, revocable: true });
+  assert.deepEqual([line('sk-group-small', 2).from, line('sk-group-small', 2).limit, line('sk-group-small', 2).revocable], ['阿明说的，她记成了规矩', ['别提', '别告诉小雨'], true]);
+  assert.deepEqual([line('sk-group-small', 1).from, line('sk-group-small', 1).limit, line('sk-group-small', 1).revocable], ['阿青写在群公告里的', ['只是场合的说明，不限制什么'], false], '群公告来的不能撤');
+  assert.deepEqual([line('sk-group-big', 4).from, line('sk-group-big', 4).revocable, line('sk-group-big', 4).learned], ['你认可过的（最早是小雨提的）', true, false]);
+  for (const x of d.settingRules.items) assert.ok(!/undefined|null|披露|审核|第一眼/.test(places.ruleLine(d, x).from + places.ruleLine(d, x).limit.join('')), '界面文字里没有内部说法');
+  // 撤下：交给真的后端
+  const act = (b) => s.act('settingRule.revoke', b);
+  const ok = await act({ settingKey: 'sk-group-small', version: 2 });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.deepEqual(plain(ok.body.result), { applied: true });
+  assert.deepEqual(s.callsOf('admin.revokeSettingRule').map((c) => c.args), [['sk-group-small', 2]]);
+  assert.deepEqual(places.rulesOfPlace((await s.view('places')).body.data, 'sk-group-small').map((x) => x.version), [3, 1], '撤完就没有了');
+  assert.deepEqual(plain((await act({ settingKey: 'sk-group-small', version: 1 })).body.result), { applied: false, reason: 'from-notice' });
+  assert.deepEqual(plain((await act({ settingKey: 'sk-group-small', version: 2 })).body.result), { applied: false, reason: 'not-active' }, '已经撤过了');
+  // 参数不对、没有这个场合
+  assert.equal((await act({ settingKey: 'sk-group-small', version: 0 })).status, 400);
+  assert.equal((await act({ settingKey: 'sk-group-small' })).status, 400);
+  assert.equal((await act({ settingKey: 'sk-nope', version: 1 })).status, 404);
+  assert.equal((await act({ settingKey: 'sk-group-small', version: 3, x: 1 })).status, 400);
+  // 只读：不改
+  const ro = setup({ scenario: 'readonly' });
+  assert.equal((await ro.act('settingRule.revoke', { settingKey: 'sk-group-small', version: 3 })).status, 409);
+  // 没有规矩的：空列表，不报错
+  const e = (await setup({ scenario: 'empty' }).view('places')).body.data;
+  assert.deepEqual([e.settingRules.total, e.settingRules.items.length], [0, 0]);
+  // 老核心不认这个列表：places 其余照常，规矩那块标「不支持」
+  const old = setup();
+  const list0 = old.pm.admin.list;
+  old.pm.admin.list = (q) => { if (q?.view === 'settingRules') throw new Error('admin.list 不合契约：view 不认识的列表：settingRules'); return list0.call(old.pm.admin, q); };
+  const od = (await old.view('places')).body.data;
+  assert.deepEqual([od.settingRules.total, od.settingRules.unsupported], [0, true]);
+  assert.ok(od.places.items.length > 0);
+});
+
 // ── 待处理：卡片 → 动作 ──────────────────────────────────────────────────
 /** 每种待处理条目：一句话的类型（cap）、主次按钮的文字、动作、能不能撤销（deferred = 能；server = 走确认框、不给撤销）。 */
 const EXPECT = {

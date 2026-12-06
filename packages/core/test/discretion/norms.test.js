@@ -187,6 +187,55 @@ test('withdrawSettingRules：还在等审核的那一版（管事人放宽）撤
   } finally { await W.cleanup(); }
 });
 
+test('D179 场合的规矩：admin.list 列出生效中的（来源、谁说的、能不能撤）；主人撤下她学到的 / 认可过的，群公告来的不撤；撤下后不再约束、缓存失效', async () => {
+  const W = await makeWorld({ name: 'n-revoke-rule' });
+  try {
+    const rando = W.person('路人');
+    const mod = W.person('管事的');
+    const g = W.setting('群', 'group');
+    const other = W.setting('别的群', 'group');
+    const mine = W.D.writeSettingRule(W.core, g.key, { text: '她自己总结的规矩', restriction: 'soft' }, { source: 'learned', authorEntityId: null, authority: 'none', at: W.now() });
+    const learned = W.D.writeSettingRule(W.core, g.key, { text: '群里不聊私事', restriction: 'strict' }, { source: 'learned', authorEntityId: rando, authority: 'none', at: W.now() + 1 });
+    const notice = W.D.writeSettingRule(W.core, g.key, { text: '本群禁止广告', restriction: 'strict' }, { source: 'adapter-notes', authorEntityId: mod, authority: 'moderator', at: W.now() + 2 });
+    W.D.writeSettingRule(W.core, other.key, { text: '别的群的规矩', restriction: 'strict' }, { source: 'learned', authorEntityId: null, authority: 'none', at: W.now() + 3 });
+    const list = (q = {}) => W.core.mods.admin.list(W.core, { view: 'settingRules', ...q });
+    const rows = list({ settingKey: g.key }).items;
+    assert.equal(list().total, 4);
+    assert.deepEqual(rows.map((r) => r.text), ['本群禁止广告', '群里不聊私事', '她自己总结的规矩'], '新的在前，只列这个场合的');
+    const by = (t) => rows.find((r) => r.text === t);
+    assert.deepEqual([by('群里不聊私事').source, by('群里不聊私事').authorEntityId, by('群里不聊私事').restriction, by('群里不聊私事').revocable], ['learned', rando, 'strict', true]);
+    assert.deepEqual([by('她自己总结的规矩').authorEntityId, by('她自己总结的规矩').restriction], [null, 'soft'], '她自己总结的没有作者');
+    assert.deepEqual([by('本群禁止广告').source, by('本群禁止广告').revocable], ['adapter-notes', false], '群公告来的不能撤');
+    assert.deepEqual(list({ source: 'adapter-notes' }).items.map((r) => r.text), ['本群禁止广告']);
+
+    // 别的群里那条规矩约束着那里的一条记忆：撤下以后不再约束
+    const m = W.assertion({ text: '某事', subjects: [rando], sources: [{ speaker: rando, perceivedIn: other.key }] });
+    W.D.writeNorm(W.core, m, { originExposure: { exposureRank: 1, persistenceRank: 1, settingKey: other.key } });
+    assert.equal(W.D.normOf(W.core, m).restriction, 'strict');
+    const admin = W.core.mods.admin;
+    assert.deepEqual(admin.revokeSettingRule(W.core, other.key, 1, { at: W.now() }), { applied: true });
+    assert.equal(W.D.normOf(W.core, m).restriction, 'none', '撤下以后不再约束');
+    // 撤下她学到的那条；公告来的撤不掉
+    assert.deepEqual(admin.revokeSettingRule(W.core, g.key, learned.version, { at: W.now() }), { applied: true });
+    assert.deepEqual(admin.revokeSettingRule(W.core, g.key, notice.version, { at: W.now() }), { applied: false, reason: 'from-notice' });
+    assert.deepEqual(W.D.settingRules(W.core, g.key).rules.map((r) => r.text).sort(), ['她自己总结的规矩', '本群禁止广告'].sort());
+    assert.deepEqual(list({ settingKey: g.key }).items.map((r) => r.text), ['本群禁止广告', '她自己总结的规矩'], '列表里也没有了');
+    // 再撤一次、不存在的版本：什么都不改
+    assert.deepEqual(admin.revokeSettingRule(W.core, g.key, learned.version, { at: W.now() }), { applied: false, reason: 'not-active' });
+    assert.deepEqual(admin.revokeSettingRule(W.core, g.key, 999, { at: W.now() }), { applied: false, reason: 'not-active' });
+    assert.deepEqual(admin.revokeSettingRule(W.core, other.key, learned.version, { at: W.now() }), { applied: false, reason: 'not-active' }, '版本号是按场合算的：别的场合没有这个版本');
+    assert.equal(list().total, 2);
+    // 还在等审核的（管事人放宽）不在生效，也撤不了
+    const relax = W.D.writeSettingRule(W.core, g.key, { text: '可以聊私事了', restriction: 'none' }, { source: 'adapter-notes', authorEntityId: mod, authority: 'moderator', at: W.now() });
+    assert.equal(relax.status, 'pending');
+    assert.equal(list({ settingKey: g.key }).items.some((r) => r.text === '可以聊私事了'), false);
+    assert.deepEqual(admin.revokeSettingRule(W.core, g.key, relax.version, { at: W.now() }), { applied: false, reason: 'not-active' });
+    // 参数不对
+    assert.throws(() => admin.revokeSettingRule(W.core, '', 1, {}), /admin\.revokeSettingRule/);
+    assert.throws(() => admin.revokeSettingRule(W.core, g.key, 0, {}), /admin\.revokeSettingRule/);
+  } finally { await W.cleanup(); }
+});
+
 test('writeSettingRule：没有权限只能收紧；管事人放宽进审核；主人放宽生效并取代旧规矩；只是说明的不改变结论', async () => {
   const W = await makeWorld({ name: 'n-setting-rule' });
   try {

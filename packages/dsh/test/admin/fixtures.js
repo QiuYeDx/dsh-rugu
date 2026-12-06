@@ -341,6 +341,13 @@ export function makeFakePm(o = {}) {
     { ref: 'p12', kind: 'strict', quote: '这事千万别告诉群里的人', by: 10, deny: [], suppressed: null },
     { ref: 'a15', kind: 'strict', quote: null, by: 17, deny: [13], suppressed: null },
   ] : [];
+  // 场合的规矩（D179，照核心 admin.list({view:'settingRules'}) 的形状）：她学到的（有人说的、她自己总结的）、群公告里的、主人认可过的
+  const settingRuleRows = full ? [
+    { settingKey: 'sk-group-small', version: 3, text: '聊到别人的工作变动时只说个大概', restriction: 'soft', allow: null, deny: [], info: false, source: 'learned', authorEntityId: null, authority: 'none', at: now - 4 * DAY, revocable: true },
+    { settingKey: 'sk-group-small', version: 2, text: '别在群里提小雨的住址', restriction: 'strict', allow: null, deny: [13], info: false, source: 'learned', authorEntityId: 10, authority: 'none', at: now - 6 * DAY, revocable: true },
+    { settingKey: 'sk-group-small', version: 1, text: '本群禁止广告', restriction: 'none', allow: null, deny: [], info: true, source: 'adapter-notes', authorEntityId: 16, authority: 'moderator', at: now - 20 * DAY, revocable: false },
+    { settingKey: 'sk-group-big', version: 4, text: '开黑时的截图别外传', restriction: 'strict', allow: null, deny: [], info: false, source: 'owner', authorEntityId: 13, authority: 'principal', at: now - 9 * DAY, revocable: true },
+  ] : [];
   let retention = { current: '2y', pending: null };
   let encrypted = full;
   let readOnly = scenario === 'errors' || variant === 'readonly';
@@ -400,6 +407,7 @@ export function makeFakePm(o = {}) {
     drills: () => drills,
     blocked: (q) => blockedRows.filter((x) => (!q.basis || x.basis === q.basis || (q.basis === 'current' && x.basis !== 'legacy')) && (!q.verdict || x.verdict === q.verdict) && (!Number.isFinite(q.from) || x.at >= q.from)),
     limits: () => limitRows,
+    settingRules: (q) => settingRuleRows.filter((x) => (!q.settingKey || x.settingKey === q.settingKey) && (!q.source || x.source === q.source)),
   };
   // D173：最近几次把记忆放进对话（照核心 admin.list({view:'injections'}) 的形状；只有时间、场合、层，没有内容）
   VIEWS.injections = () => (full ? [
@@ -587,6 +595,14 @@ export function makeFakePm(o = {}) {
         const i = limitRows.findIndex((x) => x.ref === ref);
         if (i < 0) return { applied: false };
         limitRows.splice(i, 1);
+        return { applied: true };
+      },
+      revokeSettingRule: (settingKey, version) => {
+        rec('admin.revokeSettingRule', settingKey, version); writable();
+        const i = settingRuleRows.findIndex((x) => x.settingKey === settingKey && x.version === version);
+        if (i < 0) return { applied: false, reason: 'not-active' };
+        if (settingRuleRows[i].source === 'adapter-notes') return { applied: false, reason: 'from-notice' };
+        settingRuleRows.splice(i, 1);
         return { applied: true };
       },
       forget: (ref) => { rec('admin.forget', ref); writable(); setState(ref, 'forgotten'); },
