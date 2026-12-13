@@ -202,7 +202,7 @@ test('base.js 加载时不碰 DOM（模块在 Rugu.start 之前就能登记）�
   R.missing('y', '读不到');
   R.missing('x', '不会覆盖已经登记的');
   assert.deepEqual(plain(R.moduleStates()), { x: 'pending', y: 'missing' });
-  assert.equal(R.DESTS.map(([k]) => k).join(','), 'home,memory,pending,places,settings');
+  assert.equal(R.DESTS.map(([k]) => k).join(','), 'home,memory,pending,places,settings,help');
 });
 
 test('被省略号截掉的文字能看全（D177）：截了才有 title；能展开的多一个「展开」按钮、点了就地展开、再点收起；没截的什么都不加', () => {

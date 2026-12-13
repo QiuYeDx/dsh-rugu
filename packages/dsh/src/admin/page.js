@@ -15,6 +15,8 @@ export const UI_SCRIPTS = Object.freeze([
   ['places', new URL('./ui/places.js', import.meta.url)],
   ['settings', new URL('./ui/settings.js', import.meta.url)],
   ['wizard', new URL('./ui/wizard.js', import.meta.url)],
+  // 【D183】帮助：常见问题和用法说明
+  ['help', new URL('./ui/help.js', import.meta.url)],
   // 【D171】星图的脚本：记忆 · 星图 用 window.__pmStarmap.mount（工具条和详情由 memory.js 画）
   ['starmap', new URL('./starmap.client.js', import.meta.url)],
 ]);
@@ -26,6 +28,7 @@ export const UI_STYLES = Object.freeze([
   ['places', new URL('./ui/places.css', import.meta.url)],
   ['settings', new URL('./ui/settings.css', import.meta.url)],
   ['wizard', new URL('./ui/wizard.css', import.meta.url)],
+  ['help', new URL('./ui/help.css', import.meta.url)],
 ]);
 /**
  * 最后一个脚本：启动。base.js 坏了（没定义 Rugu）时不白屏：用最朴素的 DOM 写一句话和一个「刷新」按钮。

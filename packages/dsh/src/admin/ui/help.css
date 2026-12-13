@@ -1,0 +1,13 @@
+/* 帮助（D183）：搜索框、一问一答的折叠、答案里的步骤和列表 */
+.hp-search { position: relative; display: flex; align-items: center; margin: 4px 0 24px; }
+.hp-search svg { position: absolute; left: 12px; color: var(--muted-foreground); pointer-events: none; }
+.hp-search .input { padding-left: 36px; width: 100%; }
+.hp-group { display: flex; flex-direction: column; }
+.hp-q > summary { font-weight: 500; }
+.hp-a { padding: 2px 0 8px 22px; color: var(--foreground); line-height: 1.7; }
+.hp-a p { margin: 6px 0; }
+.hp-a .link { margin-left: 6px; }
+.hp-steps, .hp-list { margin: 6px 0; padding-left: 22px; }
+.hp-steps li, .hp-list li { margin: 4px 0; }
+.hp-q { scroll-margin-top: 96px; }
+@media (max-width: 640px) { .hp-q { scroll-margin-top: 136px; } }

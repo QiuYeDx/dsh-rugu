@@ -1270,7 +1270,7 @@ ${RECORD_EXAMPLE}
           hint: '一行一条的记录文件（.jsonl），格式见下面的「格式说明」。先给你看要导入哪些、有没有写错的，确认以后才导；导入前会自动做一份备份。导进来的事她会当作「听说的」，没有亲耳听到的那么确定。',
           control: h('div', { class: 'set-acts set-acts-tight' }, btn('导入记忆…', { size: 'sm', kind: 'primary', ic: 'upload', disabled: ro, onclick: () => recordsDialog(ctx) })) }),
         frow({ title: '让 AI 帮你整理', stack: true, hint: aiHint(who),
-          control: h('div', null, whoBlock(who, ck), h('div', { class: 'set-acts set-acts-tight' }, btn('复制提示词', { size: 'sm', ic: 'copy', onclick: () => copyText(aiPrompt(who, ck.checked), '已复制提示词') }), btn('格式说明', { size: 'sm', kind: 'ghost', onclick: formatDialog }))) })),
+          control: h('div', null, whoBlock(who, ck), h('div', { class: 'set-acts set-acts-tight' }, btn('复制提示词', { size: 'sm', ic: 'copy', onclick: () => copyText(aiPrompt(who, ck.checked), '已复制提示词') }), btn('格式说明', { size: 'sm', kind: 'ghost', onclick: formatDialog }), R.link('一步一步怎么做', { path: 'help', params: { open: 'import-old-chats' } }))) })),
       h('p', { class: 'fhint set-gap-s' }, '人设（她是谁、怎么说话）不在记忆里，在「基本 · 她是谁」里改。', R.link('去改', 'settings/basic')));
   }
 

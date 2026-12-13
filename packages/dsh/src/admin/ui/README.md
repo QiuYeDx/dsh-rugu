@@ -16,6 +16,7 @@
 | `pending.js` / `pending.css` | 待处理（D172） |
 | `places.js` / `places.css` | 场合（场合、规则、叮嘱，D172） |
 | `settings.js` / `settings.css` | 设置（基本、模型、接入、花费、备份、诊断、关于，D173） |
+| `help.js` / `help.css` | 帮助：常见问题和用法说明（内容写在页面里；外部链接由视图 `help` 给，D183） |
 | `wizard.js` / `wizard.css` | 首次设置（一步一屏，没有核心时设置模式也走它，D173） |
 
 `../page.js` 的 `renderNextPage` 在响应时把它们拼成**一个** HTML：`shell.html` + 每个 `.css` 一个 `<style nonce>` + 每个 `.js` 一个 `<script nonce>`（`base.js` 第一个）+ 最后一个启动脚本 `Rugu.start()`。没有构建步骤、不加载外部资源。
@@ -39,7 +40,7 @@ Rugu.define('memory', (R) => {
 });
 ```
 
-- 去处的键固定：`home` / `memory` / `pending` / `places` / `settings` / `wizard`。分段在 `R.SUBS` 里（改分段先改那里，别在模块里写死另一份）。
+- 去处的键固定：`home` / `memory` / `pending` / `places` / `settings` / `help` / `wizard`。分段在 `R.SUBS` 里（改分段先改那里，别在模块里写死另一份）。
 - 每个文件在自己的 `<script>` 里：一个出语法错只坏它自己。`factory` 或 `render` 抛错、返回的 Promise 失败，只坏那一页：显示「这一块没打开」+「重试」，别的去处照常。文件读不到时 `page.js` 登记 `Rugu.missing(名字)`，效果一样。`base.js` 自己坏了，启动脚本写一句话和一个「刷新」按钮。
 - 换去处时（`leave` 之前）还在等的延迟提交（`R.deferred`）会立刻提交。
 - 浏览器里看状态：`Rugu.moduleStates()` → `{home: 'loaded', memory: 'pending', …}`。

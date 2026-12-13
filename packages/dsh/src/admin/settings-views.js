@@ -336,9 +336,11 @@ export function createSettingsViews(d) {
   }
 
   return {
-    names: ['setHead', 'setBasic', 'setModels', 'setConnect', 'setCost', 'setDiag', 'setAbout', 'wizard'],
+    names: ['setHead', 'setBasic', 'setModels', 'setConnect', 'setCost', 'setDiag', 'setAbout', 'wizard', 'help'],
     views: {
       setHead: head,
+      // 【D183】帮助页的外部链接（页面源文件里不写外部地址）：提 Issue、交流群（写在 README 里）
+      help: () => ({ links: { issues: LINKS.issues, feedback: `${LINKS.repo}#交流与反馈` } }),
 
       // ── 基本：她是谁、记忆开关、原话保留多久、更多（用法说明的写法、成长怎么生效） ──
       async setBasic() {
