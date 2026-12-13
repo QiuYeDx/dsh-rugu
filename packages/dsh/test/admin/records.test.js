@@ -172,3 +172,13 @@ test('records.export：交给核心导出，回给页面文件名和条数（不
     assert.equal((await s.act('files.ticket', { name: 'pm-recordsx.jsonl' })).status, 400);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('backups 视图（D182）：选人名单每项带 principal（给 AI 的提示词里「我」写成谁），另给她怎么称呼主人', async () => {
+  const s = setup();
+  const v = await s.view('backups');
+  assert.equal(v.status, 200);
+  const me = v.body.data.pickable.filter((p) => p.principal);
+  assert.deepEqual(me.map((p) => p.name), ['主人']);
+  assert.ok(v.body.data.pickable.some((p) => !p.principal && !p.isSelf));
+  assert.equal(typeof v.body.data.principalLabel, 'string');
+});

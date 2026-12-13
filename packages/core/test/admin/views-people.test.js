@@ -57,6 +57,9 @@ test('pickable：一个人一项；不列收回的、场合、没名字的；并
   assert.equal(p.items.find((x) => x.id === w.pet).kind, 'pet');
   const hongs = p.items.filter((x) => x.name === '小红');
   assert.deepEqual(hongs.map((x) => x.place).sort(), [w.sk1, w.sk2].sort(), '同名的两个人靠名字用在哪个场合分开');
+  assert.equal(ming.principal, false);
+  core.store.run("UPDATE entities SET authority = 'principal' WHERE id = ?", w.ming2);
+  assert.equal(core.mods.admin.list(core, { view: 'pickable' }).items.find((x) => x.id === w.ming).principal, true, '组里有主人的档案就算主人（D182）');
   assert.equal(core.mods.admin.list(core, { view: 'pickable', limit: 2 }).items.length, 2);
 }));
 

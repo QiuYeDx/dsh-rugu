@@ -371,7 +371,9 @@ export function makeFakePm(o = {}) {
       id: e.id, name: e.name, kind: e.kind, isSelf: !!e.isSelf, status: e.status, members: e.id === 10 ? [10, 44] : [e.id],
       aliases: e.id === 10 ? ['明哥'] : [], place: e.id === 25 ? 'sk-group-small' : e.id === 43 ? 'sk-group-big' : null,
       // D162：名下有没有东西——编的事实、情节、原话只挂在 1 和 10～30 上，40 以后的什么都没有（记忆页签的「全部的人」不列它们）
-      stored: e.id < 40 })),
+      stored: e.id < 40,
+      // D182：主人那一项
+      principal: e.authority === 'principal' })),
     intentions: () => intentions,
     percepts: (q) => percepts.filter((p) => (!q.q || String(p.text ?? '').includes(q.q)) && (!q.settingKey || p.settingKey === q.settingKey) && (!q.entityId || p.actorEntityId === q.entityId)),
     windows: (q) => windows.filter((w) => (!q.q || String(w.text ?? '').includes(q.q)) && (!q.settingKey || w.settingKey === q.settingKey)),

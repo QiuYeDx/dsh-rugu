@@ -1179,15 +1179,59 @@ Rugu.define('settings', (R) => {
     '{"subjects":["小林"],"text":"小林在杭州读研，学的是材料","sourceMeta":{"speaker":"小林","at":"2023-05-01","settingLabel":"大学同学群"}}',
     '{"subjects":["小林","阿杰"],"text":"小林和阿杰前年国庆一起去爬了黄山，下山时小林扭了脚","sourceMeta":{"at":"2024-10-02"}}',
   ].join('\n');
-  const AI_PROMPT = `下面是一些以前的聊天记录。请从里面整理出值得长期记住的事，输出成 JSONL：每行一个 JSON 对象，一行一条，除此之外不要输出任何文字（不要编号、不要解释、不要用代码块包起来）。
+  /** 提示词里附上的名单最多几个人（按她最近常想起的排在前面）。 */
+  const PROMPT_PEOPLE_MAX = 300;
+  /** 她认识的人（D182）：主人那一项单独拿出来（提示词里的「我」写成他）；她自己不列。 */
+  function knownPeople(d) {
+    const all = Array.isArray(d.pickable) ? d.pickable.filter((p) => !p.isSelf && p.name && (p.kind === 'person' || p.principal)) : [];
+    const me = all.find((p) => p.principal) ?? null;
+    const label = typeof d.principalLabel === 'string' && d.principalLabel && d.principalLabel !== '主人' ? d.principalLabel : '';
+    // 同名的两个人（靠场合分开的）在提示词里只能写成同一个名字：并成一行，别名合在一起
+    const byName = new Map();
+    for (const p of all) {
+      if (p.principal) continue;
+      const x = byName.get(p.name);
+      if (x) x.aliases = [...new Set([...x.aliases, ...(p.aliases ?? [])])];
+      else byName.set(p.name, { name: p.name, aliases: [...(p.aliases ?? [])] });
+    }
+    const people = [...byName.values()];
+    return { me: me ? { name: me.name, aliases: me.aliases ?? [] } : label ? { name: label, aliases: [] } : null,
+      people: people.slice(0, PROMPT_PEOPLE_MAX), total: people.length };
+  }
+  const aliasText = (p) => (p.aliases?.length ? `（也叫 ${p.aliases.slice(0, 4).join('、')}）` : '');
+  function aiHint(who) {
+    const parts = ['把以前的聊天记录和这段提示词一起交给你常用的 AI，让它整理成能导入的格式，存成 .jsonl 文件再导进来。'];
+    parts.push(who.me ? '提示词里只有一处要换：贴聊天记录的地方。' : '提示词里有两处要换成你自己的：你的名字、贴聊天记录的地方。');
+    return parts.join('');
+  }
+  /** 「我」写成谁、附上的名单（能勾掉：名单会跟着提示词一起交给那个 AI）。 */
+  function whoBlock(who, ck) {
+    const lines = [];
+    lines.push(h('div', { class: 'fhint' }, who.me ? `聊天里的「我」会写成「${who.me.name}」（她认得的你的名字）。` : '她还没认出你是谁，提示词里「我」的名字要你自己填。'));
+    if (who.people.length) {
+      const shown = who.people.slice(0, 12).map((p) => p.name).join('、');
+      lines.push(h('label', { class: 'cbox set-gap-s' }, ck, h('span', null, `附上她认识的 ${who.total} 个人的名字，让 AI 照着写（认人更准）：${shown}${who.total > 12 ? ' 等' : ''}`)));
+      if (who.total > PROMPT_PEOPLE_MAX) lines.push(h('div', { class: 'fhint' }, `名单只附最近常想起的 ${PROMPT_PEOPLE_MAX} 个。`));
+    } else {
+      lines.push(h('div', { class: 'fhint' }, '她现在还不认识别人：AI 写名字时同一个人始终用同一个名字就行。'));
+    }
+    return h('div', { class: 'set-who' }, lines);
+  }
+  /** 给 AI 的提示词（D181）；D182 起填上「我」是谁、附上她认识的人。 */
+  function aiPrompt(who, withNames) {
+    const me = who.me ? `聊天里的「我」是「${who.me.name}」，写成这个名字。` : '聊天里的「我」是「【在这里写你的名字】」。';
+    const roster = withNames && who.people.length
+      ? `\n下面这些人之前已经记过了。写名字时，同一个人请用这里的写法（括号里是同一个人的其他叫法，不要写括号里的）；不在名单里的新人照常写名字：\n${who.people.map((p) => `- ${p.name}${aliasText(p)}`).join('\n')}\n`
+      : '';
+    return `下面是一些以前的聊天记录。请从里面整理出值得长期记住的事，输出成 JSONL：每行一个 JSON 对象，一行一条，除此之外不要输出任何文字（不要编号、不要解释、不要用代码块包起来）。
 
 每个对象的字段：
-- subjects：这件事是关于谁的，写人的名字，是一个数组，至少一个。同一个人始终用同一个名字。聊天里的「我」是「【在这里写你的名字】」。
+- subjects：这件事是关于谁的，写人的名字，是一个数组，至少一个。同一个人始终用同一个名字。${me}
 - text：一句完整的话，写清楚是谁、什么事，不看上下文也能看懂。一条只记一件事；一段经历可以写长一点（最多 4000 字）。
 - sourceMeta.speaker：这件事是谁说的（名字）。不确定就省略。
 - sourceMeta.at：大概是什么时候，写成 2023-05-01 这样。不确定就省略。
 - sourceMeta.settingLabel：在哪儿聊的（比如某个群、私聊）。可以省略。
-
+${roster}
 要求：
 - 只记聊天里确实说过的事，不要推测、不要补充；
 - 关于 AI 自己的设定、性格、说话方式不用记（那是人设，另外设置）；
@@ -1198,10 +1242,13 @@ ${RECORD_EXAMPLE}
 
 聊天记录：
 【把聊天记录贴在这里】`;
+  }
   const RECORDS_FILE_MAX = 32 * 1024 * 1024;
 
   function textBlock(d, ro, ctx) {
     const result = h('div');
+    const who = knownPeople(d);
+    const ck = h('input', { type: 'checkbox', checked: true });
     const exportBtn = btn('导出并下载', { size: 'sm', ic: 'download', disabled: ro, onclick: async () => {
       exportBtn.disabled = true; R.clear(exportBtn, h('span', { class: 'spin' }), '正在导出…');
       try {
@@ -1222,9 +1269,8 @@ ${RECORD_EXAMPLE}
         frow({ title: '导入记忆', stack: true,
           hint: '一行一条的记录文件（.jsonl），格式见下面的「格式说明」。先给你看要导入哪些、有没有写错的，确认以后才导；导入前会自动做一份备份。导进来的事她会当作「听说的」，没有亲耳听到的那么确定。',
           control: h('div', { class: 'set-acts set-acts-tight' }, btn('导入记忆…', { size: 'sm', kind: 'primary', ic: 'upload', disabled: ro, onclick: () => recordsDialog(ctx) })) }),
-        frow({ title: '让 AI 帮你整理', stack: true,
-          hint: '把以前的聊天记录和这段提示词一起交给你常用的 AI，让它整理成能导入的格式，存成 .jsonl 文件再导进来。提示词里有两处要换成你自己的。',
-          control: h('div', { class: 'set-acts set-acts-tight' }, btn('复制提示词', { size: 'sm', ic: 'copy', onclick: () => copyText(AI_PROMPT, '已复制提示词') }), btn('格式说明', { size: 'sm', kind: 'ghost', onclick: formatDialog })) })),
+        frow({ title: '让 AI 帮你整理', stack: true, hint: aiHint(who),
+          control: h('div', null, whoBlock(who, ck), h('div', { class: 'set-acts set-acts-tight' }, btn('复制提示词', { size: 'sm', ic: 'copy', onclick: () => copyText(aiPrompt(who, ck.checked), '已复制提示词') }), btn('格式说明', { size: 'sm', kind: 'ghost', onclick: formatDialog }))) })),
       h('p', { class: 'fhint set-gap-s' }, '人设（她是谁、怎么说话）不在记忆里，在「基本 · 她是谁」里改。', R.link('去改', 'settings/basic')));
   }
 

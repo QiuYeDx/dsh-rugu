@@ -175,3 +175,5 @@
   .set-acct { max-width: none; }
   .set-about h1 { font-size: 28px; line-height: 36px; }
 }
+/* D182：给 AI 的提示词里「我」写成谁、附上的名单 */
+.set-who { margin: 4px 0 12px; }

@@ -237,6 +237,7 @@ const VIEWS = {
    *   - 认成同一个人的几个档案（信念层 rel='same'）并成一项：代表档案按 有身份证据 > established > 被提到的天数多 > id 小 挑，
    *     members 是这一组全部档案（含收回的：按人筛时它们名下的东西照样看得到），aliases 是组里别的不同的名字；
    *   - 一组都没有名字的不列；place 是代表的名字作为群名片用在了哪个场合（同名的两项靠它分开，没有就是 null）；
+   *   - 【D182】principal：组里有没有主人的档案（authority = 'principal'）；
    *   - 【D162】stored：组里（含收回的）任何一个档案名下有没有东西——事实、情节、他说的原话、意图，和按人筛展开的是同样四样。
    *     记忆页签的「全部的人」只列有东西的（选了也是空的那种不列）；规则、部分恢复照旧列全部。
    * 顺序和 entities 一样（激活高的、最近提到的在前；一组按它排得最前的那个档案算）；最多 q.limit（默认 500，上限 1000）项。
@@ -252,7 +253,9 @@ const VIEWS = {
         OR EXISTS (SELECT 1 FROM percepts WHERE actor_entity_id = ?1) OR EXISTS (SELECT 1 FROM intentions WHERE target_entity_id = ?1)`);
     const storedUnder = (list) => list.some((r) => inEpisodes.has(r.id) || !!hasRows.get(r.id));
     const items = personGroups(core).map((g) => ({ id: g.rep.id, name: g.name, kind: g.rep.kind, isSelf: g.alive.some((r) => !!r.is_self), status: g.rep.status,
-      members: g.members, aliases: g.aliases, place: placeOf.get(g.named.id, g.name)?.k ?? null, stored: storedUnder(g.list) }));
+      members: g.members, aliases: g.aliases, place: placeOf.get(g.named.id, g.name)?.k ?? null, stored: storedUnder(g.list),
+      // 【D182】是不是主人（组里有 authority = 'principal' 的档案）：给 AI 整理记忆的提示词里「我」写成谁
+      principal: g.alive.some((r) => r.authority === 'principal') }));
     return { items: items.slice(0, cap), total: items.length, next: undefined };
   },
   settings(core, q) {

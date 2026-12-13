@@ -319,6 +319,8 @@ export function createViews(deps) {
         place: typeof e.place === 'string' && e.place ? e.place : null,
         // 【D162】名下有没有东西（记忆页签的「全部的人」只列有的）；核心没给就当有
         stored: e.stored !== false,
+        // 【D182】是不是主人（给 AI 整理记忆的提示词用）
+        principal: e.principal === true,
       }));
     } catch { return null; }
   }
@@ -621,8 +623,10 @@ export function createViews(deps) {
         // D180：备份存在哪儿（只给主人看的这一页显示完整路径，和「关于 · 数据在哪儿」一样）
         dirs: backupDirsView(),
         exportReady: !!deps.exportDir?.(),
-        // 部分恢复选人用（D161）
+        // 部分恢复选人用（D161）；给 AI 整理记忆的提示词也用这份名单（D182）
         ...pickerParts(),
+        // D182：她怎么称呼主人（名单里认不出主人时，提示词里的「我」写成它）
+        principalLabel: typeof config().host?.self?.principalLabel === 'string' ? config().host.self.principalLabel.trim().slice(0, 20) : '',
       };
     },
 
