@@ -16,6 +16,7 @@ import { ConfirmError } from './confirm.js';
 import { BUDGET_OVERRIDE_KEYS } from 'rugu-core';
 import { RETENTION_ORDER, codeOf, within, retentionLabel, configParts, budgetConfigView, budgetValue, budgetRisks, BUDGET_PRESETS, packRow } from './views.js';
 import { reveal as revealPath } from './files.js';
+import { parseRecords, summarize, createStage, RECORDS_FILE_MAX } from './records.js';
 import { createSettingsActions } from './settings-actions.js';
 
 const DAY = 86_400_000;
@@ -46,7 +47,7 @@ export const CONFIG_KEYS = Object.freeze({
 });
 const SETTING_ATTR_INT = ['exposureRankMin', 'exposureRankMax', 'persistenceRankMin'];
 const SETTING_ATTR_BOOL = ['oneOnOne', 'publicLike'];
-const EXPORT_NAME_RE = /^pm-export-[A-Za-z0-9._-]{1,80}\.(jsonl|pmpack)$/;
+const EXPORT_NAME_RE = /^pm-(export|records)-[A-Za-z0-9._-]{1,80}\.(jsonl|pmpack)$/;
 
 /** 「在文件夹中显示」能指的目录（D180）。 */
 export const REVEAL_DIRS = Object.freeze(['backup', 'imported', 'export', 'offsite', 'data', 'config']);
@@ -225,6 +226,7 @@ export function createActions(deps) {
     return { name: exportFileName(b.name) };
   }
   const uploadsOf = () => { if (!deps.uploads) throw unavailable('上传'); return deps.uploads; };
+  const stage = deps.stage ?? createStage({ now });
   /** 导入的结果给页面：包的登记（不带路径）、是不是已经有了、要不要恢复码、验证结果。 */
   const importResult = (r) => ({ pack: r?.pack ? packRow(r.pack) : null, duplicate: !!r?.duplicate, needsCode: !!r?.needsCode,
     verify: r?.verify ? { ok: !!r.verify.ok, errors: (r.verify.errors ?? []).map((e) => String(e).slice(0, 80)) } : null });
@@ -627,6 +629,67 @@ export function createActions(deps) {
         const pack = packById(p.id);
         const r = await pm.admin.backup.remove(pack.path);
         return { removed: !!r?.removed };
+      }),
+    },
+    // ── D181：能编辑的记录（导出）；导入记忆（上传 → 预览 → 主人确认后导入） ──────
+    'records.export': {
+      parse: (b) => (onlyKeys(b, ['action']), {}),
+      run: () => exclusive('backup', async () => {
+        if (typeof pm.admin.backup.exportRecords !== 'function') throw unavailable('导出能编辑的记录（核心版本太旧）');
+        const r = await pm.admin.backup.exportRecords({});
+        return { name: baseName(r?.path) ?? '', counts: r?.counts ?? {} };
+      }),
+    },
+    'records.inspect': {
+      parse: (b) => (onlyKeys(b, ['action', 'id']), { id: opaque(b.id, 'id') }),
+      run: async (p) => {
+        const file = uploadsOf().take(p.id);
+        let textOf;
+        try {
+          const st = await fs.promises.stat(file);
+          if (st.size > RECORDS_FILE_MAX) throw Object.assign(new Error(`文件太大了（记录文件最多 ${RECORDS_FILE_MAX / 1024 / 1024} MB），拆成几个分开导`), { code: 'BAD_RECORDS' });
+          textOf = await fs.promises.readFile(file, 'utf8');
+        } finally {
+          try { fs.rmSync(file, { force: true }); } catch { /* 核心夜里清 */ }
+        }
+        const parsed = parseRecords(textOf);
+        if (parsed.kind === 'dump') {
+          throw Object.assign(new Error('这是「给人看的完整记录」，不能导入。换电脑或恢复请用备份包（列表里「下载备份包」，到新电脑上「导入备份包…」）；想改了再导回来，请先「导出成能编辑的记录」。'), { code: 'NOT_RECORDS' });
+        }
+        if (parsed.kind === 'empty') throw Object.assign(new Error('文件里没有记录（每行一条，格式见「格式说明」）'), { code: 'NOT_RECORDS' });
+        const sum = summarize(parsed);
+        const stageId = parsed.items.length ? stage.put(parsed.items) : null;
+        return { stageId, ...sum };
+      },
+    },
+    'records.discard': {
+      parse: (b) => (onlyKeys(b, ['action', 'stageId']), { stageId: opaque(b.stageId, 'stageId') }),
+      run: (p) => { stage.drop(p.stageId); return {}; },
+    },
+    'records.import': {
+      parse: (b) => (onlyKeys(b, ['action', 'stageId', 'backupFirst']), { stageId: opaque(b.stageId, 'stageId'), backupFirst: b.backupFirst == null ? true : bool(b.backupFirst, 'backupFirst') }),
+      run: (p) => exclusive('backup', async () => {
+        const { items } = stage.take(p.stageId);
+        let backup = null;
+        if (p.backupFirst) {
+          // 导入前先做一份手动备份：导得不满意，整体恢复到它就回到导入之前
+          const made = await pm.admin.backup.now();
+          const first = Array.isArray(made) ? made.find((x) => x?.location === 'local') ?? made[0] : made;
+          backup = first ? { id: first.id ?? null, createdAt: first.createdAt ?? null } : null;
+        }
+        const source = `records:${new Date(now()).toISOString().slice(0, 19)}`;
+        const report = { accepted: 0, skipped: 0, errors: [] };
+        const BATCH = 1000;
+        for (let i = 0; i < items.length; i += BATCH) {
+          const chunk = items.slice(i, i + BATCH);
+          const r = await pm.ingest.import(chunk.map((x) => x.record), { provenance: 'imported', source });
+          report.accepted += r?.accepted ?? 0;
+          report.skipped += r?.skipped ?? 0;
+          for (const e of r?.errors ?? []) if (report.errors.length < 20) report.errors.push({ line: chunk[e.index]?.line ?? null, reason: String(e.reason ?? '').slice(0, 40) });
+          if (r?.errors?.length) report.errorCount = (report.errorCount ?? 0) + r.errors.length;
+        }
+        report.errorCount ??= 0;
+        return { ...report, backup };
       }),
     },
     'files.reveal': {

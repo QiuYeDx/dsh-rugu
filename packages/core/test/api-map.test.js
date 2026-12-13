@@ -104,6 +104,7 @@ export const API_MAP = [
   ['admin.backup.restore', ['p'], 'backup.restoreFull'],
   ['admin.backup.restorePartial', ['p', {}], 'backup.restorePartial'],
   ['admin.backup.exportJsonl', [{}], 'backup.exportJsonl'],
+  ['admin.backup.exportRecords', [{}], 'backup.exportRecords'],
   ['admin.backup.rescan', [], 'backup.rescan'],
   // 【补】管理页的总览和设置（D69）
   ['admin.backup.setupEncryption', [{}], 'backup.setupEncryption'],

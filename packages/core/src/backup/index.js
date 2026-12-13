@@ -215,6 +215,14 @@ export async function restorePartial(core, packPath, selector, opt) {
 export async function exportJsonl(core, opt) { return exporter.exportJsonl(core, opt); }
 
 /**
+ * 能编辑的记录（D181）：现在有效的事实和经历，一行一条 ImportRecord，改了能用 ingest.import 再导回来。
+ * @param {import('../core-types.js').CoreContext} core
+ * @param {{dest?: string}} [opt]
+ * @returns {Promise<{path: string, counts: {facts: number, episodes: number, skipped: number}}>}
+ */
+export async function exportRecords(core, opt) { return exporter.exportRecords(core, opt ?? {}); }
+
+/**
  * 重新扫描本机和异地备份目录，按每个包的 manifest 重建 backups 表（恢复之后必须做）。
  * @param {import('../core-types.js').CoreContext} core
  * @returns {Promise<{found: number}>}

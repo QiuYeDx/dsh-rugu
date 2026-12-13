@@ -434,6 +434,17 @@ export function makeFakePm(o = {}) {
     calls,
     get readOnly() { return readOnly; },
     setReadOnly(v) { readOnly = v; },
+    // D181：导入记忆。主体写「认不出」的那条当成认不出人；一字不差的「已经有了」跳过
+    ingest: {
+      async import(records, o) {
+        rec('ingest.import', records, o); writable();
+        const r = { accepted: 0, skipped: 0, errors: [] };
+        records.forEach((x, index) => {
+          if (x.subjects.includes('认不出')) { r.skipped += 1; r.errors.push({ index, reason: 'subjects-unresolved' }); } else if (x.text === '已经有了') r.skipped += 1; else r.accepted += 1;
+        });
+        return r;
+      },
+    },
     status() {
       rec('status');
       return { readOnly, readOnlyReason: readOnly ? 'newer-schema' : null, schemaVersion: readOnly ? 13 : 12, codeSchemaVersion: 12, schema: { ok: true }, migration: null,
@@ -646,7 +657,7 @@ export function makeFakePm(o = {}) {
         rollback: (v) => { rec('admin.growth.rollback', v); writable(); },
       },
       backup: {
-        now: async () => { rec('admin.backup.now'); writable(); return [{ kind: 'manual', location: 'local', verified: true, size: 96e6 }]; },
+        now: async () => { rec('admin.backup.now'); writable(); return [{ id: 120, kind: 'manual', location: 'local', verified: true, size: 96e6, createdAt: now }]; },
         verify: async (p, o) => {
           rec('admin.backup.verify', p, o);
           if (p.includes('imported') && o?.recoveryCode !== 'PM7Q-4KX2-9WZD-HT3M-8RBV-C6NE') return { ok: false, errors: [o?.recoveryCode ? 'wrong-recovery-code' : 'no-key'], needsCode: true };
@@ -663,6 +674,7 @@ export function makeFakePm(o = {}) {
         restorePartial: async (p, sel, o) => { rec('admin.backup.restorePartial', p, sel, o); writable(); return { created: 5, merged: 2, skipped: 0 }; },
         exportJsonl: async (o) => { rec('admin.backup.exportJsonl', o); return { path: `${o.dest}pm-export-20261104T063000Z.${o.encrypt ? 'pmpack' : 'jsonl'}`, counts: { entity: 32, assertion: 128, episode: 41 } }; },
         rescan: async () => { rec('admin.backup.rescan'); return { found: backups.length }; },
+        exportRecords: async (o) => { rec('admin.backup.exportRecords', o); return { path: 'E:\\data\\memory\\backup\\export\\pm-records-20261104T063000Z.jsonl', counts: { facts: 128, episodes: 41, skipped: 3 } }; },
         // D180：目录、导入、移除
         dirs: () => ({ root: 'E:\\data\\memory\\backup', imported: 'E:\\data\\memory\\backup\\imported', incoming: null, export: 'E:\\data\\memory\\backup\\export',
           offsite: scenario === 'normal' ? 'D:\\备份\\记忆' : null }),

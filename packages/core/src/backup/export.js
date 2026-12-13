@@ -58,6 +58,27 @@ export async function exportJsonl(core, opt) {
   } finally { removeDir(dir); }
 }
 
+/**
+ * 能编辑的记录（D181）：现在有效的事实和经历，一行一条 ImportRecord（导入记忆认的格式），放进导出目录 pm-records-<时间>.jsonl。
+ * 改了、补了能用「导入记忆」再导回来；完全相同的那条导入时会跳过。不是备份：她自己、规矩、看法、原文都不在里面。
+ * @param {object} core
+ * @param {{dest?: string}} [opt]   dest 是目录；不给就是导出目录
+ * @returns {Promise<{path: string, counts: {facts: number, episodes: number, skipped: number}}>}
+ */
+export async function exportRecords(core, opt = {}) {
+  const at = core.now();
+  const dir = typeof opt.dest === 'string' && opt.dest ? opt.dest : exportDir(core);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `pm-records-${stampOf(at)}.jsonl`);
+  const tmp = `${file}.partial`;
+  try {
+    const r = await runDbTask('exportRecords', { file: core.store.file, dest: tmp, meta: { createdAt: at, coreVersion: CORE_VERSION } });
+    fs.renameSync(tmp, file);
+    core.log.info('backup.records-exported', { facts: r.counts.facts, episodes: r.counts.episodes });
+    return { path: file, counts: r.counts };
+  } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
+}
+
 /** 每月一份：本机明文 JSONL（人能读），设了异地目录再放一份加密的。 */
 export async function exportMonthly(core, { at = core.now() } = {}) {
   const out = [];

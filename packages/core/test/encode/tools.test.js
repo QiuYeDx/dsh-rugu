@@ -221,6 +221,28 @@ test('importRecords：来源方式 imported、不加激活痕迹、不写谁知�
   } finally { await w.cleanup(); }
 });
 
+test('importRecords（D181）：一字不差已经在的事实 / 经历跳过（「能编辑的记录」原样导回来不重复），改过的照常导入、交给对账', async () => {
+  const { w, owner, ming, g, enc } = await setup();
+  try {
+    enc.writeAssertion(w.core, { subjects: [ming], predicate: '爱好', text: '阿明喜欢钓鱼', kindHint: 'preference', certainty: 'stated', confidence: 0.8, imp: 5,
+      sources: [{ perceptId: null, speaker: ming, asserter: ming, mode: 'overheard', hop: 0, confidence: 0.8, at: 1 }], norm: {}, w: 1 });
+    const long = '那天大家一起去爬山，阿明走在最前面。'.repeat(20);
+    w.core.store.run(`INSERT INTO episodes(setting_key, narrative, header, t_start, t_end, participants_json, sealed_at, created_at) VALUES (?, ?, '', 1, 1, ?, 1, 1)`, g.key, long, JSON.stringify([ming]));
+    const recs = [
+      { subjects: ['阿明'], text: '阿明喜欢钓鱼', sourceMeta: {} },
+      { subjects: ['阿明'], text: `  ${long}\n`, sourceMeta: {} },
+      { subjects: ['阿明'], text: '阿明喜欢钓鱼和爬山', sourceMeta: { speaker: '阿杰' } },
+      { subjects: ['阿明'], text: '阿明喜欢钓鱼和爬山', sourceMeta: {} },
+    ];
+    const before = w.assertions().length;
+    const rep = await enc.importRecords(w.core, recs, { provenance: 'imported', source: 'records' });
+    assert.deepEqual([rep.accepted, rep.skipped, rep.errors.length], [1, 3, 0], '原样的两条和同一批里重复的一条跳过');
+    assert.equal(w.assertions().length, before + 1);
+    assert.equal(w.episodes().filter((e) => e.ep_kind === 'import').length, 0, '那段经历没有再写一遍');
+    assert.ok(owner);
+  } finally { await w.cleanup(); }
+});
+
 // ── D114：触发消息是这一轮她看到的、别人对她说的（读消息工具读到的也算）；原话核对不计较标点、空白、全角半角 ──
 
 const WRONG = '我这边收不到群里的消息，只能看到私聊里主人说的话';

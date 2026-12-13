@@ -273,6 +273,72 @@ const TASKS = {
     } finally { db.close(); }
   },
 
+  /**
+   * 能编辑的记录（D181）：现在有效的事实和经历，一行一条，格式就是导入记忆（ingest.import）认的 ImportRecord，
+   * 改了、补了能再导回来。第一行是 header（导入时跳过）。她自己、被藏起来 / 忘掉的、被取代的不导；人用名字写，不带内部编号。
+   */
+  exportRecords({ file, dest, meta }) {
+    const db = open(file, true);
+    const fd = fs.openSync(dest, 'w');
+    const counts = { facts: 0, episodes: 0, skipped: 0 };
+    const line = (o) => fs.writeSync(fd, `${JSON.stringify(o)}\n`);
+    try {
+      db.exec('BEGIN');
+      const has = (t) => hasTable(db, 'main', t);
+      line({ type: 'header', format: 'rugu-records', version: 1, ...meta });
+      if (!has('assertions') || !has('entities')) { db.exec('COMMIT'); return { counts }; }
+      const nameStmt = db.prepare(`SELECT COALESCE(NULLIF(e.display_name, ''),
+                                     (SELECT n.text_raw FROM entity_names n WHERE n.entity_id = e.id ORDER BY n.count DESC LIMIT 1)) AS name,
+                                     e.is_self AS self FROM entities e WHERE e.id = ?`);
+      const nameCache = new Map();
+      const nameOf = (id) => {
+        if (id == null) return null;
+        if (!nameCache.has(id)) { const r = nameStmt.get(id); nameCache.set(id, r && !r.self ? String(r.name ?? '').slice(0, 200) || null : null); }
+        return nameCache.get(id);
+      };
+      const label = has('settings') ? db.prepare('SELECT label FROM settings WHERE key = ?') : null;
+      const labelOf = (k) => (k && label ? String(label.get(k)?.label ?? '').slice(0, 200) || undefined : undefined);
+      const norm = has('flow_norms') ? db.prepare('SELECT restriction, allow_json, deny_json FROM flow_norms WHERE owner_kind = ? AND owner_id = ?') : null;
+      const sup = has('suppressions') ? db.prepare('SELECT 1 FROM suppressions WHERE owner_kind = ? AND owner_id = ?') : null;
+      const firstSource = has('sources') ? db.prepare('SELECT speaker, perceived_in FROM sources WHERE owner_kind = ? AND owner_id = ? ORDER BY at, id LIMIT 1') : null;
+      const subjStmt = db.prepare("SELECT entity_id FROM assertion_entities WHERE assertion_id = ? AND role IN ('subject','object') ORDER BY role DESC, entity_id");
+      const names = (ids) => (Array.isArray(ids) ? [...new Set(ids.map((x) => (typeof x === 'string' ? x : nameOf(x))).filter(Boolean))] : []);
+      const normOf = (kind, id) => {
+        const r = norm?.get(kind, id);
+        if (!r || (r.restriction === 'none' && !r.allow_json && !r.deny_json)) return undefined;
+        const allow = names(jsonParse(r.allow_json, null));
+        const deny = names(jsonParse(r.deny_json, null));
+        const scope = { ...(allow.length ? { allow } : {}), ...(deny.length ? { deny } : {}) };
+        return { restriction: r.restriction, ...(Object.keys(scope).length ? { scope } : {}) };
+      };
+      const clean = (o) => JSON.parse(JSON.stringify(o));
+      for (const a of db.prepare('SELECT id, text, valid_from, event_start, recorded_at FROM assertions WHERE superseded_by IS NULL ORDER BY COALESCE(valid_from, event_start, recorded_at), id').iterate()) {
+        if (sup?.get('assertion', a.id)) { counts.skipped += 1; continue; }
+        const subjects = names(subjStmt.all(a.id).map((r) => r.entity_id)).slice(0, 8);
+        const text = String(a.text ?? '').trim().slice(0, 4000);
+        if (!subjects.length || !text) { counts.skipped += 1; continue; }
+        const src = firstSource?.get('assertion', a.id);
+        line(clean({ subjects, text, sourceMeta: { speaker: nameOf(src?.speaker) ?? undefined, at: a.valid_from ?? a.event_start ?? a.recorded_at, settingLabel: labelOf(src?.perceived_in) }, norm: normOf('assertion', a.id) }));
+        counts.facts += 1;
+      }
+      if (has('episodes')) {
+        for (const e of db.prepare("SELECT id, setting_key, narrative, participants_json, t_start FROM episodes WHERE ep_kind IN ('event','diary','import') ORDER BY t_start, id").iterate()) {
+          if (sup?.get('episode', e.id)) { counts.skipped += 1; continue; }
+          const subjects = names(jsonParse(e.participants_json, [])).slice(0, 8);
+          const text = String(e.narrative ?? '').trim().slice(0, 4000);
+          if (!subjects.length || !text) { counts.skipped += 1; continue; }
+          line(clean({ subjects, text, sourceMeta: { at: e.t_start, settingLabel: labelOf(e.setting_key) }, norm: normOf('episode', e.id) }));
+          counts.episodes += 1;
+        }
+      }
+      db.exec('COMMIT');
+      return { counts };
+    } finally {
+      fs.closeSync(fd);
+      try { db.close(); } catch { /* 尽力 */ }
+    }
+  },
+
   /** 可移植导出（§12.4.7）：一个只读事务里的一致快照，逐行写 JSONL，不依赖表结构。 */
   exportJsonl({ file, dest, meta }) {
     const db = open(file, true);

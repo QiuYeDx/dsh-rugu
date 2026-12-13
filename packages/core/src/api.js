@@ -541,6 +541,7 @@ function buildApi(core, { startup, files }) {
         restore: (p, o) => core.mods.backup.restoreFull(core, p, o),
         restorePartial: (p, sel, o) => { writable(core); return core.mods.backup.restorePartial(core, p, sel, o); },
         exportJsonl: (o) => core.mods.backup.exportJsonl(core, o),
+        exportRecords: (o) => core.mods.backup.exportRecords(core, o),
         rescan: () => core.mods.backup.rescan(core),
         /** 【补】导入一个记忆包（D180）：收进导入目录、登记、能解开就验证；不碰现在的记忆。 */
         importPack: async (file, o) => { writable(core); return core.mods.backup.importPack(core, file, o); },

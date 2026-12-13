@@ -861,7 +861,7 @@ Rugu.define('settings', (R) => {
       const xs = packs.filter((b) => !filter || keyOf(b) === filter);
       const shown = showAll ? xs : xs.slice(0, 8);
       R.clear(listBox, xs.length ? list(shown.map((b) => packRow(b, ctx, ro))) : R.empty({ ic: 'archive', title: '还没有备份',
-        text: '每天夜里 04:30 会自动备份一次。现在也可以手动备一份；别的电脑上的备份，点「导入」拿进来。' }),
+        text: '每天夜里 04:30 会自动备份一次。现在也可以手动备一份；别的电脑上的备份，点「导入备份包…」拿进来。' }),
         xs.length > 8 ? h('div', { class: 'set-acts' }, btn(showAll ? '只看最近 8 份' : `显示全部 ${xs.length} 份`, { size: 'sm', kind: 'ghost', onclick: () => { showAll = !showAll; drawList(); } })) : null);
     };
     drawList();
@@ -869,7 +869,7 @@ Rugu.define('settings', (R) => {
       R.clear(nowBtn, h('span', { class: 'spin' }), '正在备份…'); nowBtn.disabled = true;
       try { const r = await R.api.act('backup.now'); ok(`做好了 ${r.packs?.length ?? 0} 份，都验证过了`); ctx.reload(); } catch (e) { fail(e); R.clear(nowBtn, icon('archive', 16), '立即备份'); nowBtn.disabled = false; }
     } });
-    const importBtn = btn('导入…', { ic: 'upload', disabled: ro, title: '把别的电脑上的备份、或者下载下来的记忆包拿进来', onclick: () => importDialog(d, ctx) });
+    const importBtn = btn('导入备份包…', { ic: 'upload', disabled: ro, title: '把别的电脑上的备份、或者下载下来的备份包（.pmpack）拿进来', onclick: () => importDialog(d, ctx) });
     const failed = packs.filter((b) => b.verifyStatus === 'failed');
     const headLine = o ? `上次备份 ${o.last ? fmt.when(o.last.at) : '还没有'}` : '备份的状态读不出来';
     const hint = o ? [o.lastOk ? `最近一份验证过的：${fmt.when(o.lastOk)}` : '还没有验证过的', o.totalBytes ? `占用 ${bytes(o.totalBytes)}` : null, o.diskFreeGb != null ? `盘里还剩 ${o.diskFreeGb} GB` : null].filter(Boolean).join(' · ') : R.errorText({ code: d.overview?.error });
@@ -880,16 +880,18 @@ Rugu.define('settings', (R) => {
     }, '备份的种类') : null;
     R.clear(box,
       h('div', { class: 'set-status' }, h('div', { class: 'ftext' }, h('div', { class: 'ftitle' }, headLine), h('div', { class: 'fhint' }, hint)), h('div', { class: 'set-status-acts' }, importBtn, nowBtn)),
+      h('p', { class: 'fhint set-gap-s' }, '换电脑、出了问题要恢复，用的都是备份包：在下面的列表里「下载备份包」，到新电脑上点「导入备份包…」，再选「整体恢复」。'),
       o?.lowDisk ? h('div', { class: 'set-gap-s' }, note('bad', `备份所在的盘快满了${o.diskFreeGb != null ? `（还剩 ${o.diskFreeGb} GB）` : ''}：清一清，或者设一个异地目录。`)) : null,
       failed.length ? h('div', { class: 'set-gap-s' }, note('warn', `有 ${failed.length} 份备份没通过验证（${failed.slice(0, 2).map((b) => `${fmt.day(b.createdAt)} 的${PACK_KIND[b.kind] ?? ''}`).join('、')}）。新的备份正常的话一般不用管；连着几天都这样再来看。`)) : null,
       o?.gaps?.length ? h('div', { class: 'set-gap-s' }, note('warn', `恢复后有 ${o.gaps.length} 段经历补不回来。遇到相关的话题时，她会像人记不清一样说「好像有点印象」。`)) : null,
       ro ? h('div', { class: 'set-gap-s' }, note('info', '记忆库只读的时候，备份、导入、恢复都先做不了。')) : null,
       section('存在哪儿', null, whereBlock(d, o, ro, ctx)),
       section('备份包', d.packs?.total ? `${d.packs.total} 份` : null, keySeg, h('div', { class: 'set-gap-s' }, listBox)),
+      section('记忆的文字版', null, textBlock(d, ro, ctx)),
       h('div', { class: 'set-more set-folds' },
         more('加密和恢复码', encryptBlock(o, ro, ctx)),
         more('恢复演练', drillBlock(d.drills)),
-        more('导出成能读的文件（JSONL）', exportBlock(d, o, ro, dirs))));
+        more('给人看的完整记录（不能用来恢复）', exportBlock(d, o, ro, dirs))));
   }
   const bytes = (n) => (n == null ? '—' : n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`);
   /** 页面开在别的设备上时，「在文件夹中显示」打开的是跑 DSH 的那台电脑上的窗口（D180）。 */
@@ -963,7 +965,7 @@ Rugu.define('settings', (R) => {
     const st = bad ? status('验证没通过', 'bad') : b.verifyStatus === 'ok' ? status('验证过', 'ok') : status(b.encrypted && imported ? '要恢复码' : '待验证', 'dim');
     const items = () => [
       { label: '在文件夹中显示', ic: 'folder', onSelect: () => revealIt({ id: b.id }) },
-      { label: '下载', ic: 'download', onSelect: async () => { try { await R.api.download({ id: b.id }); } catch (e) { fail(e); } } },
+      { label: '下载备份包（换电脑用）', ic: 'download', onSelect: async () => { try { await R.api.download({ id: b.id }); } catch (e) { fail(e); } } },
       { sep: true },
       { label: '验证', ic: 'checkc', disabled: ro, onSelect: () => verify(b, ctx) },
       { label: '部分恢复…', ic: 'undo', disabled: ro || bad, onSelect: () => partialRestore(b, ctx) },
@@ -1061,6 +1063,27 @@ Rugu.define('settings', (R) => {
 
   // ── 导入（D180）：选文件（或拖进来）分块传上去 → 收进导入目录、验证 → 再决定恢复不恢复；大文件可以自己拷进导入目录再重新扫描 ──
   const PACK_EXT = '.pmpack';
+  /** 分块上传一个文件（D180）：返回上传 id；onId 一拿到 id 就告诉调用方（出错时好取消）。 */
+  async function sendFile(f, signal, onProgress, onId) {
+    const st = await R.api.act('backup.importStart', { size: f.size });
+    const id = st.id;
+    onId?.(id);
+    let chunk = st.chunk ?? 4 * 1024 * 1024;
+    let off = 0;
+    while (off < f.size) {
+      if (signal.aborted) throw new R.ApiError(0, { code: 'ABORTED', error: '已取消' });
+      try {
+        const r = await R.api.upload(id, off, f.slice(off, Math.min(f.size, off + chunk)), signal);
+        off = r.got;
+      } catch (e) {
+        if (e.status === 413 && chunk > 256 * 1024) { chunk = Math.floor(chunk / 2); continue; }   // DSH 嫌一块太大：切小再来
+        if (e.code === 'BAD_UPLOAD' && e.got != null && e.got !== off) { off = e.got; continue; }    // 位置接不上：按服务端收到的接着传
+        throw e;
+      }
+      onProgress(off);
+    }
+    return id;
+  }
   function importDialog(d, ctx) {
     const dirs = d.dirs ?? {};
     let ctl = null;          // 正在传的：{abort, id}
@@ -1079,8 +1102,8 @@ Rugu.define('settings', (R) => {
         try { const r = await R.api.act('backup.rescan'); ok(`找到 ${r.found} 份`); finished = true; layer.close(); } catch (e) { fail(e); }
       } })));
     const closeBtn = btn('关闭', { onclick: () => layer.close() });
-    const layer = R.dialog({ title: '导入备份',
-      body: [h('p', null, '记忆包是 .pmpack 文件：这台或别的电脑上做的备份，或者从这里「下载」下来的。导入以后它出现在备份列表里，标着「导入的」，不会被自动删；要用它，再选「整体恢复」或「部分恢复」。导入本身不改动现在的记忆。'),
+    const layer = R.dialog({ title: '导入备份包',
+      body: [h('p', null, '备份包是 .pmpack 文件：这台或别的电脑上做的备份，或者从这里「下载备份包」下来的。导入以后它出现在备份列表里，标着「导入的」，不会被自动删；要用它，再选「整体恢复」或「部分恢复」。导入本身不改动现在的记忆。'),
         stage, folderWay],
       actions: [closeBtn],
       onClose: () => { if (ctl) { ctl.abort(); } if (finished) ctx.reload(); } });
@@ -1088,7 +1111,7 @@ Rugu.define('settings', (R) => {
     R.clear(stage, drop);
 
     async function upload(f) {
-      if (!/\.pmpack$/i.test(f.name)) { R.toast('要选 .pmpack 结尾的记忆包文件', { tone: 'bad' }); return; }
+      if (!/\.pmpack$/i.test(f.name)) { R.toast(/\.(jsonl|json|txt)$/i.test(f.name) ? '这是文字的记录，不是备份包：在「记忆的文字版」里用「导入记忆…」' : '要选 .pmpack 结尾的备份包文件', { tone: 'bad' }); return; }
       const ac = new AbortController();
       const bar = h('i');
       const pct = h('span', { class: 'muted' }, '准备上传…');
@@ -1097,24 +1120,11 @@ Rugu.define('settings', (R) => {
       let id = null;
       ctl = { abort: () => ac.abort() };
       try {
-        const st = await R.api.act('backup.importStart', { size: f.size });
-        id = st.id;
-        let chunk = st.chunk ?? 4 * 1024 * 1024;
-        let off = 0;
-        while (off < f.size) {
-          if (ac.signal.aborted) throw new R.ApiError(0, { code: 'ABORTED', error: '已取消' });
-          try {
-            const r = await R.api.upload(id, off, f.slice(off, Math.min(f.size, off + chunk)), ac.signal);
-            off = r.got;
-          } catch (e) {
-            if (e.status === 413 && chunk > 256 * 1024) { chunk = Math.floor(chunk / 2); continue; }   // DSH 嫌一块太大：切小再来
-            if (e.code === 'BAD_UPLOAD' && e.got != null && e.got !== off) { off = e.got; continue; }    // 位置接不上：按服务端收到的接着传
-            throw e;
-          }
+        id = await sendFile(f, ac.signal, (off) => {
           const p = Math.floor((off / f.size) * 100);
           bar.style.width = `${p}%`;
           R.clear(pct, `${bytes(off)} / ${bytes(f.size)} · ${p}%`);
-        }
+        }, (x) => { id = x; });
         R.clear(pct, h('span', { class: 'spin' }), '传完了，正在核对…');
         cancel.disabled = true;
         ctl = null;
@@ -1164,6 +1174,168 @@ Rugu.define('settings', (R) => {
     }
   }
 
+  // ── 记忆的文字版（D181）：导出成能编辑的记录、导入记忆（先预览再导）、格式说明和给 AI 的提示词 ──
+  const RECORD_EXAMPLE = [
+    '{"subjects":["小林"],"text":"小林在杭州读研，学的是材料","sourceMeta":{"speaker":"小林","at":"2023-05-01","settingLabel":"大学同学群"}}',
+    '{"subjects":["小林","阿杰"],"text":"小林和阿杰前年国庆一起去爬了黄山，下山时小林扭了脚","sourceMeta":{"at":"2024-10-02"}}',
+  ].join('\n');
+  const AI_PROMPT = `下面是一些以前的聊天记录。请从里面整理出值得长期记住的事，输出成 JSONL：每行一个 JSON 对象，一行一条，除此之外不要输出任何文字（不要编号、不要解释、不要用代码块包起来）。
+
+每个对象的字段：
+- subjects：这件事是关于谁的，写人的名字，是一个数组，至少一个。同一个人始终用同一个名字。聊天里的「我」是「【在这里写你的名字】」。
+- text：一句完整的话，写清楚是谁、什么事，不看上下文也能看懂。一条只记一件事；一段经历可以写长一点（最多 4000 字）。
+- sourceMeta.speaker：这件事是谁说的（名字）。不确定就省略。
+- sourceMeta.at：大概是什么时候，写成 2023-05-01 这样。不确定就省略。
+- sourceMeta.settingLabel：在哪儿聊的（比如某个群、私聊）。可以省略。
+
+要求：
+- 只记聊天里确实说过的事，不要推测、不要补充；
+- 关于 AI 自己的设定、性格、说话方式不用记（那是人设，另外设置）；
+- 打招呼、闲聊、没有信息量的话不用记。
+
+例子：
+${RECORD_EXAMPLE}
+
+聊天记录：
+【把聊天记录贴在这里】`;
+  const RECORDS_FILE_MAX = 32 * 1024 * 1024;
+
+  function textBlock(d, ro, ctx) {
+    const result = h('div');
+    const exportBtn = btn('导出并下载', { size: 'sm', ic: 'download', disabled: ro, onclick: async () => {
+      exportBtn.disabled = true; R.clear(exportBtn, h('span', { class: 'spin' }), '正在导出…');
+      try {
+        const r = await R.api.act('records.export');
+        const c = r.counts ?? {};
+        R.clear(result, h('div', { class: 'set-inline set-gap-s set-wrap' }, status('已导出', 'ok'), mono(r.name), h('span', { class: 'muted' }, `${c.facts ?? 0} 条事实、${c.episodes ?? 0} 段经历`),
+          btn('再下载一次', { size: 'sm', kind: 'ghost', ic: 'download', onclick: async () => { try { await R.api.download({ name: r.name }); } catch (e) { fail(e); } } }), revealBtn({ name: r.name })));
+        await R.api.download({ name: r.name });
+      } catch (e) { fail(e); }
+      exportBtn.disabled = false; R.clear(exportBtn, icon('download', 16), '导出并下载');
+    } });
+    return h('div', null,
+      h('p', { class: 'fhint' }, '把她记得的事变成一行一条的文字：改错的、补漏的，改完再导回来；也可以把以前的聊天记录交给你常用的 AI，让它整理成这个格式再导进来。这不是备份：人设、她对人的看法、规矩、原话都不在里面。'),
+      h('div', { class: 'form set-gap-s' },
+        frow({ title: '导出成能编辑的记录', stack: true,
+          hint: '现在有效的事实和经历，一行一条。改完用「导入记忆…」导回来：一字没动的那些会跳过，不会重复；改过的会当成新的说法导入，和原来的那条对一遍账。删掉某一行不会让她忘掉，要忘掉请到「记忆」里去删。',
+          control: h('div', null, h('div', { class: 'set-acts set-acts-tight' }, exportBtn), result) }),
+        frow({ title: '导入记忆', stack: true,
+          hint: '一行一条的记录文件（.jsonl），格式见下面的「格式说明」。先给你看要导入哪些、有没有写错的，确认以后才导；导入前会自动做一份备份。导进来的事她会当作「听说的」，没有亲耳听到的那么确定。',
+          control: h('div', { class: 'set-acts set-acts-tight' }, btn('导入记忆…', { size: 'sm', kind: 'primary', ic: 'upload', disabled: ro, onclick: () => recordsDialog(ctx) })) }),
+        frow({ title: '让 AI 帮你整理', stack: true,
+          hint: '把以前的聊天记录和这段提示词一起交给你常用的 AI，让它整理成能导入的格式，存成 .jsonl 文件再导进来。提示词里有两处要换成你自己的。',
+          control: h('div', { class: 'set-acts set-acts-tight' }, btn('复制提示词', { size: 'sm', ic: 'copy', onclick: () => copyText(AI_PROMPT, '已复制提示词') }), btn('格式说明', { size: 'sm', kind: 'ghost', onclick: formatDialog })) })),
+      h('p', { class: 'fhint set-gap-s' }, '人设（她是谁、怎么说话）不在记忆里，在「基本 · 她是谁」里改。', R.link('去改', 'settings/basic')));
+  }
+
+  function formatDialog() {
+    const layer = R.dialog({ title: '记录的格式',
+      body: [h('p', null, '一个文本文件，一行一条记录，每条是一个 JSON 对象（存成 .jsonl；一个 JSON 数组也认）。空行和 # 开头的行会跳过。'),
+        h('pre', { class: 'item mono set-pre' }, RECORD_EXAMPLE),
+        list([
+          row({ title: 'subjects（必填）', meta: '这件事是关于谁的：人的名字，数组。认得的名字会对上她已经认识的人，认不出的会先记成一个新的人，以后再合并。' }),
+          row({ title: 'text（必填）', meta: '记的是什么：一句完整的话。短的记成一条事实，长的（一段经历）记成一段经历，最多 4000 字。' }),
+          row({ title: 'sourceMeta.speaker', meta: '是谁说的（名字）。可以省略。' }),
+          row({ title: 'sourceMeta.at', meta: '什么时候：2023-05-01 这样的日期，或者毫秒数。可以省略，省略就按导入的时候算。' }),
+          row({ title: 'sourceMeta.settingLabel', meta: '在哪儿说的，比如某个群。可以省略。' }),
+          row({ title: 'norm.restriction', meta: '这件事能不能往外说：none（可以）/ soft（别主动说）/ strict（别说）。可以省略。' }),
+        ]),
+        h('p', { class: 'fhint' }, '「导出成能编辑的记录」导出的就是这个格式，第一行是说明（导入时跳过）。')],
+      actions: [btn('复制例子', { ic: 'copy', onclick: () => copyText(RECORD_EXAMPLE, '已复制例子') }), btn('好了', { kind: 'primary', onclick: () => layer.close() })] });
+    layer.box.classList.add('set-wide');
+  }
+
+  function recordsDialog(ctx) {
+    let ctl = null;
+    let imported = false;
+    let stageId = null;
+    const stage = h('div', { class: 'set-import' });
+    const file = h('input', { type: 'file', accept: '.jsonl,.json,.txt,application/x-ndjson,application/json,text/plain', hidden: true, onchange: () => { const f = file.files?.[0]; file.value = ''; if (f) send(f); } });
+    const pick = btn('选择文件…', { kind: 'primary', ic: 'file', onclick: () => file.click() });
+    const drop = h('div', { class: 'set-drop', tabindex: '-1' }, icon('upload', 22), h('div', null, h('b', null, '把 .jsonl 记录文件拖到这里'), h('span', { class: 'muted' }, '或者')), pick, file);
+    drop.addEventListener('dragover', (e) => { if (ctl) return; e.preventDefault(); drop.classList.add('on'); });
+    drop.addEventListener('dragleave', () => drop.classList.remove('on'));
+    drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('on'); if (ctl) return; const f = e.dataTransfer?.files?.[0]; if (f) send(f); });
+    const closeBtn = btn('关闭', { onclick: () => layer.close() });
+    const layer = R.dialog({ title: '导入记忆',
+      body: [h('p', null, '选一个一行一条的记录文件：「导出成能编辑的记录」改过的，或者让 AI 从以前的聊天里整理出来的。先看预览，确认以后才导入。'),
+        stage, h('p', { class: 'fhint' }, '格式不清楚？', h('a', { href: '#', onclick: (e) => { e.preventDefault(); formatDialog(); } }, '看格式说明'), '。备份包（.pmpack）不在这里导，用上面的「导入备份包…」。')],
+      actions: [closeBtn],
+      onClose: () => {
+        if (ctl) ctl.abort();
+        if (stageId) R.api.act('records.discard', { stageId }).catch(() => { /* 半小时后作废 */ });
+        if (imported) ctx.reload();
+      } });
+    layer.box.classList.add('set-wide');
+    R.clear(stage, drop);
+    const again = () => btn('换一个文件', { size: 'sm', kind: 'ghost', onclick: () => { if (stageId) { R.api.act('records.discard', { stageId }).catch(() => {}); stageId = null; } R.clear(stage, drop); } });
+
+    async function send(f) {
+      if (/\.pmpack$/i.test(f.name)) { R.toast('这是备份包：关掉这个框，用「导入备份包…」', { tone: 'bad' }); return; }
+      if (f.size > RECORDS_FILE_MAX) { R.toast('文件太大了（最多 32 MB），拆成几个分开导', { tone: 'bad' }); return; }
+      if (!f.size) { R.toast('这是个空文件', { tone: 'bad' }); return; }
+      const ac = new AbortController();
+      let id = null;
+      ctl = { abort: () => ac.abort() };
+      R.clear(stage, h('div', { class: 'set-upl' }, h('div', { class: 'set-meterhead' }, h('span', { class: 'set-upl-name' }, f.name), h('span', { class: 'muted' }, h('span', { class: 'spin' }), '正在读…'))));
+      try {
+        id = await sendFile(f, ac.signal, () => {}, (x) => { id = x; });
+        const r = await R.api.act('records.inspect', { id });
+        id = null;
+        ctl = null;
+        preview(f.name, r);
+      } catch (e) {
+        ctl = null;
+        if (id) { try { await R.api.act('backup.importCancel', { id }); } catch { /* 半小时后作废 */ } }
+        if (e.code === 'ABORTED') { if (stage.isConnected) R.clear(stage, drop); return; }
+        if (stage.isConnected) R.clear(stage, note('bad', R.errorText(e)), h('div', { class: 'set-gap-s' }, drop));
+      }
+    }
+
+    function preview(name, r) {
+      stageId = r.stageId ?? null;
+      const head = `${name}：一共 ${r.total} 条，能导入 ${r.valid} 条${r.invalidCount ? `，有 ${r.invalidCount} 条写得不对` : ''}`;
+      const who = r.people?.length ? `涉及 ${r.peopleCount} 个人：${r.people.map((p) => `${p.name}（${p.count}）`).join('、')}${r.peopleCount > r.people.length ? ' 等' : ''}` : null;
+      const when = r.range ? `时间从 ${fmt.day(r.range.from)} 到 ${fmt.day(r.range.to)}` : null;
+      const samples = (r.samples ?? []).map((x) => row({ title: x.text, meta: metaLine(`第 ${x.line} 行`, x.subjects.join('、'), x.speaker ? `${x.speaker} 说的` : null, x.at != null ? fmt.day(x.at) : null, x.settingLabel) }));
+      const bad = r.invalidCount ? more(`写得不对的 ${r.invalidCount} 条（导入时跳过）`, list((r.invalid ?? []).map((x) => row({ title: `第 ${x.line} 行`, meta: x.reason }))),
+        r.invalidCount > (r.invalid ?? []).length ? h('p', { class: 'fhint' }, `只列出了前 ${(r.invalid ?? []).length} 条。`) : null) : null;
+      if (!r.valid) {
+        R.clear(stage, note('bad', [h('b', { class: 'set-b' }, head), h('div', { class: 'fhint' }, '没有能导入的记录。对照「格式说明」改一改再试。')]), bad, h('div', { class: 'set-acts' }, again()));
+        return;
+      }
+      const ck = h('input', { type: 'checkbox', checked: true });
+      const go = btn(`导入 ${r.valid} 条`, { kind: 'primary', size: 'sm', disabled: ctx.readOnly, onclick: async () => {
+        go.disabled = true; R.clear(go, h('span', { class: 'spin' }), ck.checked ? '正在备份，然后导入…' : '正在导入…');
+        try {
+          const res = await R.api.act('records.import', { stageId, backupFirst: ck.checked });
+          stageId = null;
+          imported = true;
+          result(res);
+        } catch (e) {
+          if (e.code === 'NOT_FOUND') stageId = null;
+          fail(e); go.disabled = false; R.clear(go, `导入 ${r.valid} 条`);
+        }
+      } });
+      R.clear(stage, note(r.invalidCount ? 'warn' : 'info', [h('b', { class: 'set-b' }, head), who ? h('div', { class: 'fhint' }, who) : null, when ? h('div', { class: 'fhint' }, when) : null]),
+        h('div', { class: 'set-gap-s' }, h('div', { class: 'fhint' }, '抽几条看看：'), list(samples)), bad,
+        h('label', { class: 'cbox set-gap-s' }, ck, h('span', null, '导入前先做一份备份（导得不满意，整体恢复到它就回到导入之前）')),
+        h('div', { class: 'set-acts' }, go, again()));
+    }
+
+    function result(res) {
+      const lines = [`导入了 ${res.accepted} 条${res.skipped ? `，跳过 ${res.skipped} 条` : ''}。`];
+      if (res.skipped) lines.push('跳过的是已经有的（一字不差）、同一个文件里重复的，或者认不出是谁的。');
+      if (res.backup) lines.push(`导入前做了一份备份${res.backup.createdAt ? `（${fmt.when(res.backup.createdAt)}）` : ''}，在备份包列表里：不满意就整体恢复到它。`);
+      lines.push('和已有记忆说法不一样的，夜里整理时会对一遍账。');
+      const errs = res.errorCount ? more(`没导进去的 ${res.errorCount} 条`, list((res.errors ?? []).map((x) => row({ title: x.line != null ? `第 ${x.line} 行` : '某一条', meta: ERR_REASON[x.reason] ?? x.reason })))) : null;
+      R.clear(stage, note(res.accepted ? 'ok' : 'warn', [h('b', { class: 'set-b' }, res.accepted ? '导好了' : '一条也没有导进去'), ...lines.map((t) => h('div', { class: 'fhint' }, t))]), errs,
+        h('div', { class: 'set-acts' }, R.link('去「记忆」里看看', 'memory'), btn('再导入一份', { size: 'sm', kind: 'ghost', onclick: () => R.clear(stage, drop) })));
+      R.clear(closeBtn, '好了');
+    }
+  }
+  const ERR_REASON = { 'subjects-unresolved': '认不出这是关于谁的', duplicate: '已经有了' };
+
   function encryptBlock(o, ro, ctx) {
     const on = !!o?.offsite?.encrypted;
     return h('div', null, h('div', { class: 'form' }, frow({ title: on ? '备份加密开着' : '还没设恢复码', right: true, hint: '换电脑、本机的密钥丢了时，只能靠恢复码解开加密的包。恢复码只显示一次，请抄在电脑以外的地方。',
@@ -1195,11 +1367,11 @@ Rugu.define('settings', (R) => {
   function exportBlock(d, o, ro, dirs) {
     const enc = h('input', { type: 'checkbox', disabled: !o?.offsite?.encrypted });
     const result = h('div');
-    return h('div', null, h('p', { class: 'fhint' }, '一个人能读懂的 JSONL 文件：人、事实（含旧版本）、经历、打算、规矩、原文片段、她自己。不依赖数据库的结构和想起来的方式，给你自己看、给别的工具用。'),
-      h('p', { class: 'fhint' }, '它不能从「导入」导回来：要搬到新电脑、或者留一份能恢复的，在上面的列表里「下载」一份备份包。每个月 1 号也会自动导出一份，放在下面这个文件夹里。'),
+    return h('div', null, note('warn', [h('b', { class: 'set-b' }, '这不是备份，也导不回来。'), h('div', { class: 'fhint' }, '换电脑、恢复用备份包（上面的列表里「下载备份包」）；想改了再导回来，用「记忆的文字版」里的「导出成能编辑的记录」。')]),
+      h('p', { class: 'fhint set-gap-s' }, '这是她全部记忆的原样展开（JSONL）：人、事实（含旧版本）、经历、打算、规矩、原文片段、她自己，条目之间用内部编号互相引用。给你自己翻看、给别的工具分析用。每个月 1 号会自动导出一份，放在下面这个文件夹里。'),
       dirs?.export ? h('div', { class: 'set-gap-s' }, pathLine(null, dirs.export, { what: 'export' })) : null,
       h('label', { class: 'cbox set-gap-s' }, enc, h('span', null, o?.offsite?.encrypted ? '用恢复码加密' : '用恢复码加密（先在「加密和恢复码」里设恢复码）')),
-      h('div', { class: 'set-acts' }, btn('导出', { size: 'sm', ic: 'download', disabled: !d.exportReady || ro, title: d.exportReady ? null : '没有配置导出目录', onclick: async () => {
+      h('div', { class: 'set-acts' }, btn('导出完整记录', { size: 'sm', ic: 'download', disabled: !d.exportReady || ro, title: d.exportReady ? null : '没有配置导出目录', onclick: async () => {
         try {
           const r = await R.api.act('backup.export', { encrypt: enc.checked });
           R.clear(result, h('div', { class: 'set-inline set-gap-s set-wrap' }, status('已导出', 'ok'), mono(r.name), h('span', { class: 'muted' }, `${Object.values(r.counts ?? {}).reduce((a, n) => a + n, 0)} 行`),

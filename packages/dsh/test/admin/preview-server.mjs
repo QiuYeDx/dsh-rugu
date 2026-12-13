@@ -37,7 +37,14 @@ const skyClock = () => (previewNow ?? Date.UTC(2026, 10, 4, 6, 30)) + (Date.now(
 for (const s of SCENARIOS) {
   // 「在文件夹中显示」（D180）：假数据的路径不在这台电脑上，预览里只打一行日志，不真的开窗口
   const reveal = async (p) => { console.log(`[preview] 在文件夹中显示：${p}`); return { shown: p }; };
-  const h = createAdminHandlers({ pm: makeFakePm({ scenario: s, now: previewNow, clock: skyClock }), host: makeFakeHost({ scenario: s, now: previewNow }), exportDir, now: skyClock, log: { info() {}, warn() {}, error() {} }, reveal });
+  const pm = makeFakePm({ scenario: s, now: previewNow, clock: skyClock });
+  // D181：「导出成能编辑的记录」真的写一个文件，好让下载能走通
+  pm.admin.backup.exportRecords = async () => {
+    const file = path.join(exportDir, 'pm-records-20261104T063000Z.jsonl');
+    fs.writeFileSync(file, '{"type":"header","format":"rugu-records","version":1}\n{"subjects":["阿明"],"text":"阿明在杭州读研","sourceMeta":{"at":1700000000000}}\n');
+    return { path: file, counts: { facts: 1, episodes: 0, skipped: 0 } };
+  };
+  const h = createAdminHandlers({ pm, host: makeFakeHost({ scenario: s, now: previewNow }), exportDir, now: skyClock, log: { info() {}, warn() {}, error() {} }, reveal });
   scenarios[s] = { [ROUTES.page]: h.page, [ROUTES.data]: h.data, [ROUTES.act]: h.act, [ROUTES.file]: h.file, [ROUTES.upload]: h.upload };
 }
 // 首次设置模式（还没有核心）：和真的一样只开设置模式的路由（打开就是向导）

@@ -454,10 +454,16 @@ export async function importRecords(core, records, opt) {
   const cfg = core.config.get();
   const now = core.now();
   const source = String(opt?.source ?? 'import');
+  // 【D181】一字不差已经在的（现有的事实、经历）直接跳过：「导出成能编辑的记录」原样导回来、同一个文件导两遍都不会重复。
+  // 这一批开头读一遍，导进来的也加进去；改过的那条不算重复，照常导入、交给对账。
+  const seen = new Set();
+  for (const r of core.store.all('SELECT text FROM assertions WHERE superseded_by IS NULL')) seen.add(String(r.text ?? '').trim());
+  for (const r of core.store.all("SELECT narrative FROM episodes WHERE ep_kind IN ('event','diary','import')")) seen.add(String(r.narrative ?? '').trim());
   core.store.tx(() => {
     records.forEach((rec, index) => {
       try {
         core.store.tx(() => {
+          if (seen.has(String(rec.text ?? '').trim())) throw new Abort('duplicate');
           // 认人：subjects 和说话人都是名字
           const names = [...new Set([...(rec.subjects ?? []), ...(rec.sourceMeta?.speaker ? [rec.sourceMeta.speaker] : [])])];
           const ents = names.map((name, i) => {
@@ -500,6 +506,7 @@ export async function importRecords(core, records, opt) {
             });
             if (d.op === 'dup') core.store.run('UPDATE assertions SET needs_reconcile = 1 WHERE id = ?', id);
           }
+          seen.add(String(rec.text ?? '').trim());
           report.accepted += 1;
         });
       } catch (e) {

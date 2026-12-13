@@ -20,6 +20,7 @@ import { createViews, codeOf } from './views.js';
 import { createActions, exportFileName } from './actions.js';
 import { renderNextPage, pageCsp } from './page.js';
 import { createUploads, createTickets, CHUNK_MAX } from './files.js';
+import { createStage } from './records.js';
 import { SETUP_MODE_VIEWS } from './settings-views.js';
 import { SETUP_MODE_ACTIONS } from './settings-actions.js';
 
@@ -63,6 +64,8 @@ function errorResponse(e) {
     case 'READ_ONLY': return fail(409, 'READ_ONLY', '数据库现在是只读的，不能改');
     case 'NOT_FOUND': return fail(404, 'NOT_FOUND', String(e.message ?? '没有找到').slice(0, 200));
     case 'BUSY': return fail(409, 'BUSY', String(e.message).slice(0, 200));
+    case 'BAD_RECORDS':
+    case 'NOT_RECORDS': return fail(422, code, String(e.message).slice(0, 300));
     case 'BAD_UPLOAD': return fail(400, 'BAD_UPLOAD', String(e.message).slice(0, 200), Number.isSafeInteger(e.got) ? { got: e.got } : {});
     case 'UNAVAILABLE': return fail(503, 'UNAVAILABLE', String(e.message).slice(0, 200));
     case 'TIMEOUT': return fail(504, 'TIMEOUT', '宿主没有及时响应');
@@ -117,7 +120,8 @@ export function createAdminHandlers(deps) {
   };
   const uploads = createUploads({ dir: incomingDir, now });
   const tickets = createTickets({ now });
-  const actions = createActions({ pm: deps.pm, host: deps.host ?? null, now, confirms, exportDir, views, uploads, tickets, reveal: deps.reveal });
+  const stage = createStage({ now });
+  const actions = createActions({ pm: deps.pm, host: deps.host ?? null, now, confirms, exportDir, views, uploads, tickets, stage, reveal: deps.reveal });
   const tokenBuf = Buffer.from(token);
 
   function authed(req) {
@@ -256,6 +260,6 @@ export function createAdminHandlers(deps) {
       });
     },
 
-    dispose() { confirms.clear(); uploads.clear(); tickets.clear(); },
+    dispose() { confirms.clear(); uploads.clear(); tickets.clear(); stage.clear(); },
   };
 }

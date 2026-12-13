@@ -364,9 +364,22 @@ export async function rotate(core) {
   }
   // 每月导出也只留最近几份
   deleted += rotateExports(core, r.export);
+  deleted += rotateRecords(core, RECORDS_KEEP);
   sweepStaging(core);
   if (deleted) core.log.info('backup.rotated', { deleted });
   return { deleted, lowDisk };
+}
+
+/** 能编辑的记录（D181）是主人点了才导的，留最近几份就够。 */
+const RECORDS_KEEP = 3;
+function rotateRecords(core, keepN) {
+  let list = [];
+  try { list = fs.readdirSync(exportDir(core)).filter((f) => /^pm-records-.*\.jsonl$/.test(f)).sort(); } catch { return 0; }
+  let n = 0;
+  for (const f of list.slice(0, Math.max(0, list.length - keepN))) {
+    try { fs.rmSync(path.join(exportDir(core), f), { force: true }); n += 1; } catch { /* 下次 */ }
+  }
+  return n;
 }
 
 function rotateExports(core, keepN) {
