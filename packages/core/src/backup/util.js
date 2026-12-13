@@ -29,6 +29,10 @@ export const backupRoot = (core) => path.join(core.dataDir, 'backup');
 /** 每种包一个子目录（文件名里只有种类、时间和随机后缀，没有人名，§12.4.8）。 */
 export const kindDir = (core, kind) => path.join(backupRoot(core), kind);
 export const exportDir = (core) => path.join(backupRoot(core), 'export');
+/** 主人导入的包（D180）：管理页上传的、自己拷进来的都在这里，登记成 location = 'imported'，不参与轮转。 */
+export const importDir = (core) => path.join(backupRoot(core), 'imported');
+/** 上传到一半的文件（集成层写，importPack 收走；超过一天没动的由 sweepStaging 清掉）。 */
+export const incomingDir = (core) => path.join(importDir(core), '.incoming');
 /** 异地目录（空 = 没设置）。 */
 export function offsiteRoot(core) {
   const d = core.config.get().backup?.offsiteDir;
@@ -75,12 +79,21 @@ export function sweepStaging(core, maxAgeMs = DAY) {
   const root = path.join(backupRoot(core), STAGING);
   let removed = 0;
   let list = [];
-  try { list = fs.readdirSync(root, { withFileTypes: true }); } catch { return 0; }
+  try { list = fs.readdirSync(root, { withFileTypes: true }); } catch { list = []; }
   const now = Date.now();
   for (const e of list) {
     const p = path.join(root, e.name);
     try {
       if (now - fs.statSync(p).mtimeMs > maxAgeMs) { removeDir(p); removed += 1; }
+    } catch { /* 忽略 */ }
+  }
+  // 没传完、也没人收走的上传（D180）
+  let incoming = [];
+  try { incoming = fs.readdirSync(incomingDir(core), { withFileTypes: true }); } catch { incoming = []; }
+  for (const e of incoming) {
+    const p = path.join(incomingDir(core), e.name);
+    try {
+      if (now - fs.statSync(p).mtimeMs > maxAgeMs) { fs.rmSync(p, { recursive: true, force: true }); removed += 1; }
     } catch { /* 忽略 */ }
   }
   return removed;

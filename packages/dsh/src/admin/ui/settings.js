@@ -850,70 +850,171 @@ Rugu.define('settings', (R) => {
     const ro = ctx.readOnly;
     const o = d.overview && !d.overview.error ? d.overview : null;
     const packs = d.packs && !d.packs.error ? d.packs.items ?? [] : [];
+    const dirs = d.dirs ?? null;
     let filter = '';
     let showAll = false;
     const listBox = h('div', { class: 'set-packs' });
-    const kinds = [...new Set(packs.map((b) => b.kind))];
+    // 筛选：按种类；导入的单独一档（D180）
+    const keyOf = (b) => (b.location === 'imported' ? 'imported' : b.kind);
+    const keys = [...new Set(packs.map(keyOf))];
     const drawList = () => {
-      const xs = packs.filter((b) => !filter || b.kind === filter);
+      const xs = packs.filter((b) => !filter || keyOf(b) === filter);
       const shown = showAll ? xs : xs.slice(0, 8);
-      R.clear(listBox, xs.length ? list(shown.map((b) => packRow(b, ctx, ro))) : R.empty({ ic: 'archive', title: '还没有备份', text: '每天夜里 04:30 会自动备份一次。现在也可以手动备一份。' }),
+      R.clear(listBox, xs.length ? list(shown.map((b) => packRow(b, ctx, ro))) : R.empty({ ic: 'archive', title: '还没有备份',
+        text: '每天夜里 04:30 会自动备份一次。现在也可以手动备一份；别的电脑上的备份，点「导入」拿进来。' }),
         xs.length > 8 ? h('div', { class: 'set-acts' }, btn(showAll ? '只看最近 8 份' : `显示全部 ${xs.length} 份`, { size: 'sm', kind: 'ghost', onclick: () => { showAll = !showAll; drawList(); } })) : null);
     };
     drawList();
-    const nowBtn = btn('立即备份', { kind: 'primary', disabled: ro, onclick: async () => {
+    const nowBtn = btn('立即备份', { kind: 'primary', ic: 'archive', disabled: ro, onclick: async () => {
       R.clear(nowBtn, h('span', { class: 'spin' }), '正在备份…'); nowBtn.disabled = true;
-      try { const r = await R.api.act('backup.now'); ok(`做好了 ${r.packs?.length ?? 0} 份，都验证过了`); ctx.reload(); } catch (e) { fail(e); R.clear(nowBtn, '立即备份'); nowBtn.disabled = false; }
+      try { const r = await R.api.act('backup.now'); ok(`做好了 ${r.packs?.length ?? 0} 份，都验证过了`); ctx.reload(); } catch (e) { fail(e); R.clear(nowBtn, icon('archive', 16), '立即备份'); nowBtn.disabled = false; }
     } });
+    const importBtn = btn('导入…', { ic: 'upload', disabled: ro, title: '把别的电脑上的备份、或者下载下来的记忆包拿进来', onclick: () => importDialog(d, ctx) });
     const failed = packs.filter((b) => b.verifyStatus === 'failed');
     const headLine = o ? `上次备份 ${o.last ? fmt.when(o.last.at) : '还没有'}` : '备份的状态读不出来';
     const hint = o ? [o.lastOk ? `最近一份验证过的：${fmt.when(o.lastOk)}` : '还没有验证过的', o.totalBytes ? `占用 ${bytes(o.totalBytes)}` : null, o.diskFreeGb != null ? `盘里还剩 ${o.diskFreeGb} GB` : null].filter(Boolean).join(' · ') : R.errorText({ code: d.overview?.error });
-    const kindSeg = kinds.length > 1 ? seg([['', '全部'], ...kinds.map((k) => [k, PACK_KIND[k] ?? k])], filter, (v) => { filter = v; showAll = false; drawList(); }, '备份的种类') : null;
+    // seg 不自己改选中态：换筛选时把选中的那一格跟上
+    const keySeg = keys.length > 1 ? seg([['', '全部'], ...keys.map((k) => [k, k === 'imported' ? '导入的' : PACK_KIND[k] ?? k])], filter, (v) => {
+      filter = v; showAll = false; drawList();
+      for (const b of keySeg.querySelectorAll('[role="tab"]')) { const on = b.dataset.k === v; b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; }
+    }, '备份的种类') : null;
     R.clear(box,
-      h('div', { class: 'set-status' }, h('div', { class: 'ftext' }, h('div', { class: 'ftitle' }, headLine), h('div', { class: 'fhint' }, hint)), nowBtn),
-      o?.lowDisk ? h('div', { class: 'set-gap-s' }, note('bad', `备份所在的盘快满了${o.diskFreeGb != null ? `（还剩 ${o.diskFreeGb} GB）` : ''}：清一清，或者在下面设一个异地目录。`)) : null,
+      h('div', { class: 'set-status' }, h('div', { class: 'ftext' }, h('div', { class: 'ftitle' }, headLine), h('div', { class: 'fhint' }, hint)), h('div', { class: 'set-status-acts' }, importBtn, nowBtn)),
+      o?.lowDisk ? h('div', { class: 'set-gap-s' }, note('bad', `备份所在的盘快满了${o.diskFreeGb != null ? `（还剩 ${o.diskFreeGb} GB）` : ''}：清一清，或者设一个异地目录。`)) : null,
       failed.length ? h('div', { class: 'set-gap-s' }, note('warn', `有 ${failed.length} 份备份没通过验证（${failed.slice(0, 2).map((b) => `${fmt.day(b.createdAt)} 的${PACK_KIND[b.kind] ?? ''}`).join('、')}）。新的备份正常的话一般不用管；连着几天都这样再来看。`)) : null,
       o?.gaps?.length ? h('div', { class: 'set-gap-s' }, note('warn', `恢复后有 ${o.gaps.length} 段经历补不回来。遇到相关的话题时，她会像人记不清一样说「好像有点印象」。`)) : null,
-      ro ? h('div', { class: 'set-gap-s' }, note('info', '记忆库只读的时候，备份、恢复都先做不了。')) : null,
-      section('备份包', d.packs?.total ? `${d.packs.total} 份` : null, kindSeg, h('div', { class: 'set-gap-s' }, listBox)),
+      ro ? h('div', { class: 'set-gap-s' }, note('info', '记忆库只读的时候，备份、导入、恢复都先做不了。')) : null,
+      section('存在哪儿', null, whereBlock(d, o, ro, ctx)),
+      section('备份包', d.packs?.total ? `${d.packs.total} 份` : null, keySeg, h('div', { class: 'set-gap-s' }, listBox)),
       h('div', { class: 'set-more set-folds' },
-        more('异地副本', offsiteBlock(d, o, ro, ctx)),
         more('加密和恢复码', encryptBlock(o, ro, ctx)),
         more('恢复演练', drillBlock(d.drills)),
-        more('导出', exportBlock(d, o, ro)),
-        more('换了电脑 · 重新扫描', h('div', null, h('p', { class: 'fhint' }, '把旧电脑的备份目录（或异地目录）拷到这台电脑的备份目录里，点「重新扫描」，再从上面的列表里整体恢复。加密的包要输入当初抄下的恢复码。'),
-          h('div', { class: 'set-acts' }, btn('重新扫描', { size: 'sm', ic: 'refresh', onclick: async () => { try { const r = await R.api.act('backup.rescan'); ok(`找到 ${r.found} 份`); ctx.reload(); } catch (e) { fail(e); } } }))))));
+        more('导出成能读的文件（JSONL）', exportBlock(d, o, ro, dirs))));
   }
   const bytes = (n) => (n == null ? '—' : n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`);
+  /** 页面开在别的设备上时，「在文件夹中显示」打开的是跑 DSH 的那台电脑上的窗口（D180）。 */
+  const LOOPBACK = /^(localhost|127(?:\.\d+){3}|\[::1\]|::1|.+\.localhost)$/i;
+  const revealTitle = () => (LOOPBACK.test(location.hostname) || !location.hostname ? '在文件夹中显示' : '在跑 DSH 的那台电脑上打开文件夹');
+  /** 在文件夹中显示：{what} / {id} / {name}（D180）。 */
+  async function revealIt(where) {
+    try { await R.api.act('files.reveal', where); } catch (e) { fail(e); }
+  }
+  const revealBtn = (where, { label = '在文件夹中显示', size = 'sm', kind = 'secondary' } = {}) => btn(label, { size, kind, ic: 'folder', title: revealTitle(), onclick: () => revealIt(where) });
+  /** 一行路径：名字、路径（等宽，能断行）、复制；withReveal 时路径后面再带一个「在文件夹中显示」的小按钮（旁边没有文字按钮的地方用）。 */
+  function pathLine(label, p, where, { withReveal = false } = {}) {
+    return h('div', { class: 'set-path set-path-acts' }, label ? h('span', { class: 'muted' }, label) : null, p ? mono(p) : h('span', { class: 'muted' }, '还没有定下来'),
+      p ? h('span', { class: 'set-path-btns' }, withReveal ? revealBtn(where, { label: '', kind: 'ghost' }) : null, btn('', { size: 'sm', kind: 'ghost', ic: 'copy', title: '复制路径', onclick: () => copyText(p, '已复制路径') })) : null);
+  }
+  const KEEP = [['daily', '日包'], ['weekly', '周包'], ['monthly', '月包'], ['preOp', '操作前快照']];
+  /** 「存在哪儿」：本机、异地两个位置，每天自动备份、各留几份（D180）。 */
+  function whereBlock(d, o, ro, ctx) {
+    const dirs = d.dirs ?? {};
+    const k = d.keep ?? {};
+    const keepText = `日包留 ${k.daily ?? 7} 份、周包 ${k.weekly ?? 4} 份、月包 ${k.monthly ?? 12} 份、操作前快照 ${k.preOp ?? 10} 份；手动备份和导入的不会自动删。`;
+    const offOn = !!d.offsiteDir;
+    return h('div', { class: 'form' },
+      frow({ title: '这台电脑上', stack: true, hint: `每天夜里 04:30 自动备一份（周日的周包、每月 1 号的月包连「想起来的方式」一起备）。${keepText}`,
+        control: h('div', null, pathLine(null, dirs.root, { what: 'backup' }),
+          h('div', { class: 'set-acts set-acts-tight' }, revealBtn({ what: 'backup' }), btn('每种留几份…', { size: 'sm', disabled: ro || !ctx.canWrite, onclick: () => keepDialog(k, ctx) }))) }),
+      frow({ title: '另一块盘上（异地副本）', stack: true,
+        hint: offOn ? `每份日包、周包、月包都会${o?.offsite?.encrypted ? '加密后' : ''}另存一份到这里。${o?.offsite?.encrypted ? '' : '还没设恢复码：异地的包要先设恢复码才会加密（在下面的「加密和恢复码」里）。'}`
+          : '本机只有一份的话，这块硬盘坏了就全丢了。设一个别的盘上（或者同步盘里）的文件夹，每份自动备份都会另存一份过去。',
+        control: h('div', null, offOn ? pathLine(null, d.offsiteDir, { what: 'offsite' }) : null,
+          h('div', { class: 'set-acts set-acts-tight' }, offOn ? revealBtn({ what: 'offsite' }) : null,
+            btn(offOn ? '换一个…' : '设一个文件夹…', { size: 'sm', kind: offOn ? 'secondary' : 'primary', disabled: ro || !ctx.canWrite, onclick: () => offsiteDialog(d, ctx) }),
+            offOn ? btn('不要异地副本', { size: 'sm', kind: 'ghost', disabled: ro || !ctx.canWrite, onclick: () => saveOffsite('', ctx) }) : null)) }));
+  }
+  async function saveOffsite(dir, ctx) {
+    try { const r = await R.api.act('backup.offsite', { dir }); toastWarn(r); ok(dir ? '已保存：下一次备份起会另存一份过去' : '已取消异地副本（那边已有的包不动）'); ctx.reload(); return true; } catch (e) { fail(e); return false; }
+  }
+  function offsiteDialog(d, ctx) {
+    const input = h('input', { class: 'input mono', value: d.offsiteDir ?? '', placeholder: '另一块硬盘或同步盘里一个文件夹的完整路径', spellcheck: 'false', 'aria-label': '异地目录' });
+    let layer;
+    const save = btn('保存', { kind: 'primary', onclick: async () => { const v = input.value.trim(); if (!v) { R.toast('先填一个文件夹的完整路径'); return; } if (await saveOffsite(v, ctx)) layer.close(); } });
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') save.click(); });
+    layer = R.dialog({ title: '异地副本放哪儿',
+      body: [h('p', null, '填一个别的硬盘上、或者同步盘（坚果云、OneDrive 这类）里的文件夹的完整路径。文件夹不存在会自动建。'),
+        h('div', { class: 'field' }, h('label', null, '文件夹'), input),
+        h('p', { class: 'fhint' }, '路径是跑 DSH 的那台电脑上的。设好以后每份自动备份都会另存一份过去；设了恢复码的话，另存的那份是加密的。')],
+      actions: [btn('取消', { onclick: () => layer.close() }), save], initial: () => input });
+    layer.box.classList.add('set-wide');
+  }
+  function keepDialog(k, ctx) {
+    const inputs = {};
+    const rows = KEEP.map(([key, label]) => {
+      const i = h('input', { class: 'input set-num', type: 'number', min: '1', max: String({ daily: 60, weekly: 52, monthly: 120, preOp: 100 }[key]), step: '1', value: String(k[key] ?? ''), 'aria-label': `${label}留几份` });
+      inputs[key] = i;
+      return h('div', { class: 'set-keeprow' }, h('span', null, label), i, h('span', { class: 'muted' }, '份'));
+    });
+    let layer;
+    const save = btn('保存', { kind: 'primary', onclick: async () => {
+      const body = {};
+      for (const [key] of KEEP) { const n = Number(inputs[key].value); if (!Number.isInteger(n) || n < 1) { R.toast('每一项都要填一个正整数'); inputs[key].focus(); return; } if (n !== k[key]) body[key] = n; }
+      if (!Object.keys(body).length) { layer.close(); return; }
+      try { const r = await R.api.act('backup.keep', body); toastWarn(r); ok('已保存：下一次夜里整理时按新的份数删旧的'); layer.close(); ctx.reload(); } catch (e) { fail(e); }
+    } });
+    layer = R.dialog({ title: '每种自动备份留几份',
+      body: [h('p', null, '超出的最旧的那几份会在夜里自动删掉（只删验证过的，没通过验证的留着给你看）。手动备份和导入的不算在里面，也不会自动删。'), h('div', { class: 'set-keep' }, rows)],
+      actions: [btn('取消', { onclick: () => layer.close() }), save] });
+  }
   function packRow(b, ctx, ro) {
     const bad = b.verifyStatus === 'failed';
-    const st = bad ? status('验证没通过', 'bad') : b.verifyStatus === 'ok' ? status('验证过', 'ok') : status('待验证', 'dim');
+    const imported = b.location === 'imported';
+    const st = bad ? status('验证没通过', 'bad') : b.verifyStatus === 'ok' ? status('验证过', 'ok') : status(b.encrypted && imported ? '要恢复码' : '待验证', 'dim');
     const items = () => [
+      { label: '在文件夹中显示', ic: 'folder', onSelect: () => revealIt({ id: b.id }) },
+      { label: '下载', ic: 'download', onSelect: async () => { try { await R.api.download({ id: b.id }); } catch (e) { fail(e); } } },
+      { sep: true },
       { label: '验证', ic: 'checkc', disabled: ro, onSelect: () => verify(b, ctx) },
       { label: '部分恢复…', ic: 'undo', disabled: ro || bad, onSelect: () => partialRestore(b, ctx) },
-      { sep: true },
       { label: '整体恢复…', ic: 'undo', danger: true, disabled: ro || bad, onSelect: () => fullRestore(b, ctx) },
       bad ? { hint: '没通过验证的包不能拿来恢复。' } : null,
+      b.removable ? { sep: true } : null,
+      b.removable ? { label: '删除这份…', ic: 'trash', danger: true, disabled: ro, onSelect: () => removePack(b, ctx) } : null,
     ].filter(Boolean);
-    return row({ lead: h('span', { class: 'lead sm' }, icon(b.encrypted ? 'lock' : 'archive', 16)), title: `${PACK_KIND[b.kind] ?? b.kind} · ${fmt.when(b.createdAt)}`, strong: true,
-      cls: bad ? 'set-bad' : '', meta: metaLine(b.location === 'offsite' ? '异地' : '本机', bytes(b.size), b.encrypted ? '加密' : null, b.reason ? PREOP[String(b.reason).replace(/-v\d+$/, '')] ?? null : null, bad ? '这份不能拿来恢复' : null),
+    const where = imported ? '导入的' : b.location === 'offsite' ? '异地' : '本机';
+    return row({ lead: h('span', { class: 'lead sm' }, icon(imported ? 'upload' : b.encrypted ? 'lock' : 'archive', 16)), title: `${PACK_KIND[b.kind] ?? b.kind} · ${fmt.when(b.createdAt)}`, strong: true,
+      cls: bad ? 'set-bad' : '', meta: metaLine(where, bytes(b.size), b.encrypted ? '加密' : null, b.reason ? PREOP[String(b.reason).replace(/-v\d+$/, '')] ?? null : null, bad ? '这份不能拿来恢复' : null),
       trail: [st, R.moreButton(items, '这份备份的操作')] });
   }
-  async function verify(b, ctx) {
-    try { const r = await R.api.act('backup.verify', { id: b.id }); if (r.ok) ok('验证通过'); else R.toast(`验证不过：${(r.errors ?? []).join('；') || '原因不明'}`, { tone: 'bad' }); ctx.reload(); } catch (e) { fail(e); }
+  /** 验证一份包；加密的包本机没有钥匙时问恢复码再验（D180）。返回 {ok, code}。 */
+  async function verify(b, ctx, code = '') {
+    try {
+      const r = await R.api.act('backup.verify', { id: b.id, ...(code ? { recoveryCode: code } : {}) });
+      if (r.ok) { ok('验证通过'); ctx.reload(); return { ok: true, code }; }
+      if (r.needsCode) {
+        const c = await askCode({ wrong: !!code, required: true });
+        if (c) return verify(b, ctx, c);
+        return { ok: false, code };
+      }
+      R.toast(`验证不过：${(r.errors ?? []).join('；') || '原因不明'}`, { tone: 'bad' }); ctx.reload();
+    } catch (e) { fail(e); }
+    return { ok: false, code };
   }
-  function askCode() {
+  async function removePack(b, ctx) {
+    try {
+      const r = await R.api.confirmed('backup.remove', { id: b.id }, { title: '删除这份备份', okText: '删除',
+        consequence: `${PACK_KIND[b.kind] ?? '包'} · ${fmt.when(b.createdAt)}（${b.location === 'imported' ? '导入的' : '手动备份'}）会从这台电脑上删掉，删了找不回来。现在的记忆不受影响。` });
+      if (r) { ok(r.removed ? '已删除' : '没删掉：文件可能被占着，稍后再试'); ctx.reload(); }
+    } catch (e) { fail(e); }
+  }
+  function askCode({ wrong = false, required = false } = {}) {
     return new Promise((resolve) => {
-      const input = h('input', { class: 'input mono', placeholder: '本机有备份密钥的话可以留空', autocomplete: 'off', spellcheck: 'false' });
+      const input = h('input', { class: 'input mono', placeholder: required ? '当初抄下的恢复码' : '本机有备份密钥的话可以留空', autocomplete: 'off', spellcheck: 'false' });
       let v = null;
-      const layer = R.dialog({ title: '这份包是加密的', body: [h('p', null, '本机有备份密钥时可以直接继续；换了电脑或密钥丢了，就输入当初抄下的恢复码。'), h('div', { class: 'field' }, h('label', null, '恢复码'), input)],
-        actions: [btn('取消', { onclick: () => layer.close() }), btn('继续', { kind: 'primary', onclick: () => { v = input.value.trim(); layer.close(); } })], initial: () => input, onClose: () => resolve(v) });
+      const go = () => { const t = input.value.trim(); if (required && !t) { input.focus(); return; } v = t; layer.close(); };
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
+      const layer = R.dialog({ title: wrong ? '恢复码不对' : '这份包是加密的',
+        body: [h('p', null, wrong ? '这个恢复码解不开这份包。看看是不是抄错了，或者是另一次设的恢复码。'
+          : required ? '这台电脑上没有它的密钥（多半是在别的电脑上做的）：输入当初抄下的恢复码。' : '本机有备份密钥时可以直接继续；换了电脑或密钥丢了，就输入当初抄下的恢复码。'),
+        h('div', { class: 'field' }, h('label', null, '恢复码'), input)],
+        actions: [btn('取消', { onclick: () => layer.close() }), btn('继续', { kind: 'primary', onclick: go })], initial: () => input, onClose: () => resolve(v) });
     });
   }
   const DIFF = { percepts: '原话', episodes: '经历', assertions: '事实', entities: '人和物', intentions: '打算' };
-  async function fullRestore(b, ctx) {
-    let code = '';
-    if (b.encrypted) { code = await askCode(); if (code === null) return; }
+  async function fullRestore(b, ctx, known = '') {
+    let code = known;
+    if (b.encrypted && !code) { code = await askCode(); if (code === null) return; }
     try {
       const r = await R.api.confirmed('backup.restore', { id: b.id, ...(code ? { recoveryCode: code } : {}) }, { title: `整体恢复到 ${fmt.when(b.createdAt)}`, okText: '整体恢复',
         render: (pv) => {
@@ -928,7 +1029,7 @@ Rugu.define('settings', (R) => {
       if (r) { ok(r.gaps?.length ? `恢复完成；有 ${r.gaps.length} 段补不回来` : '恢复完成'); ctx.reload(); }
     } catch (e) { fail(e); }
   }
-  async function partialRestore(b, ctx) {
+  async function partialRestore(b, ctx, known = '') {
     const people = h('div', { class: 'set-checks' }, R.loading('读人和场合…'));
     let pick = { pickable: [], settings: {} };
     try { const v = await R.api.get('backups'); pick = { pickable: v.pickable ?? [], settings: {} }; } catch { /* 选不了人就只能按日期 */ }
@@ -944,8 +1045,8 @@ Rugu.define('settings', (R) => {
       const before = date.value ? new Date(`${date.value}T00:00:00`).getTime() : null;
       if (!entityIds.length && !before) { R.toast('至少选一个人，或者一个日期'); return; }
       layer.close();
-      let code = '';
-      if (b.encrypted) { code = await askCode(); if (code === null) return; }
+      let code = known;
+      if (b.encrypted && !code) { code = await askCode(); if (code === null) return; }
       try {
         const r = await R.api.confirmed('backup.restorePartial', { id: b.id, selector: { ...(entityIds.length ? { entityIds } : {}), ...(before ? { before } : {}) }, ...(code ? { recoveryCode: code } : {}) },
           { title: '部分恢复', okText: '取回', danger: false, consequence: '从这份包里取回选中的部分，合并进现在的记忆，不覆盖别的；对不上的地方按对账的规矩合。' });
@@ -957,17 +1058,115 @@ Rugu.define('settings', (R) => {
     actions: [btn('取消', { onclick: () => layer.close() }), next] });
     layer.box.classList.add('set-wide');
   }
-  function offsiteBlock(d, o, ro, ctx) {
-    const input = h('input', { class: 'input mono', value: d.offsiteDir ?? '', placeholder: '例如另一块硬盘上的一个文件夹，或者同步盘里的一个文件夹', spellcheck: 'false', disabled: ro, 'aria-label': '异地目录' });
-    return h('div', null, h('p', { class: 'fhint' }, '本机只有一份的话，这块硬盘坏了就全丢了。设一个别的盘上的目录，每份日包、周包、月包都会加密后另存一份过去。'),
-      h('div', { class: 'set-inline set-gap-s' }, input, btn('保存', { size: 'sm', disabled: ro, onclick: async () => {
-        try { const r = await R.api.act('backup.offsite', { dir: input.value.trim() }); toastWarn(r); ok(input.value.trim() ? '已保存' : '已取消异地副本'); ctx.reload(); } catch (e) { fail(e); }
-      } })),
-      o?.offsite?.configured && !o.offsite.encrypted ? h('p', { class: 'fhint' }, '还没设恢复码：异地的包要先设恢复码才会加密。') : null);
+
+  // ── 导入（D180）：选文件（或拖进来）分块传上去 → 收进导入目录、验证 → 再决定恢复不恢复；大文件可以自己拷进导入目录再重新扫描 ──
+  const PACK_EXT = '.pmpack';
+  function importDialog(d, ctx) {
+    const dirs = d.dirs ?? {};
+    let ctl = null;          // 正在传的：{abort, id}
+    let finished = false;    // 传完了（收进来了），关掉要刷新列表
+    const stage = h('div', { class: 'set-import' });
+    const file = h('input', { type: 'file', accept: `${PACK_EXT},application/octet-stream`, hidden: true, onchange: () => { const f = file.files?.[0]; file.value = ''; if (f) upload(f); } });
+    const pick = btn('选择文件…', { kind: 'primary', ic: 'file', onclick: () => file.click() });
+    const drop = h('div', { class: 'set-drop', tabindex: '-1' }, icon('upload', 22), h('div', null, h('b', null, '把 .pmpack 文件拖到这里'), h('span', { class: 'muted' }, '或者')), pick, file);
+    drop.addEventListener('dragover', (e) => { if (ctl) return; e.preventDefault(); drop.classList.add('on'); });
+    drop.addEventListener('dragleave', () => drop.classList.remove('on'));
+    drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('on'); if (ctl) return; const f = e.dataTransfer?.files?.[0]; if (f) upload(f); });
+    const folderWay = more('文件很大，或者整个备份文件夹都拷过来了',
+      h('p', { class: 'fhint' }, '也可以不经过浏览器：把 .pmpack 文件（整个旧的备份文件夹也行，只认里面的 .pmpack）放进下面这个文件夹，再点「重新扫描」。'),
+      pathLine(null, dirs.imported, { what: 'imported' }),
+      h('div', { class: 'set-acts' }, revealBtn({ what: 'imported' }), btn('重新扫描', { size: 'sm', ic: 'refresh', onclick: async () => {
+        try { const r = await R.api.act('backup.rescan'); ok(`找到 ${r.found} 份`); finished = true; layer.close(); } catch (e) { fail(e); }
+      } })));
+    const closeBtn = btn('关闭', { onclick: () => layer.close() });
+    const layer = R.dialog({ title: '导入备份',
+      body: [h('p', null, '记忆包是 .pmpack 文件：这台或别的电脑上做的备份，或者从这里「下载」下来的。导入以后它出现在备份列表里，标着「导入的」，不会被自动删；要用它，再选「整体恢复」或「部分恢复」。导入本身不改动现在的记忆。'),
+        stage, folderWay],
+      actions: [closeBtn],
+      onClose: () => { if (ctl) { ctl.abort(); } if (finished) ctx.reload(); } });
+    layer.box.classList.add('set-wide');
+    R.clear(stage, drop);
+
+    async function upload(f) {
+      if (!/\.pmpack$/i.test(f.name)) { R.toast('要选 .pmpack 结尾的记忆包文件', { tone: 'bad' }); return; }
+      const ac = new AbortController();
+      const bar = h('i');
+      const pct = h('span', { class: 'muted' }, '准备上传…');
+      const cancel = btn('取消', { size: 'sm', kind: 'ghost', onclick: () => ac.abort() });
+      R.clear(stage, h('div', { class: 'set-upl' }, h('div', { class: 'set-meterhead' }, h('span', { class: 'set-upl-name' }, f.name), pct), h('div', { class: 'set-meter' }, bar), h('div', { class: 'set-acts' }, cancel)));
+      let id = null;
+      ctl = { abort: () => ac.abort() };
+      try {
+        const st = await R.api.act('backup.importStart', { size: f.size });
+        id = st.id;
+        let chunk = st.chunk ?? 4 * 1024 * 1024;
+        let off = 0;
+        while (off < f.size) {
+          if (ac.signal.aborted) throw new R.ApiError(0, { code: 'ABORTED', error: '已取消' });
+          try {
+            const r = await R.api.upload(id, off, f.slice(off, Math.min(f.size, off + chunk)), ac.signal);
+            off = r.got;
+          } catch (e) {
+            if (e.status === 413 && chunk > 256 * 1024) { chunk = Math.floor(chunk / 2); continue; }   // DSH 嫌一块太大：切小再来
+            if (e.code === 'BAD_UPLOAD' && e.got != null && e.got !== off) { off = e.got; continue; }    // 位置接不上：按服务端收到的接着传
+            throw e;
+          }
+          const p = Math.floor((off / f.size) * 100);
+          bar.style.width = `${p}%`;
+          R.clear(pct, `${bytes(off)} / ${bytes(f.size)} · ${p}%`);
+        }
+        R.clear(pct, h('span', { class: 'spin' }), '传完了，正在核对…');
+        cancel.disabled = true;
+        ctl = null;
+        const r = await R.api.act('backup.importFinish', { id });
+        id = null;
+        finished = true;
+        await done(r);
+      } catch (e) {
+        ctl = null;
+        if (id) { try { await R.api.act('backup.importCancel', { id }); } catch { /* 半小时后作废 */ } }
+        if (e.code === 'ABORTED') { if (stage.isConnected) R.clear(stage, drop); return; }
+        if (stage.isConnected) R.clear(stage, note('bad', R.errorText(e)), h('div', { class: 'set-gap-s' }, drop));
+      }
+    }
+    /** 导入完：说清楚是哪一份、验没验过，下一步能做什么。 */
+    async function done(r, code = '') {
+      const b = r.pack;
+      if (!b) { R.clear(stage, note('bad', '收进来了，但登记里没找到它：关掉以后点「重新扫描」看看。')); return; }
+      const what = `${PACK_KIND[b.kind] ?? '包'} · ${fmt.when(b.createdAt)}${b.encrypted ? ' · 加密' : ''} · ${bytes(b.size)}`;
+      if (r.needsCode) {
+        const input = h('input', { class: 'input mono', placeholder: '当初抄下的恢复码', autocomplete: 'off', spellcheck: 'false' });
+        const go = btn('用恢复码验证', { kind: 'primary', size: 'sm', onclick: async () => {
+          const c = input.value.trim(); if (!c) { input.focus(); return; }
+          go.disabled = true; R.clear(go, h('span', { class: 'spin' }), '正在验证…');
+          try {
+            const v = await R.api.act('backup.verify', { id: b.id, recoveryCode: c });
+            if (v.needsCode) { R.toast('恢复码不对：解不开这份包', { tone: 'bad' }); go.disabled = false; R.clear(go, '用恢复码验证'); input.select(); return; }
+            await done({ pack: { ...b, verifyStatus: v.ok ? 'ok' : 'failed' }, verify: { ok: v.ok, errors: v.errors ?? [] } }, c);
+          } catch (e) { fail(e); go.disabled = false; R.clear(go, '用恢复码验证'); }
+        } });
+        input.addEventListener('keydown', (e) => { if (e.key === 'Enter') go.click(); });
+        R.clear(stage, note('info', [h('b', { class: 'set-b' }, `已导入：${what}`), h('div', { class: 'fhint' }, '这份包是加密的，这台电脑上没有它的密钥（多半是在别的电脑上做的）。输入当初抄下的恢复码，验证过才能拿来恢复；也可以先放着，以后在列表里点「验证」。')]),
+          h('div', { class: 'field set-gap-s' }, h('label', null, '恢复码'), h('div', { class: 'set-inline' }, input, go)));
+        input.focus();
+        return;
+      }
+      const okv = r.verify?.ok ?? b.verifyStatus === 'ok';
+      const head = r.duplicate ? `这份已经在列表里了：${what}` : `已导入：${what}`;
+      const line = r.duplicate ? '同一个文件之前就有了，没有再存一份。' : okv ? '验证通过，可以拿来恢复。' : `没通过验证：${(r.verify?.errors ?? []).join('；') || '原因不明'}。这份包可能不完整（传的时候断了、拷贝没拷完），不能拿来恢复。`;
+      R.clear(stage, note(okv || r.duplicate ? 'ok' : 'bad', [h('b', { class: 'set-b' }, head), h('div', { class: 'fhint' }, line)]),
+        okv && !ctx.readOnly ? h('div', { class: 'set-acts' },
+          btn('整体恢复成这份…', { size: 'sm', onclick: () => { layer.close(); fullRestore(b, ctx, code); } }),
+          btn('只取回一部分…', { size: 'sm', onclick: () => { layer.close(); partialRestore(b, ctx, code); } }),
+          revealBtn({ id: b.id }),
+          btn('再导入一份', { size: 'sm', kind: 'ghost', onclick: () => R.clear(stage, drop) })) : h('div', { class: 'set-acts' }, btn('再导入一份', { size: 'sm', kind: 'ghost', onclick: () => R.clear(stage, drop) })));
+      R.clear(closeBtn, '好了');
+    }
   }
+
   function encryptBlock(o, ro, ctx) {
     const on = !!o?.offsite?.encrypted;
-    return h('div', null, h('div', { class: 'form' }, frow({ title: on ? '备份加密开着' : '还没设恢复码', right: true, hint: '换电脑、本机的密钥丢了时，只能靠恢复码解开异地的包。恢复码只显示一次，请抄在电脑以外的地方。',
+    return h('div', null, h('div', { class: 'form' }, frow({ title: on ? '备份加密开着' : '还没设恢复码', right: true, hint: '换电脑、本机的密钥丢了时，只能靠恢复码解开加密的包。恢复码只显示一次，请抄在电脑以外的地方。',
       control: btn(on ? '换一个…' : '设恢复码…', { size: 'sm', kind: on ? 'secondary' : 'primary', disabled: ro, onclick: async () => {
         try {
           const r = await R.api.confirmed('backup.encryption', {}, { title: on ? '换一个恢复码' : '设恢复码', okText: '生成恢复码', danger: false,
@@ -981,7 +1180,7 @@ Rugu.define('settings', (R) => {
     const ck = h('input', { type: 'checkbox', onchange: (e) => { done.disabled = !e.target.checked; } });
     const layer = R.dialog({ title: '你的恢复码', dismissible: false,
       body: [h('div', { class: 'item mono set-code' }, r.recoveryCode ?? '（没有拿到恢复码）'), h('p', null, '这是唯一一次显示。关掉这个框以后，插件里任何地方都找不到它了。'),
-        h('div', { class: 'set-acts' }, btn('复制', { size: 'sm', ic: 'file', onclick: () => copyText(r.recoveryCode ?? '') })), h('label', { class: 'cbox' }, ck, h('span', null, '我已经把恢复码存在电脑以外的地方'))],
+        h('div', { class: 'set-acts' }, btn('复制', { size: 'sm', ic: 'copy', onclick: () => copyText(r.recoveryCode ?? '') })), h('label', { class: 'cbox' }, ck, h('span', null, '我已经把恢复码存在电脑以外的地方'))],
       actions: [done] });
     done.addEventListener('click', () => { layer.close(); ctx.reload(); });
   }
@@ -993,29 +1192,20 @@ Rugu.define('settings', (R) => {
       xs.length ? list(xs.slice(0, 5).map((x) => row({ title: fmt.when(x.at), meta: metaLine(`找回 ${x.found ?? 0} / ${x.sampled ?? 0}`, x.error ? (DRILL_ERR[x.error] ?? `出错了（${x.error}）`) : null), trail: status(x.ok ? '通过' : '没通过', x.ok ? 'ok' : 'bad') })))
         : h('p', { class: 'fhint' }, '还没演练过：做周包时会自动演练。'));
   }
-  function exportBlock(d, o, ro) {
+  function exportBlock(d, o, ro, dirs) {
     const enc = h('input', { type: 'checkbox', disabled: !o?.offsite?.encrypted });
     const result = h('div');
-    return h('div', null, h('p', { class: 'fhint' }, '一个人能读懂的 JSONL 文件：人、事实（含旧版本）、经历、打算、规矩、原文片段、她自己。不依赖数据库的结构和想起来的方式，以后插件大改版也能导回来。'),
+    return h('div', null, h('p', { class: 'fhint' }, '一个人能读懂的 JSONL 文件：人、事实（含旧版本）、经历、打算、规矩、原文片段、她自己。不依赖数据库的结构和想起来的方式，给你自己看、给别的工具用。'),
+      h('p', { class: 'fhint' }, '它不能从「导入」导回来：要搬到新电脑、或者留一份能恢复的，在上面的列表里「下载」一份备份包。每个月 1 号也会自动导出一份，放在下面这个文件夹里。'),
+      dirs?.export ? h('div', { class: 'set-gap-s' }, pathLine(null, dirs.export, { what: 'export' })) : null,
       h('label', { class: 'cbox set-gap-s' }, enc, h('span', null, o?.offsite?.encrypted ? '用恢复码加密' : '用恢复码加密（先在「加密和恢复码」里设恢复码）')),
       h('div', { class: 'set-acts' }, btn('导出', { size: 'sm', ic: 'download', disabled: !d.exportReady || ro, title: d.exportReady ? null : '没有配置导出目录', onclick: async () => {
         try {
           const r = await R.api.act('backup.export', { encrypt: enc.checked });
-          R.clear(result, h('div', { class: 'set-inline set-gap-s' }, status('已导出', 'ok'), mono(r.name), h('span', { class: 'muted' }, `${Object.values(r.counts ?? {}).reduce((a, n) => a + n, 0)} 行`), btn('下载', { size: 'sm', onclick: () => download(r.name) })));
+          R.clear(result, h('div', { class: 'set-inline set-gap-s set-wrap' }, status('已导出', 'ok'), mono(r.name), h('span', { class: 'muted' }, `${Object.values(r.counts ?? {}).reduce((a, n) => a + n, 0)} 行`),
+            btn('下载', { size: 'sm', ic: 'download', onclick: async () => { try { await R.api.download({ name: r.name }); } catch (e) { fail(e); } } }), revealBtn({ name: r.name })));
         } catch (e) { fail(e); }
-      } })), result);
-  }
-  /** 下载导出的文件（带管理页令牌；同源）。 */
-  async function download(name) {
-    try {
-      const token = document.querySelector('meta[name="pm-admin-token"]')?.getAttribute('content') ?? '';
-      const r = await fetch(`admin.export?name=${encodeURIComponent(name)}`, { credentials: 'same-origin', headers: { 'x-pm-admin': token } });
-      if (!r.ok) throw new R.ApiError(r.status, { code: 'HTTP', error: `下载失败（HTTP ${r.status}）` });
-      const url = URL.createObjectURL(await r.blob());
-      const a = h('a', { href: url, download: name, hidden: true });
-      document.body.append(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 30_000);
-    } catch (e) { fail(e); }
+      } }), dirs?.export ? revealBtn({ what: 'export' }, { label: '打开导出文件夹' }) : null), result);
   }
   /** 复制一段文字：先用剪贴板接口；不让用（iframe 里常见）就弹一个框让人自己选中复制。 */
   async function copyText(text, okText = '已复制') {
@@ -1144,7 +1334,7 @@ Rugu.define('settings', (R) => {
   // ════════════════════════════════════════════════════════════════════
   async function about(box) {
     const d = await R.api.get('setAbout');
-    const pathRow = (label, p) => (p ? h('div', { class: 'set-path' }, h('span', { class: 'muted' }, label), mono(p), btn('', { size: 'sm', kind: 'ghost', ic: 'file', title: `复制${label}的路径`, onclick: () => copyText(p, '已复制路径') })) : null);
+    const pathRow = (label, p, what) => (p ? pathLine(label, p, { what }, { withReveal: true }) : null);
     const llmName = d.llm?.pair ? P.pairText(d.llm.pair) : '你在「模型」里选的那个';
     const embedLine = d.embedding?.provider === 'none' ? ['想起来的方式没开', '选的是「不用」：只按字面、人和事、时间找，什么都不发出去。']
       : d.embedding?.provider === 'openai-compat' ? ['想起来的方式用的是外部服务', `记忆的文字会发给 ${d.embedding.externalHost ?? '那个服务'} 算向量。`]
@@ -1158,7 +1348,7 @@ Rugu.define('settings', (R) => {
       h('div', { class: 'set-acts' }, d.links?.issues ? h('a', { class: 'btn btn-secondary', href: d.links.issues, target: '_blank', rel: 'noopener noreferrer' }, icon('link', 16), '反馈问题') : null),
       h('p', { class: 'fhint' }, '检查更新：在 DSH 侧边栏的「插件」页里看有没有新版本、一键更新。'),
       section('数据在哪儿、会发给谁', null, h('div', { class: 'set-facts' },
-        fact('archive', '记忆存在你自己的电脑上', '只有你能打开这个页面。', h('div', { class: 'set-paths' }, pathRow('数据目录', d.dataDir), pathRow('配置文件', d.configFile))),
+        fact('archive', '记忆存在你自己的电脑上', '只有你能打开这个页面。', h('div', { class: 'set-paths' }, pathRow('数据目录', d.dataDir, 'data'), pathRow('配置文件', d.configFile, 'config'))),
         fact('cpu', '后台整理会把聊天片段发给模型的服务商', `为了把聊天整理成记忆，后台会把一段段聊天（包括群友说的话）发给你在「模型」里选的服务商（现在是 ${llmName}），花那个服务商的余额，有上限。`),
         fact(d.embedding?.provider === 'openai-compat' ? 'link' : 'lock', ...embedLine))),
       section('更多', null, h('div', { class: 'form' },

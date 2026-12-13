@@ -19,7 +19,7 @@ import * as restore from './restore.js';
 import * as exporter from './export.js';
 import * as bcrypto from './crypto.js';
 import { readPack, readPackHeader } from './format.js';
-import { backupRoot, offsiteRoot, freeBytes, removeDir, param } from './util.js';
+import { backupRoot, offsiteRoot, importDir, incomingDir, exportDir, freeBytes, removeDir, param } from './util.js';
 
 /**
  * @typedef {object} PackInfo
@@ -30,7 +30,7 @@ import { backupRoot, offsiteRoot, freeBytes, removeDir, param } from './util.js'
  * @property {string} sha256
  * @property {boolean} encrypted
  * @property {boolean} includesVectors
- * @property {'local'|'offsite'} [location]   【补】
+ * @property {'local'|'offsite'|'imported'} [location]   【补】imported：主人导入的（D180）
  * @property {boolean} [verified]             【补】写完后验证通过
  * @property {number} [createdAt]             【补】
  */
@@ -67,6 +67,39 @@ export function dispose(core) { /* 线程都是短命的，没有常驻资源 */
 export const backupDir = (core) => backupRoot(core);
 
 /**
+ * 【补】备份用到的几个目录（D180，管理页「备份存在哪儿」「在文件夹中显示」用）：本机备份目录、导入目录、
+ * 上传到一半的文件放哪儿（incoming，集成层写、importPack 收走）、JSONL 导出目录、异地目录（没设为 null）。
+ * @param {import('../core-types.js').CoreContext} core
+ * @returns {{root: string, imported: string, incoming: string, export: string, offsite: string|null}}
+ */
+export function dirs(core) {
+  return { root: backupRoot(core), imported: importDir(core), incoming: incomingDir(core), export: exportDir(core), offsite: offsiteRoot(core) };
+}
+
+/**
+ * 【补】导入一个记忆包（D180）：收进导入目录、登记、能解开就验证；不碰现在的记忆。见 packs.importPack。
+ * @param {import('../core-types.js').CoreContext} core
+ * @param {string} file
+ * @param {{recoveryCode?: string, move?: boolean}} [opt]
+ * @returns {Promise<{pack: PackInfo, duplicate: boolean, needsCode: boolean, verify: {ok: boolean, errors: string[]}|null}>}
+ */
+export async function importPack(core, file, opt) {
+  if (core.readOnly) throw new ReadOnlyError('只读模式下不导入备份');
+  return packs.serialize(core, () => packs.importPack(core, file, opt ?? {}));
+}
+
+/**
+ * 【补】移除一份手动备份或导入的包（D180）；自动备份由轮转管，不在这里删。
+ * @param {import('../core-types.js').CoreContext} core
+ * @param {string} file
+ * @returns {Promise<{removed: boolean}>}
+ */
+export async function removePack(core, file) {
+  if (core.readOnly) throw new ReadOnlyError('只读模式下不删备份');
+  return packs.serialize(core, () => packs.removePack(core, file));
+}
+
+/**
  * 操作前快照（迁移、恢复、换档切换、按来源撤回、批量彻底删除、原文到期删除之前，§12.4.2）：一份本机的、验证过的记忆包，登记进 backups
  * （迁移前 backups 表可能还不存在，就先记在内存里，之后补登记；rescan 也会按目录补上）。验证不过就抛错——宁可这次不做那个操作。
  * 迁移时 core.store 还没就位，用 info.store。不排队：迁移可能正发生在整体恢复的换库过程中。
@@ -98,7 +131,7 @@ export async function createPack(core, opt) {
  * @param {import('../core-types.js').CoreContext} core
  * @param {string} packPath
  * @param {{recoveryCode?: string}} [opt]
- * @returns {Promise<{ok: boolean, errors: string[]}>}
+ * @returns {Promise<{ok: boolean, errors: string[], needsCode?: boolean}>}  needsCode【补】（D180）：缺恢复码或恢复码不对，登记不变
  */
 export async function verifyPack(core, packPath, opt) {
   return packs.verifyAndRecord(core, packPath, opt ?? {});

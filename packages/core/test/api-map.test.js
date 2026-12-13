@@ -108,6 +108,10 @@ export const API_MAP = [
   // 【补】管理页的总览和设置（D69）
   ['admin.backup.setupEncryption', [{}], 'backup.setupEncryption'],
   ['admin.backup.overview', [], 'backup.overview'],
+  // D180：导入、移除、目录
+  ['admin.backup.importPack', ['p'], 'backup.importPack'],
+  ['admin.backup.remove', ['p'], 'backup.removePack'],
+  ['admin.backup.dirs', [], 'backup.dirs'],
   ['admin.embedding.health', [], 'worker.health'],
   ['admin.embedding.spaces', [], 'worker.spaces'],
   ['admin.embedding.activate', ['sp1'], 'worker.activateSpace'],

@@ -95,6 +95,9 @@
     msgoff: [['path', { d: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z' }], ['path', { d: 'm9 8 6 6M15 8l-6 6' }]],
     link: [['path', { d: 'M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6' }]],
     download: [['path', { d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3' }]],
+    upload: [['path', { d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12' }]],
+    folder: [['path', { d: 'M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z' }]],
+    copy: [['rect', { x: 8, y: 8, width: 14, height: 14, rx: 2 }], ['path', { d: 'M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2' }]],
     cal: [['rect', { x: 3, y: 4, width: 18, height: 18, rx: 2 }], ['path', { d: 'M16 2v4M8 2v4M3 10h18' }]],
     select: [['rect', { x: 3, y: 3, width: 18, height: 18, rx: 2 }], ['path', { d: 'm9 12 2 2 4-4' }]],
     sort: [['path', { d: 'm3 16 4 4 4-4M7 20V4M21 8l-4-4-4 4M17 4v16' }]],
@@ -264,6 +267,7 @@
       this.code = body?.code ?? 'HTTP';
       this.reasons = Array.isArray(body?.reasons) ? body.reasons : null;
       this.path = body?.path ?? null;
+      this.got = Number.isSafeInteger(body?.got) ? body.got : null;   // 分块上传接不上时，服务端已经收到多少（D180）
     }
   }
   /**
@@ -294,7 +298,10 @@
     let r;
     try {
       r = await fetch(url, { credentials: 'same-origin', cache: 'no-store', ...init, headers: { 'x-pm-admin': TOKEN, ...(init.headers ?? {}) } });
-    } catch { throw new ApiError(0, { code: 'NETWORK', error: '连不上 DSH' }); }
+    } catch (e) {
+      if (e?.name === 'AbortError') throw new ApiError(0, { code: 'ABORTED', error: '已取消' });
+      throw new ApiError(0, { code: 'NETWORK', error: '连不上 DSH' });
+    }
     let j = null;
     try { j = await r.json(); } catch { j = null; }
     if (!r.ok || !j || j.ok !== true) throw new ApiError(r.status, j ?? { code: 'HTTP', error: `HTTP ${r.status}` });
@@ -318,6 +325,26 @@
      */
     act(action, body = {}) {
       return call('admin.do', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action, ...body }) }).then((j) => j.result);
+    },
+    /**
+     * 上传一块文件（D180，POST admin.upload?id=&offset=，application/octet-stream）。返回 {got, size}；出错抛 ApiError（BAD_UPLOAD 带 got）。
+     * @param {string} id
+     * @param {number} offset
+     * @param {Blob} blob
+     * @param {AbortSignal} [signal]
+     */
+    upload(id, offset, blob, signal) {
+      return call(`admin.upload?${qs({ id, offset })}`, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: blob, signal }).then((j) => j.result);
+    },
+    /**
+     * 下载一份备份或导出文件（D180）：先要一张一次性下载票（files.ticket），再让浏览器自己下载（大文件不读进页面内存）。
+     * @param {{id?: number, name?: string}} what
+     */
+    async download(what) {
+      const r = await api.act('files.ticket', what);
+      const a = h('a', { href: r.url, download: r.name ?? '', hidden: true });
+      document.body.append(a); a.click(); a.remove();
+      return r;
     },
     /**
      * 要确认的写操作（和旧页面同一个流程，actions.js 的 prepare / confirm）：

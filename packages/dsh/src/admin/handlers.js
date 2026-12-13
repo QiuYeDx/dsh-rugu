@@ -3,7 +3,8 @@
 //   GET  /api/rugu/admin          管理页（一个自带样式和脚本的 HTML，CSP 带 nonce；ui/ 下拼出来的，D176 起只有这一版，地址上的 ?ui=… 忽略）
 //   GET  /api/rugu/admin.data     只读视图：?view=home|overview|needToKnow|review|settings|rules|memories|memoryDays|memory|growth|backups|config|diagnostics
 //   POST /api/rugu/admin.do       写操作：{action, ...参数, confirm?: {token, typed?}}
-//   GET  /api/rugu/admin.export   下载导出的 JSONL：?name=pm-export-….jsonl
+//   GET  /api/rugu/admin.export   下载：?name=pm-export-….jsonl（带令牌头），或 ?t=<一次性下载票>（D180，files.ticket 发的，浏览器自己下载）
+//   POST /api/rugu/admin.upload   导入记忆包的一块（D180）：?id=<上传号>&offset=<字节>，application/octet-stream，≤ 8 MB
 // 在 DSH 的鉴权之外再加两道（纵深防御）：
 //   - 页面里带一个每个进程随机的令牌，数据、操作、下载三条路由都要求请求头 x-pm-admin 和它一致（只有拿得到页面的主人知道它；
 //     自定义请求头也让跨站请求必须先过预检）；
@@ -18,6 +19,7 @@ import { ConfirmError, createConfirmStore } from './confirm.js';
 import { createViews, codeOf } from './views.js';
 import { createActions, exportFileName } from './actions.js';
 import { renderNextPage, pageCsp } from './page.js';
+import { createUploads, createTickets, CHUNK_MAX } from './files.js';
 import { SETUP_MODE_VIEWS } from './settings-views.js';
 import { SETUP_MODE_ACTIONS } from './settings-actions.js';
 
@@ -26,11 +28,13 @@ export const ROUTES = Object.freeze({
   data: '/api/rugu/admin.data',
   act: '/api/rugu/admin.do',
   file: '/api/rugu/admin.export',
+  upload: '/api/rugu/admin.upload',
 });
 export const TOKEN_HEADER = 'x-pm-admin';
 const MAX_BODY = 64 * 1024;
 /** 设置模式（D128，还没有核心）下只开这几条：向导本身、嵌入、QQ 桥接、后台模型（D168）。 */
 const SETUP_VIEWS = new Set(['setup', 'embeddingSetup', 'bridge', 'llmSetup']);
+const ID_RE = /^[A-Za-z0-9_-]{16}$/;
 const SETUP_ACTIONS = new Set(['prepare', 'setup.finish', 'embedding.pull', 'embedding.pullCancel', 'embedding.test', 'embedding.save', 'bridge.apply', 'bridge.setDir', 'llm.list', 'llm.test', 'llm.save']);
 // D173：新版首次设置向导要的（视图 wizard：设置的状态和草稿；操作 setup.draft：存草稿）
 for (const v of SETUP_MODE_VIEWS) SETUP_VIEWS.add(v);
@@ -59,6 +63,7 @@ function errorResponse(e) {
     case 'READ_ONLY': return fail(409, 'READ_ONLY', '数据库现在是只读的，不能改');
     case 'NOT_FOUND': return fail(404, 'NOT_FOUND', String(e.message ?? '没有找到').slice(0, 200));
     case 'BUSY': return fail(409, 'BUSY', String(e.message).slice(0, 200));
+    case 'BAD_UPLOAD': return fail(400, 'BAD_UPLOAD', String(e.message).slice(0, 200), Number.isSafeInteger(e.got) ? { got: e.got } : {});
     case 'UNAVAILABLE': return fail(503, 'UNAVAILABLE', String(e.message).slice(0, 200));
     case 'TIMEOUT': return fail(504, 'TIMEOUT', '宿主没有及时响应');
     case 'CONFIRM_REQUIRED': return fail(428, 'CONFIRM_REQUIRED', String(e.message ?? '要先确认').slice(0, 200));
@@ -70,7 +75,7 @@ function errorResponse(e) {
     case 'RangeError': return fail(404, 'NOT_FOUND', String(e.message).slice(0, 200));
     default:
       // 备份恢复的错误（RestoreError、BackupKeyError）带着自己的 code，信息是给人看的中文，不含记忆内容
-      if (e?.name === 'RestoreError' || e?.name === 'BackupKeyError') return fail(422, code, String(e.message).slice(0, 300));
+      if (e?.name === 'RestoreError' || e?.name === 'BackupKeyError' || e?.name === 'ImportError') return fail(e?.code === 'READ_ONLY' ? 409 : 422, code, String(e.message).slice(0, 300));
       return fail(500, 'INTERNAL', '内部错误（日志里只记了错误类型）');
   }
 }
@@ -83,7 +88,8 @@ function badSite(req) {
 
 /**
  * @param {{pm: any, host?: any, now?: () => number, log?: {info: Function, warn: Function, error?: Function},
- *          exportDir?: string|null|(() => string|null), token?: string}} deps
+ *          exportDir?: string|null|(() => string|null), token?: string, reveal?: Function}} deps
+ *        reveal（D180）：「在文件夹中显示」，测试换成替身（默认 files.js 的 reveal）
  *        exportDir 可以是一个函数（用到时才查，查到就记住）
  */
 export function createAdminHandlers(deps) {
@@ -103,7 +109,15 @@ export function createAdminHandlers(deps) {
     return exportDirMemo;
   };
   const views = createViews({ pm: deps.pm, host: deps.host ?? null, now, exportDir });
-  const actions = createActions({ pm: deps.pm, host: deps.host ?? null, now, confirms, exportDir, views });
+  // D180：上传的临时文件放在核心的导入目录下（和收进来的包同一块盘，收的时候直接改名）
+  const incomingDir = () => {
+    try { const d = deps.pm?.admin?.backup?.dirs?.(); if (typeof d?.incoming === 'string' && d.incoming) return d.incoming; } catch { /* 下面兜底 */ }
+    const ex = exportDir();
+    return ex ? path.join(path.dirname(ex), 'imported', '.incoming') : null;
+  };
+  const uploads = createUploads({ dir: incomingDir, now });
+  const tickets = createTickets({ now });
+  const actions = createActions({ pm: deps.pm, host: deps.host ?? null, now, confirms, exportDir, views, uploads, tickets, reveal: deps.reveal });
   const tokenBuf = Buffer.from(token);
 
   function authed(req) {
@@ -187,8 +201,44 @@ export function createAdminHandlers(deps) {
       });
     },
 
-    /** GET 下载导出文件（只认导出目录里、名字形如 pm-export-….jsonl 的文件）。 */
+    /** POST 导入记忆包的一块（D180）。 */
+    upload(req) {
+      return guarded('upload', req, ['POST'], {}, async () => {
+        if (setupMode) return fail(503, 'NOT_READY', '还没完成首次设置');
+        const ct = req.headers.get('content-type') ?? '';
+        if (!/^application\/octet-stream\b/i.test(ct)) return fail(415, 'MEDIA_TYPE', '请求体要是文件的字节');
+        const len = Number(req.headers.get('content-length') ?? 0);
+        if (len > CHUNK_MAX) return fail(413, 'TOO_LARGE', '这一块太大了');
+        const url = new URL(req.url);
+        const id = url.searchParams.get('id');
+        const offset = Number(url.searchParams.get('offset'));
+        if (typeof id !== 'string' || !ID_RE.test(id)) throw new InputError('id', '上传号不对');
+        if (!Number.isSafeInteger(offset) || offset < 0) throw new InputError('offset', '应为不小于 0 的整数');
+        const buf = new Uint8Array(await req.arrayBuffer());
+        if (buf.byteLength > CHUNK_MAX) return fail(413, 'TOO_LARGE', '这一块太大了');
+        const r = await uploads.append(id, offset, buf);
+        return json(200, { ok: true, result: r });
+      });
+    },
+
+    /**
+     * GET 下载：?t=<一次性下载票>（D180：备份包、导出文件，浏览器自己下载，不要令牌头——票本身只能用一次、60 秒过期）；
+     * 或者老的 ?name=pm-export-….jsonl + 令牌头（只认导出目录里的）。
+     */
     file(req) {
+      const t = (() => { try { return new URL(req.url).searchParams.get('t'); } catch { return null; } })();
+      if (t != null) {
+        return guarded('file', req, ['GET'], { needToken: false }, async () => {
+          const v = tickets.redeem(t);
+          if (!v) return fail(404, 'NOT_FOUND', '下载链接过期了，回到页面再点一次「下载」');
+          let st;
+          try { st = await fs.promises.stat(v.file); } catch { return fail(404, 'NOT_FOUND', '这个文件不在了'); }
+          if (!st.isFile()) return fail(404, 'NOT_FOUND', '这个文件不在了');
+          const body = Readable.toWeb(fs.createReadStream(v.file));
+          return new Response(/** @type {any} */ (body), { status: 200, headers: { ...BASE_HEADERS, 'content-type': v.type, 'content-length': String(st.size),
+            'content-disposition': `attachment; filename="${v.name.replace(/[^A-Za-z0-9._-]/g, '_')}"` } });
+        });
+      }
       return guarded('file', req, ['GET'], {}, async () => {
         const dir = exportDir();
         if (!dir) return fail(503, 'UNAVAILABLE', '导出目录没有配置');
@@ -206,6 +256,6 @@ export function createAdminHandlers(deps) {
       });
     },
 
-    dispose() { confirms.clear(); },
+    dispose() { confirms.clear(); uploads.clear(); tickets.clear(); },
   };
 }

@@ -58,6 +58,7 @@ export function registerAdmin(ctx, opts) {
     [ROUTES.data, ['GET'], h.data],
     [ROUTES.act, ['POST'], h.act],
     [ROUTES.file, ['GET'], h.file],
+    [ROUTES.upload, ['POST'], h.upload],
   ];
   const disposers = [];
   const dispose = () => {

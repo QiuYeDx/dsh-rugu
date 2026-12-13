@@ -23,6 +23,7 @@ test('只注册四条精确的 Fetch 路由（GET 页面 / 数据 / 下载，POS
   assert.deepEqual(ctx.routes.get(ROUTES.data).methods, ['GET']);
   assert.deepEqual(ctx.routes.get(ROUTES.act).methods, ['POST']);
   assert.deepEqual(ctx.routes.get(ROUTES.file).methods, ['GET']);
+  assert.deepEqual(ctx.routes.get(ROUTES.upload).methods, ['POST']);
   for (const r of ctx.routes.values()) assert.equal(r.requestBody, 'buffered');
   assert.equal(ctx.webServerCalls.length, 0, 'webServer.register 不鉴权、还会绕过 /api 的围栏，管理页绝不能用');
   dispose();
@@ -66,13 +67,13 @@ test('没有 connection 服务：什么都不注册，只记一条警告（fail 
 test('dispose 撤掉全部路由，重复调用没事；注册到一半出错会撤掉已经注册的再抛', () => {
   const ctx = makeFakeCtx();
   const dispose = registerAdmin(ctx, { pm: makeFakePm(), host: makeFakeHost() });
-  assert.equal(ctx.routes.size, 4);
+  assert.equal(ctx.routes.size, Object.values(ROUTES).length);
   dispose();
   assert.equal(ctx.routes.size, 0);
   dispose();
   // 插件重载：同一个 connection 再注册一次不冲突
   const again = registerAdmin(ctx, { pm: makeFakePm(), host: makeFakeHost() });
-  assert.equal(ctx.routes.size, 4);
+  assert.equal(ctx.routes.size, Object.values(ROUTES).length);
   again();
 
   const bad = makeFakeCtx();

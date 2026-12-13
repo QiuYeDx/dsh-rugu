@@ -11,11 +11,13 @@ import { activeBackupKey, wrapSecret, unwrapSecret, resolveKey, loadBackupKeys }
 import { runDbTask } from './thread.js';
 import { exportMonthly } from './export.js';
 import {
-  DAY, PACK_KINDS, backupRoot, kindDir, exportDir, offsiteRoot, stampOf, reasonTag, localParts, makeStaging, removeDir,
+  DAY, PACK_KINDS, backupRoot, kindDir, exportDir, importDir, offsiteRoot, stampOf, reasonTag, localParts, makeStaging, removeDir,
   sweepStaging, readIdentityKey, configDiff, machineHash, CORE_VERSION, writeFileAtomic, freeBytes, param,
 } from './util.js';
 
 const SIDE = '.verified.json';
+/** 验证时这几种错误只说明钥匙不对，不说明包坏了（D180）。 */
+const KEY_ERRORS = new Set(['no-key', 'wrong-recovery-code', 'recovery-code-format']);
 
 /** @param {import('../store/db.js').Store} store */
 const hasBackupsTable = (store) => !!store && !store.closed
@@ -303,6 +305,10 @@ export async function verifyFile(core, file, opt = {}) {
 /** 对外的 verifyPack：验证、更新登记和验证结果文件。 */
 export async function verifyAndRecord(core, file, opt = {}) {
   const r = await verifyFile(core, file, opt);
+  // D180：解不开是因为缺恢复码（本机没有这把密钥）或恢复码不对，不是包坏了：不标红、不动登记，告诉调用方要恢复码
+  if (!r.ok && r.errors.length && r.errors.every((e) => KEY_ERRORS.has(e))) {
+    return { ok: false, errors: r.errors, needsCode: true };
+  }
   const status = r.ok ? 'ok' : 'failed';
   let sha = null;
   let size = null;
@@ -391,6 +397,7 @@ export async function rescan(core) {
   if (!writable(core.store)) return { found: 0 };
   const files = [];
   for (const kind of PACK_KINDS) files.push(...listPackFiles(kindDir(core, kind)).map((f) => ({ f, location: 'local' })));
+  files.push(...listPackFiles(importDir(core)).map((f) => ({ f, location: 'imported' })));   // D180
   const off = offsiteRoot(core);
   if (off) files.push(...listPackFiles(off).map((f) => ({ f, location: 'offsite' })));
   const rows = [];
@@ -421,6 +428,87 @@ export async function rescan(core) {
   });
   st(core).pending.length = 0;
   return { found: rows.length };
+}
+
+// ── 导入、移除（D180） ─────────────────────────────────────────────────────
+
+/** 导入出的错：信息是给人看的中文，不含记忆内容。code：NOT_A_PACK / BAD_KIND / NOT_FOUND / NOT_REMOVABLE。 */
+export class ImportError extends Error {
+  constructor(code, message) {
+    super(message ?? code);
+    this.name = 'ImportError';
+    this.code = code;
+  }
+}
+
+/** 把文件挪（或复制）到 dest：同一块盘直接改名，跨盘时复制再删。 */
+function moveFile(src, dest, move) {
+  if (move) {
+    try { fs.renameSync(src, dest); return; } catch (e) { if (e?.code !== 'EXDEV') throw e; }
+  }
+  fs.copyFileSync(src, dest, fs.constants.COPYFILE_EXCL);
+  if (move) { try { fs.rmSync(src, { force: true }); } catch { /* 下次清 */ } }
+}
+
+/**
+ * 导入一个记忆包（D180）：核对是不是记忆包，收进 <备份目录>/imported/（文件名只有种类、时间和随机后缀），登记成 location = 'imported'，
+ * 能解开就马上验证。同一个文件（sha256 一样）已经在登记里了就不再收一份，返回那一份。
+ * 加密的包本机没有它的密钥、也没给恢复码时不验证（needsCode）；恢复码不对也一样，包照样收下、留着「待验证」。
+ * 导入本身不碰现在的记忆：要用它，再走整体恢复或部分恢复。
+ * @param {object} core
+ * @param {string} src
+ * @param {{recoveryCode?: string, move?: boolean}} [opt]   move：收进来以后删掉原文件（上传的临时文件）
+ * @returns {Promise<{pack: object, duplicate: boolean, needsCode: boolean, verify: {ok: boolean, errors: string[]}|null}>}
+ */
+export async function importPack(core, src, opt = {}) {
+  if (!writable(core.store)) throw new ImportError('READ_ONLY', '记忆库现在是只读的，先导入不了');
+  let header;
+  try { header = (await readPackHeader(src)).header; } catch (e) {
+    if (e?.code === 'ENOENT') throw new ImportError('NOT_FOUND', '找不到这个文件');
+    throw new ImportError('NOT_A_PACK', '这不是如故的记忆包（.pmpack），或者文件不完整');
+  }
+  if (!PACK_KINDS.includes(header.kind) || !Number.isFinite(header.createdAt)) throw new ImportError('NOT_A_PACK', '这个记忆包的包头不对');
+  const d = await fileDigest(src);
+  const same = core.store.get('SELECT * FROM backups WHERE sha256 = ? AND size = ? AND deleted_at IS NULL ORDER BY id LIMIT 1', d.sha256, d.size);
+  if (same && fs.existsSync(same.path)) {
+    if (opt.move && path.resolve(src) !== path.resolve(same.path)) { try { fs.rmSync(src, { force: true }); } catch { /* 下次清 */ } }
+    return { pack: rowToInfo(same), duplicate: true, needsCode: false, verify: null };
+  }
+  const dir = importDir(core);
+  fs.mkdirSync(dir, { recursive: true });
+  const dest = path.join(dir, `${header.kind}-${stampOf(header.createdAt)}-${crypto.randomBytes(3).toString('hex')}${PACK_EXT}`);
+  moveFile(src, dest, !!opt.move);
+  let manifest = null;
+  let key = null;
+  if (header.encrypted) {
+    key = localKeyFor(core, header.enc?.keyId);
+    if (!key && opt.recoveryCode) { try { key = (await resolveKey(core, header.enc, { recoveryCode: opt.recoveryCode })).key; } catch { key = null; } }
+  }
+  try { if (!header.encrypted || key) manifest = (await readPack(dest, { manifestOnly: true, key })).manifest; } catch { manifest = null; }
+  registerPack(core, core.store, {
+    kind: header.kind, reason: manifest?.reason ?? null, location: 'imported', path: dest, createdAt: header.createdAt, size: d.size, sha256: d.sha256,
+    manifest, includesVectors: !!manifest?.includesVectors, encrypted: !!header.encrypted, verifyStatus: 'pending',
+  });
+  core.log.info('backup.imported', { kind: header.kind, encrypted: !!header.encrypted });
+  const needsCode = !!header.encrypted && !key;
+  const verify = needsCode ? null : await verifyAndRecord(core, dest, key && !localKeyFor(core, header.enc?.keyId) ? { recoveryCode: opt.recoveryCode } : {});
+  return { pack: packRow(core, dest), duplicate: false, needsCode: needsCode || !!verify?.needsCode, verify: verify ? { ok: verify.ok, errors: verify.errors } : null };
+}
+
+/**
+ * 移除一份包（D180）：只认手动备份和导入的（日包、周包、月包、操作前快照由轮转管）。文件和验证结果文件一起删，删了找不回来。
+ * @param {object} core
+ * @param {string} file
+ * @returns {{removed: boolean}}
+ */
+export function removePack(core, file) {
+  if (!writable(core.store)) throw new ImportError('READ_ONLY', '记忆库现在是只读的');
+  const row = core.store.get('SELECT * FROM backups WHERE path = ? AND deleted_at IS NULL ORDER BY id DESC LIMIT 1', file);
+  if (!row) throw new ImportError('NOT_FOUND', '这份备份已经不在了');
+  if (!(row.kind === 'manual' || row.location === 'imported')) throw new ImportError('NOT_REMOVABLE', '自动备份由轮转管，到时候会自己删；只有手动备份和导入的能在这里删');
+  const removed = dropPack(core, row);
+  if (removed) core.log.info('backup.removed', { kind: row.kind, location: row.location });
+  return { removed };
 }
 
 // ── 夜间排程 ──────────────────────────────────────────────────────────────

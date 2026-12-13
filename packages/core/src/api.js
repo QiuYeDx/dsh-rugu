@@ -542,6 +542,12 @@ function buildApi(core, { startup, files }) {
         restorePartial: (p, sel, o) => { writable(core); return core.mods.backup.restorePartial(core, p, sel, o); },
         exportJsonl: (o) => core.mods.backup.exportJsonl(core, o),
         rescan: () => core.mods.backup.rescan(core),
+        /** 【补】导入一个记忆包（D180）：收进导入目录、登记、能解开就验证；不碰现在的记忆。 */
+        importPack: async (file, o) => { writable(core); return core.mods.backup.importPack(core, file, o); },
+        /** 【补】移除一份手动备份或导入的包（D180）。 */
+        remove: async (file) => { writable(core); return core.mods.backup.removePack(core, file); },
+        /** 【补】备份用到的几个目录（D180）。 */
+        dirs: () => core.mods.backup.dirs(core),
         /** 【补】开启（或换）备份加密；不给恢复码就生成一个，只在这次返回（§12.4.3，D69）。 */
         setupEncryption: async (o) => { writable(core); return core.mods.backup.setupEncryption(core, o); },
         /** 【补】备份总览：上次备份、验证、演练、异地、磁盘、补不回的时间段（§13.1）。 */

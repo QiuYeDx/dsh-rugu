@@ -327,6 +327,19 @@ export function createViews(deps) {
     return (pick ?? []).filter((e) => e.kind === 'person' && !e.isSelf).map((e) => e.id);
   }
   /** 喂选择器的那几样：id → 名字、能选的人。 */
+  /** 备份用到的目录（D180）：核心给；老的核心没有 dirs() 时从导出目录倒推。 */
+  function backupDirsView() {
+    let d = null;
+    try { d = pm?.admin?.backup?.dirs?.() ?? null; } catch { d = null; }
+    if (!isObj(d)) {
+      const ex = deps.exportDir?.();
+      if (!ex) return null;
+      const root = ex.replace(/[\\/][^\\/]+$/, '');
+      d = { root, imported: `${root}${ex.slice(root.length, root.length + 1)}imported`, export: ex, offsite: null };
+    }
+    const s = (v) => (typeof v === 'string' && v ? v.slice(0, 400) : null);
+    return { root: s(d.root), imported: s(d.imported), export: s(d.export), offsite: s(d.offsite) };
+  }
   function pickerParts() {
     const pick = pickable();
     return { names: entityNames(pick), pickable: pick };
@@ -605,6 +618,8 @@ export function createViews(deps) {
         drills, retention,
         offsiteDir: typeof core?.backup?.offsiteDir === 'string' ? core.backup.offsiteDir : '',
         keep: isObj(core?.backup?.retention) ? numbersOnly(core.backup.retention) : null,
+        // D180：备份存在哪儿（只给主人看的这一页显示完整路径，和「关于 · 数据在哪儿」一样）
+        dirs: backupDirsView(),
         exportReady: !!deps.exportDir?.(),
         // 部分恢复选人用（D161）
         ...pickerParts(),
@@ -910,8 +925,10 @@ function trimBackupOverview(o) {
   return { ...o, last: isObj(o.last) ? { ...o.last, path: base(o.last.path) } : null };
 }
 
-function packRow(b) {
-  return { id: b.id, kind: b.kind, reason: b.reason ?? null, location: b.location, name: typeof b.path === 'string' ? b.path.split(/[\\/]/).pop() : null,
+/** 一份备份给页面的样子（不带完整路径）。removable：手动备份和导入的能在管理页删（D180）。 */
+export function packRow(b) {
+  return { id: b.id, kind: b.kind, reason: b.reason ?? null, location: b.location, removable: b.kind === 'manual' || b.location === 'imported',
+    name: typeof b.path === 'string' ? b.path.split(/[\\/]/).pop() : null,
     createdAt: b.createdAt, size: b.size ?? null, schemaVersion: b.schemaVersion ?? null, includesVectors: !!b.includesVectors, encrypted: !!b.encrypted,
     verifyStatus: b.verifyStatus ?? null, verifiedAt: b.verifiedAt ?? null };
 }

@@ -7,13 +7,15 @@
 // 要确认的（§12.4.5、§12.6、§12.7、§15.2）：彻底删除、按来源撤回、批准「按来源撤回」和挂起的发言、整体 / 部分恢复、
 // 缩短原文保留期、开启或更换备份加密、成长块回退、换向量空间；宿主认为有风险的配置改动（总开关关掉……）。
 // 会删东西的另外要手动输入确认语。日志只记操作名、结果和错误类型，不记任何参数里的内容。
+import fs from 'node:fs';
 import path from 'node:path';
 import {
   InputError, isPlainObject, onlyKeys, posInt, nonNegInt, timeMs, opaque, oneOf, bool, text, list, absDir,
 } from './check.js';
 import { ConfirmError } from './confirm.js';
 import { BUDGET_OVERRIDE_KEYS } from 'rugu-core';
-import { RETENTION_ORDER, codeOf, within, retentionLabel, configParts, budgetConfigView, budgetValue, budgetRisks, BUDGET_PRESETS } from './views.js';
+import { RETENTION_ORDER, codeOf, within, retentionLabel, configParts, budgetConfigView, budgetValue, budgetRisks, BUDGET_PRESETS, packRow } from './views.js';
+import { reveal as revealPath } from './files.js';
 import { createSettingsActions } from './settings-actions.js';
 
 const DAY = 86_400_000;
@@ -45,6 +47,11 @@ export const CONFIG_KEYS = Object.freeze({
 const SETTING_ATTR_INT = ['exposureRankMin', 'exposureRankMax', 'persistenceRankMin'];
 const SETTING_ATTR_BOOL = ['oneOnOne', 'publicLike'];
 const EXPORT_NAME_RE = /^pm-export-[A-Za-z0-9._-]{1,80}\.(jsonl|pmpack)$/;
+
+/** 「在文件夹中显示」能指的目录（D180）。 */
+export const REVEAL_DIRS = Object.freeze(['backup', 'imported', 'export', 'offsite', 'data', 'config']);
+/** 每种自动备份最多留几份（管理页能调的范围，D180）。 */
+export const KEEP_RANGE = Object.freeze({ daily: [1, 60], weekly: [1, 52], monthly: [1, 120], preOp: [1, 100] });
 
 const notFound = (what) => Object.assign(new Error(`没有${what}`), { code: 'NOT_FOUND' });
 const unavailable = (what) => Object.assign(new Error(`${what}现在不可用`), { code: 'UNAVAILABLE' });
@@ -138,10 +145,14 @@ function parseRule(b) {
 
 /**
  * @param {{pm: any, host: any, now: () => number, confirms: ReturnType<import('./confirm.js').createConfirmStore>,
- *          exportDir: () => string|null, views: ReturnType<import('./views.js').createViews>}} deps
+ *          exportDir: () => string|null, views: ReturnType<import('./views.js').createViews>,
+ *          uploads?: ReturnType<import('./files.js').createUploads>, tickets?: ReturnType<import('./files.js').createTickets>,
+ *          reveal?: typeof revealPath}} deps
+ *        uploads / tickets / reveal（D180）：handlers.js 建好传进来（上传和下载的路由要和这里共用同一份）
  */
 export function createActions(deps) {
   const { pm, host, now, confirms, views } = deps;
+  const reveal = deps.reveal ?? revealPath;
   const busy = new Set();
   const hostPart = (k) => (host && typeof host === 'object' ? host[k] : undefined);
   const needPart = (k, what) => { const v = hostPart(k); if (!v) throw unavailable(what); return v; };
@@ -167,8 +178,56 @@ export function createActions(deps) {
       next = p.next;
       if (!next) break;
     }
-    throw notFound('这份备份（可能已经轮转删除了，点「重新扫描」看看）');
+    throw notFound('这份备份（可能已经轮转删除了，刷新一下列表看看）');
   }
+  /** 备份用到的目录（D180）：核心给；老的核心没有 dirs() 时从导出目录（<数据目录>/backup/export）倒推。 */
+  function backupDirs() {
+    let d = null;
+    try { d = pm?.admin?.backup?.dirs?.() ?? null; } catch { d = null; }
+    if (d && typeof d.root === 'string') return d;
+    const ex = deps.exportDir?.();
+    if (!ex) throw unavailable('备份目录');
+    const root = path.dirname(ex);
+    return { root, imported: path.join(root, 'imported'), incoming: path.join(root, 'imported', '.incoming'), export: ex, offsite: null };
+  }
+  /** 宿主的数据目录、配置文件（「关于 · 数据在哪儿」）。 */
+  async function hostPaths() {
+    const p = hostPart('paths');
+    if (p && typeof p === 'object') return p;
+    try { const st = typeof host?.status === 'function' ? await host.status() : null; if (st && typeof st === 'object') return st; } catch { /* 忽略 */ }
+    return {};
+  }
+  /** 页面给的 {what} / {id} / {name} → 本机路径（D180）。create：插件自己的目录不存在就建上。 */
+  async function locate(p) {
+    if (p.id != null) return { file: packById(p.id).path, create: false };
+    if (p.name != null) {
+      const dir = deps.exportDir?.();
+      if (!dir) throw unavailable('导出目录');
+      return { file: path.join(path.resolve(dir), p.name), create: false };
+    }
+    const d = p.what === 'data' || p.what === 'config' ? null : backupDirs();
+    switch (p.what) {
+      case 'backup': return { file: d.root, create: true };
+      case 'imported': return { file: d.imported, create: true };
+      case 'export': return { file: d.export, create: true };
+      case 'offsite': if (!d.offsite) throw unavailable('异地目录还没设，'); return { file: d.offsite, create: false };
+      case 'data': { const v = (await hostPaths()).dataDir; if (typeof v !== 'string' || !v) throw unavailable('数据目录'); return { file: v, create: false }; }
+      case 'config': { const v = (await hostPaths()).configFile; if (typeof v !== 'string' || !v) throw unavailable('配置文件'); return { file: v, create: false }; }
+      default: throw new InputError('what', '不认识的位置');
+    }
+  }
+  /** {what?, id?, name?} 三选一（D180）。 */
+  function parseWhere(b, allowWhat = true) {
+    const has = ['what', 'id', 'name'].filter((k) => b[k] != null);
+    if (has.length !== 1 || (!allowWhat && has[0] === 'what')) throw new InputError(has.length ? has[1] ?? has[0] : 'id', allowWhat ? '要指定一个位置、一份备份或一个导出文件' : '要指定一份备份或一个导出文件');
+    if (has[0] === 'what') return { what: oneOf(b.what, REVEAL_DIRS, 'what') };
+    if (has[0] === 'id') return { id: posInt(b.id, 'id') };
+    return { name: exportFileName(b.name) };
+  }
+  const uploadsOf = () => { if (!deps.uploads) throw unavailable('上传'); return deps.uploads; };
+  /** 导入的结果给页面：包的登记（不带路径）、是不是已经有了、要不要恢复码、验证结果。 */
+  const importResult = (r) => ({ pack: r?.pack ? packRow(r.pack) : null, duplicate: !!r?.duplicate, needsCode: !!r?.needsCode,
+    verify: r?.verify ? { ok: !!r.verify.ok, errors: (r.verify.errors ?? []).map((e) => String(e).slice(0, 80)) } : null });
   function pendingReview(id) {
     let next;
     for (let i = 0; i < 20; i++) {
@@ -433,7 +492,7 @@ export function createActions(deps) {
       run: (p) => exclusive('backup', async () => {
         const pack = packById(p.id);
         const r = await pm.admin.backup.verify(pack.path, p.recoveryCode ? { recoveryCode: p.recoveryCode } : undefined);
-        return { ok: !!r?.ok, errors: (r?.errors ?? []).map((e) => String(e).slice(0, 200)) };
+        return { ok: !!r?.ok, errors: (r?.errors ?? []).map((e) => String(e).slice(0, 200)), needsCode: !!r?.needsCode };
       }),
     },
     'backup.rescan': {
@@ -514,6 +573,78 @@ export function createActions(deps) {
     'backup.offsite': {
       parse: (b) => (onlyKeys(b, ['action', 'dir']), { dir: absDir(b.dir, 'dir') }),
       run: async (p) => ({ warnings: warningsOf(await setConfig({ backup: { offsiteDir: p.dir } }, false)) }),
+    },
+    // ── D180：每种自动备份留几份；导入；移除；在文件夹中显示；下载 ───────
+    'backup.keep': {
+      parse: (b) => {
+        onlyKeys(b, ['action', ...Object.keys(KEEP_RANGE)]);
+        const out = {};
+        for (const [k, [lo, hi]] of Object.entries(KEEP_RANGE)) {
+          if (b[k] == null) continue;
+          const n = posInt(b[k], k);
+          if (n < lo || n > hi) throw new InputError(k, `应在 ${lo}–${hi} 之间`);
+          out[k] = n;
+        }
+        if (!Object.keys(out).length) throw new InputError('daily', '没有要改的');
+        return out;
+      },
+      run: async (p) => ({ warnings: warningsOf(await setConfig({ backup: { retention: p } }, false)) }),
+    },
+    'backup.importStart': {
+      parse: (b) => (onlyKeys(b, ['action', 'size']), { size: posInt(b.size, 'size') }),
+      run: (p) => {
+        if (busy.has('backup')) throw Object.assign(new Error('正在备份或恢复，等它做完再导入'), { code: 'BUSY' });
+        return uploadsOf().start(p.size);
+      },
+    },
+    'backup.importCancel': {
+      parse: (b) => (onlyKeys(b, ['action', 'id']), { id: opaque(b.id, 'id') }),
+      run: (p) => { uploadsOf().cancel(p.id); return {}; },
+    },
+    'backup.importFinish': {
+      parse: (b) => {
+        onlyKeys(b, ['action', 'id', 'recoveryCode']);
+        return { id: opaque(b.id, 'id'), recoveryCode: text(b.recoveryCode, 'recoveryCode', { optional: true, max: 200 }) };
+      },
+      run: (p) => exclusive('backup', async () => {
+        const file = uploadsOf().take(p.id);
+        try {
+          return importResult(await pm.admin.backup.importPack(file, { move: true, ...(p.recoveryCode ? { recoveryCode: p.recoveryCode } : {}) }));
+        } finally {
+          try { fs.rmSync(file, { force: true }); } catch { /* 核心夜里清 */ }
+        }
+      }),
+    },
+    'backup.remove': {
+      parse: (b) => (onlyKeys(b, ['action', 'id']), { id: posInt(b.id, 'id') }),
+      needsConfirm: () => true,
+      prepare: (p) => {
+        const pack = packById(p.id);
+        if (!(pack.kind === 'manual' || pack.location === 'imported')) return { refuse: '自动备份由轮转管，到时候会自己删；只有手动备份和导入的能在这里删。' };
+        return { preview: { pack: packRow(pack) } };
+      },
+      run: (p) => exclusive('backup', async () => {
+        const pack = packById(p.id);
+        const r = await pm.admin.backup.remove(pack.path);
+        return { removed: !!r?.removed };
+      }),
+    },
+    'files.reveal': {
+      parse: (b) => (onlyKeys(b, ['action', 'what', 'id', 'name']), parseWhere(b)),
+      run: async (p) => { const l = await locate(p); await reveal(l.file, { create: l.create }); return {}; },
+    },
+    'files.ticket': {
+      parse: (b) => (onlyKeys(b, ['action', 'id', 'name']), parseWhere(b, false)),
+      run: async (p) => {
+        if (!deps.tickets) throw unavailable('下载');
+        const l = await locate(p);
+        let st;
+        try { st = await fs.promises.stat(l.file); } catch { st = null; }
+        if (!st?.isFile()) throw notFound('这个文件（可能已经被删了）');
+        const name = baseName(l.file);
+        const t = deps.tickets.issue({ file: l.file, name, type: name.endsWith('.jsonl') ? 'application/x-ndjson' : 'application/octet-stream' });
+        return { url: `admin.export?t=${t.ticket}`, name, size: st.size, expiresAt: t.expiresAt };
+      },
     },
 
     // ── 原文保留期（§12.6）：延长立即生效；缩短要确认语 + 7 天冷静期 ──

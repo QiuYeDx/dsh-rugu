@@ -6,7 +6,8 @@ export const TOKEN = 'test-admin-token';
 export const ORIGIN = 'http://127.0.0.1:41234';
 
 /**
- * @param {{scenario?: 'normal'|'empty'|'errors', exportDir?: string|null|(() => string|null), pm?: any, host?: any}} [o]
+ * @param {{scenario?: 'normal'|'empty'|'errors', exportDir?: string|null|(() => string|null), pm?: any, host?: any, reveal?: Function}} [o]
+ *        reveal（D180）：「在文件夹中显示」的替身；不给就只记下来（reveals），不真的打开窗口
  */
 export function setup(o = {}) {
   const scenario = o.scenario ?? 'normal';
@@ -19,7 +20,9 @@ export function setup(o = {}) {
     warn: (ev, f) => logs.push(['warn', ev, f]),
     error: (ev, f) => logs.push(['error', ev, f]),
   };
-  const h = createAdminHandlers({ pm, host, log, now: () => clock.t, token: TOKEN, exportDir: o.exportDir ?? null });
+  const reveals = [];
+  const reveal = o.reveal ?? (async (p, opt) => { reveals.push({ path: p, ...opt }); return { shown: p }; });
+  const h = createAdminHandlers({ pm, host, log, now: () => clock.t, token: TOKEN, exportDir: o.exportDir ?? null, reveal });
   const headers = (extra = {}) => ({ [TOKEN_HEADER]: TOKEN, 'sec-fetch-site': 'same-origin', ...extra });
 
   /** POST 一个操作；返回 {status, body}。 */
@@ -49,5 +52,5 @@ export function setup(o = {}) {
   }
   const callsOf = (name) => pm.calls.filter((c) => c.name === name);
   const hostCallsOf = (name) => host.calls.filter((c) => c.name === name);
-  return { pm, host, h, clock, logs, act, view, prepare, confirmAct, callsOf, hostCallsOf, headers };
+  return { pm, host, h, clock, logs, act, view, prepare, confirmAct, callsOf, hostCallsOf, headers, reveals };
 }

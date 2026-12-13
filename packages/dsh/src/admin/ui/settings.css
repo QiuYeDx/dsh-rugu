@@ -130,6 +130,31 @@
 .set-path { display: flex; align-items: center; gap: 10px; font-size: 13px; min-width: 0; }
 .set-path .muted { flex: none; }
 .set-path .mono { overflow-wrap: anywhere; min-width: 0; color: var(--foreground); }
+/* 路径后面的「在文件夹中显示」「复制」（D180） */
+.set-path-acts { padding: 6px 8px 6px 12px; border-radius: 10px; background: var(--secondary); }
+.set-path-acts .mono { flex: 1; }
+.set-path-btns { display: inline-flex; gap: 2px; margin-left: auto; flex: none; }
+.set-path-btns .btn { width: 28px; height: 28px; padding: 0; justify-content: center; }
+.set-acts-tight { margin-top: 8px; }
+.set-status-acts { display: flex; gap: 8px; margin-left: auto; flex-wrap: wrap; }
+.set-wrap { flex-wrap: wrap; }
+/* 每种留几份 */
+.set-keep { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.set-keeprow { display: flex; align-items: center; gap: 12px; font-size: 14px; }
+.set-keeprow > span:first-child { width: 96px; }
+.set-keeprow .set-num { width: 96px; }
+/* 导入（D180）：拖放区、上传进度 */
+.set-import { margin-top: 16px; }
+.set-drop { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 28px 16px; border: 1.5px dashed color-mix(in oklab, var(--foreground) 22%, transparent); border-radius: var(--radius-xl); text-align: center; color: var(--muted-foreground); transition: border-color var(--duration-fast), background var(--duration-fast); }
+.set-drop > div { display: flex; flex-direction: column; gap: 2px; font-size: 14px; }
+.set-drop b { color: var(--foreground); font-weight: 500; }
+.set-drop.on { border-color: var(--blue); background: color-mix(in oklab, var(--blue) 6%, transparent); }
+.set-upl { padding: 16px; border-radius: var(--radius-xl); background: var(--secondary); }
+.set-upl .set-meter { height: 6px; background: var(--background); }
+.set-upl .set-meter i { width: 0; transition: width 120ms linear; }
+.set-upl .muted { display: inline-flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; flex: none; }
+.set-upl-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.set-import > .note + .set-acts, .set-import > .note + .field { margin-top: 12px; }
 
 /* ── 窄屏：DSH 设置面板里的 iframe 多半在 760 以下 ─────────────────────────── */
 /* 小导航变成上面一排后放不下时两头渐隐（base.js 的 sideNav 加 fade-start / fade-end） */

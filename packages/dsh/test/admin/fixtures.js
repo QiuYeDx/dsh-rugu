@@ -328,6 +328,9 @@ export function makeFakePm(o = {}) {
     const local = { id: i * 2 + 1, ...base, location: 'local', path: `E:\\data\\memory\\backup\\${k}\\pm-${k}-2026${String(11 - Math.floor(i / 5)).padStart(2, '0')}${String(4 - (i % 4)).padStart(2, '0')}T0430Z-${(1000 + i).toString(36)}.pmpack`, encrypted: false, sha256: 'x' };
     return k === 'manual' || k === 'pre-op' ? [local] : [local, { ...local, id: i * 2 + 2, location: 'offsite', encrypted: true, path: local.path.replace('E:\\data\\memory\\backup', 'D:\\备份\\记忆') }];
   }) : [];
+  // D180：主人从旧电脑导入的一份（加密、还没给恢复码）
+  if (full) backups.push({ id: 101, kind: 'weekly', reason: null, createdAt: now - 40 * DAY, size: 352e6, schemaVersion: 11, includesVectors: true, verifyStatus: 'pending', verifiedAt: null,
+    location: 'imported', path: 'E:\\data\\memory\\backup\\imported\\weekly-20260924T043000Z-a1b2c3.pmpack', encrypted: true, sha256: 'y' });
   const drills = full ? [{ id: 1, at: now - 2 * DAY, backupId: 15, ok: true, sampled: 20, found: 20, error: null }, { id: 2, at: now - 9 * DAY, backupId: 15, ok: true, sampled: 20, found: 19, error: null }, { id: 3, at: now - 16 * DAY, backupId: 15, ok: false, sampled: 20, found: 11, error: 'FTS_MISSING' }] : [];
   // 分寸（D113）：被拦下的话（只有依据，没有原文）和她在守的叮嘱
   const blockedRows = full ? [
@@ -644,7 +647,11 @@ export function makeFakePm(o = {}) {
       },
       backup: {
         now: async () => { rec('admin.backup.now'); writable(); return [{ kind: 'manual', location: 'local', verified: true, size: 96e6 }]; },
-        verify: async (p, o) => { rec('admin.backup.verify', p, o); return p.includes('daily') && p.endsWith('2.pmpack') ? { ok: false, errors: ['sha256 对不上'] } : { ok: true, errors: [] }; },
+        verify: async (p, o) => {
+          rec('admin.backup.verify', p, o);
+          if (p.includes('imported') && o?.recoveryCode !== 'PM7Q-4KX2-9WZD-HT3M-8RBV-C6NE') return { ok: false, errors: [o?.recoveryCode ? 'wrong-recovery-code' : 'no-key'], needsCode: true };
+          return p.includes('daily') && p.endsWith('2.pmpack') ? { ok: false, errors: ['sha256 对不上'] } : { ok: true, errors: [] };
+        },
         preview: async (p, o) => {
           rec('admin.backup.preview', p, o);
           if (p.includes('offsite') && !o?.recoveryCode) return { ok: false, errors: ['需要恢复码'] };
@@ -656,6 +663,16 @@ export function makeFakePm(o = {}) {
         restorePartial: async (p, sel, o) => { rec('admin.backup.restorePartial', p, sel, o); writable(); return { created: 5, merged: 2, skipped: 0 }; },
         exportJsonl: async (o) => { rec('admin.backup.exportJsonl', o); return { path: `${o.dest}pm-export-20261104T063000Z.${o.encrypt ? 'pmpack' : 'jsonl'}`, counts: { entity: 32, assertion: 128, episode: 41 } }; },
         rescan: async () => { rec('admin.backup.rescan'); return { found: backups.length }; },
+        // D180：目录、导入、移除
+        dirs: () => ({ root: 'E:\\data\\memory\\backup', imported: 'E:\\data\\memory\\backup\\imported', incoming: null, export: 'E:\\data\\memory\\backup\\export',
+          offsite: scenario === 'normal' ? 'D:\\备份\\记忆' : null }),
+        importPack: async (file, o) => {
+          rec('admin.backup.importPack', file, o); writable();
+          const pack = { id: 102, kind: 'daily', reason: null, location: 'imported', path: 'E:\\data\\memory\\backup\\imported\\daily-20261101T043000Z-d4e5f6.pmpack', createdAt: now - 3 * DAY,
+            size: 95e6, encrypted: false, includesVectors: false, verifyStatus: 'ok' };
+          return { pack, duplicate: false, needsCode: false, verify: { ok: true, errors: [] } };
+        },
+        remove: async (p) => { rec('admin.backup.remove', p); writable(); return { removed: true }; },
         setupEncryption: async (o) => { rec('admin.backup.setupEncryption', o); writable(); encrypted = true; return { keyId: 'k-3f9a', recoveryCode: 'PM7Q-4KX2-9WZD-HT3M-8RBV-C6NE' }; },
         overview: () => {
           rec('admin.backup.overview');
