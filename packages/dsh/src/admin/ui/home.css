@@ -1,6 +1,6 @@
 /* 首页（home.js）。类名都带 home- 前缀；公共的列表行、小节、按钮用 shell.html 里的。 */
 .home-hero { display: flex; gap: 20px; align-items: flex-start; margin-bottom: 48px; overflow: visible; }
-.home-orb-wrap { flex: none; display: grid; place-items: center; padding: 32px 20px 20px 36px; margin: -20px 0 -16px -28px; overflow: visible; }
+.home-orb-wrap { flex: none; display: grid; place-items: center; padding: 32px 20px 20px 28px; margin: -20px 0 -16px -28px; overflow: visible; }
 .home-orb { width: 52px; height: 52px; border-radius: 50%; position: relative; display: grid; place-items: center; background: var(--gold-soft); color: var(--gold-ink); }
 .home-orb.ok::before { content: ""; position: absolute; inset: -34px; border-radius: 50%; background: radial-gradient(circle, rgba(214, 200, 166, 0.34) 0%, rgba(214, 200, 166, 0.1) 42%, transparent 72%); pointer-events: none; z-index: -1; }
 :root[data-theme="dark"] .home-orb.ok { box-shadow: var(--shadow-glow); }
@@ -11,7 +11,13 @@
 .home-hero h1 { font-size: 24px; line-height: 32px; font-weight: 600; letter-spacing: 0.02em; }
 .home-hero h1:focus { outline: none; }
 .home-hero p { margin-top: 4px; font-size: 15px; color: var(--muted-foreground); max-width: 680px; }
-.home-hero .btn { margin-top: 16px; }
+.home-hero .btn-primary { margin-top: 16px; }
+.home-hero > div:nth-child(2) { flex: 1; min-width: 0; }
+.home-upd { flex: none; display: flex; align-items: center; gap: 4px; margin-top: 0; color: var(--muted-foreground); font-size: 13px; line-height: 32px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* 这一版改了什么（D190） */
+.home-news { padding: 20px 24px; margin: -16px 0 40px; }
+.home-news .sh { margin-bottom: 8px; }
+.home-news ul { margin: 0 0 12px; padding-left: 20px; font-size: 14px; line-height: 24px; }
 .home-grid { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 56px; align-items: start; }
 .home-side .sec + .sec { margin-top: 40px; }
 
@@ -24,13 +30,17 @@
 .home-mini > button > svg:first-child { color: var(--muted-foreground); }
 .home-mini .l { flex: 1; min-width: 0; }
 .home-mini .l small { display: block; margin-top: 1px; font-size: 12px; line-height: 17px; color: var(--muted-foreground); overflow-wrap: anywhere; }
+/* 说明长的那一种（夜里整理）：名字和状态一行，说明在下面占满宽度 */
+.home-mini.wide > button { flex-wrap: wrap; row-gap: 0; }
+.home-mini.wide .l { display: contents; }
+.home-mini.wide .l small { order: 5; flex: 1 1 100%; margin: 2px 0 0 28px; }
+.home-mini.wide .r { margin-left: auto; }
 .home-mini .r { color: var(--muted-foreground); font-size: 13px; text-align: right; flex: none; }
 .home-mini .chev { color: var(--muted-foreground); flex: none; transition: transform var(--duration-fast) var(--ease-out-quint); }
 @media (hover: hover) and (pointer: fine) { .home-mini > button:hover .l { color: var(--foreground); } .home-mini > button:hover .chev { transform: translateX(2px); color: var(--foreground); } }
 
 .home-spend { font-size: 14px; color: var(--muted-foreground); }
 .home-spend b { color: var(--foreground); font-weight: 600; font-size: 20px; line-height: 28px; display: block; font-variant-numeric: tabular-nums; }
-.home-spend .go { margin-top: 10px; }
 .home-quiet { color: var(--muted-foreground); font-size: 14px; line-height: 22px; }
 .home-next { margin-top: 12px; display: flex; flex-direction: column; gap: 14px; }
 .home-next > div { display: flex; gap: 12px; }
@@ -45,9 +55,10 @@
 @media (max-width: 760px) { .home-grid { grid-template-columns: minmax(0, 1fr); gap: 48px; } }
 @media (max-width: 560px) {
   .home-hero { gap: 16px; }
-  .home-orb-wrap { padding: 28px 16px 16px 30px; margin-left: -24px; }
+  .home-orb-wrap { padding: 28px 16px 16px 24px; margin-left: -24px; }
   .home-orb { width: 44px; height: 44px; }
   .home-orb.ok::before { inset: -28px; }
   .home-hero h1 { font-size: 20px; line-height: 28px; }
+  .home-updt { display: none; }
 }
 .home-urgent { color: var(--warning); font-weight: 500; }

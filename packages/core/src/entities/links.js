@@ -7,7 +7,7 @@
 //     「谁知道」只记权利层确认过的当事人（主人看管理页、和主人一对一的例外由 discretion 的 B3 处理）。
 import { refOf } from '../store/index.js';
 import {
-  getEntity, namespacesOf, bump, warn, errName, establish, RIGHTS_DECIDERS, DECIDER_RANK, AUTO_DECIDERS,
+  getEntity, addName, setDisplay, namespacesOf, bump, warn, errName, establish, RIGHTS_DECIDERS, DECIDER_RANK, AUTO_DECIDERS,
 } from './records.js';
 import { entityParams } from './params.js';
 
@@ -164,6 +164,59 @@ export function sameGroup(core, id, opt = {}) {
     frontier = nextF;
   }
   return seen;
+}
+
+/** 主人能管的档案：在、没收回、不是她自己也不是场合。 */
+function manageable(core, id) {
+  if (!Number.isInteger(id) || id <= 0) return null;
+  const e = getEntity(core, id);
+  return e && e.status !== 'retracted' && !e.is_self && e.kind !== 'setting' && e.kind !== 'self' ? e : null;
+}
+
+/** 见 index.js 的 ownerRename()。 */
+export function ownerRename(core, id, name, { at = core.now() } = {}) {
+  if (!manageable(core, id)) return false;
+  return core.store.tx(() => {
+    if (!addName(core, id, { raw: name, kind: 'owner', at })) return false;
+    setDisplay(core, id, name, 'owner');
+    bump(core, 'entities.owner.rename');
+    return true;
+  });
+}
+
+/** 见 index.js 的 ownerMerge()。 */
+export function ownerMerge(core, a, b, { at = core.now() } = {}) {
+  if (a === b || !manageable(core, a) || !manageable(core, b)) return { ok: false, reason: 'not-found' };
+  const ga = sameGroup(core, a);
+  if (ga.has(b)) return { ok: false, reason: 'already-same' };
+  const gb = sameGroup(core, b);
+  return core.store.tx(() => {
+    link(core, a, b, { rel: 'same', confidence: 1, evidence: ['owner-page'], decidedBy: 'owner', at });
+    withdrawMergeReviews(core, ga, gb, 'owner', at);
+    bump(core, 'entities.owner.merge');
+    return { ok: true };
+  });
+}
+
+/** 见 index.js 的 ownerSplit()。 */
+export function ownerSplit(core, id, member, { at = core.now() } = {}) {
+  const group = sameGroup(core, id);
+  if (!manageable(core, member) || !group.has(member)) return { ok: false, reason: 'not-found' };
+  const rest = [...group].filter((x) => x !== member);
+  if (!rest.length) return { ok: false, reason: 'only-one' };
+  return core.store.tx(() => {
+    // 直接连着它的那几条（断开以后用来把剩下的重新连起来）
+    const direct = linksOf(core, member).filter((r) => r.rel === 'same').map((r) => ({ other: r.a === member ? r.b : r.a, decidedBy: r.decided_by, confidence: r.confidence }));
+    for (const x of rest) link(core, member, x, { rel: 'not_same', confidence: 1, evidence: ['owner-page'], decidedBy: 'owner', at });
+    const [hub, ...others] = direct;
+    for (const o of others) {
+      if (sameGroup(core, hub.other).has(o.other)) continue;
+      const weak = DECIDER_RANK[o.decidedBy] < DECIDER_RANK[hub.decidedBy] ? o : hub;
+      link(core, hub.other, o.other, { rel: 'same', confidence: Math.min(o.confidence, hub.confidence), evidence: ['owner-page'], decidedBy: weak.decidedBy, at });
+    }
+    bump(core, 'entities.owner.split');
+    return { ok: true };
+  });
 }
 
 /** 权利层：见 index.js 的 rightsHolder()。 */

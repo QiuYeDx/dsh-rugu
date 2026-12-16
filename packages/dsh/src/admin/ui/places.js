@@ -117,6 +117,22 @@ Rugu.define('places', (R) => {
     const restriction = f.kind === 'strict' ? 'strict' : f.kind === 'soft' ? 'soft' : 'none';
     return { kind: 'disclosure', target, value: { restriction, ...(deny.length ? { deny } : {}) }, ...(note ? { note } : {}) };
   }
+  /**
+   * 一条规则 → 表单里的样子（ruleBody 反过来，D190）。表单写不出来的（指向某条记忆、按场合属性、几个目标一起、只能告诉谁）返回 null：只能删。
+   */
+  function ruleForm(r) {
+    const t = r?.target ?? {};
+    const keys = Object.keys(t).filter((k) => t[k] != null);
+    const type = { settingKey: 'setting', entityId: 'entity', attribute: 'attribute' }[keys[0]];
+    if (keys.length !== 1 || !type) return null;
+    const f = { kind: 'dnr', targetType: type, settingKey: t.settingKey ?? '', entityId: t.entityId != null ? String(t.entityId) : '', attribute: t.attribute ?? '', deny: new Set(), note: r.note ?? '' };
+    if (r.kind === 'do_not_remember') return type === 'attribute' ? null : f;
+    if (r.kind !== 'disclosure' || r.value?.allow?.length) return null;
+    const deny = (r.value?.deny ?? []).map(Number);
+    const kind = { strict: 'strict', soft: 'soft', none: 'deny' }[r.value?.restriction ?? 'none'];
+    if (!kind || (kind === 'deny' && !deny.length)) return null;
+    return { ...f, kind, deny: new Set(deny) };
+  }
   /** 一个场合现在生效的规矩（她学到的、群公告里的、你认可过的；视图 places 的 settingRules，新的在前）。 */
   const rulesOfPlace = (d, key) => (d.settingRules?.items ?? []).filter((x) => x.settingKey === key);
   const RULE_LIMIT = { strict: '别提', soft: '最多说个大概' };
@@ -166,7 +182,7 @@ Rugu.define('places', (R) => {
     return `她所在的群里每个人说的话都会被记下，${keep}；群友不知道的，请你告诉他们。`;
   }
 
-  const logic = { classOf, defaultMode, stateOf, planSwitch, planFollow, planRecall, runSteps, ruleText, ruleBody, rulesOfPlace, ruleLine, attrsText, titleOf, groupsOf, noticeText, CLASS };
+  const logic = { classOf, defaultMode, stateOf, planSwitch, planFollow, planRecall, runSteps, ruleText, ruleBody, ruleForm, rulesOfPlace, ruleLine, attrsText, titleOf, groupsOf, noticeText, CLASS };
 
   // ════════════════════════════════════════════════════════════════════════
   // 页面
@@ -272,6 +288,7 @@ Rugu.define('places', (R) => {
         hint: p.labelSource === 'owner' ? `你起的名字（入口给的是「${clip(p.adapterLabel || '没有', 20)}」）` : t.unnamed ? `平台没给名字，区分用的记号 ${t.hint}` : '入口给的名字',
         control: btn(t.unnamed ? '起个名字' : '改名', { size: 'sm', disabled: ro, title: ro ? RO : null, onclick: () => rename(p) }) }),
       h('div', { class: 'frow plc-facts' }, h('div', { class: 'ftext' }, h('div', { class: 'ftitle' }, '这个场合'), h('div', { class: 'fhint' }, facts),
+        rc.percepts > 0 ? h('div', { class: 'plc-go' }, R.link('看这里的记忆', { path: 'memory/list', params: { place: p.key } }), R.link('看原话', { path: 'memory/list', params: { type: 'quote', place: p.key } })) : null,
         (rc.state === 'never' || rc.state === 'quiet') && rc.reason ? h('div', { class: 'fhint plc-warn' }, rc.reason) : null))));
   }
 
@@ -373,6 +390,7 @@ Rugu.define('places', (R) => {
     if (!rules.length) return [bar, R.empty({ ic: 'shield', title: '还没有你定的规则', text: '比如「别记这个群」「阿明的事别告诉小雨」「健康这类事最多说个大概」。' })];
     return [bar, h('div', { class: 'list' }, rules.map((r) => {
       const items = [
+        ruleForm(r) ? { label: '改一下…', ic: 'pen', disabled: d.readOnly, onSelect: () => ruleDialog(d, r) } : null,
         r.target?.ref ? { label: '看那条记忆', ic: 'book', onSelect: () => R.go('memory/list', { params: { open: r.target.ref } }) } : null,
         { label: '删掉这条规则', ic: 'trash', danger: true, disabled: d.readOnly, onSelect: () => dropRule(r) },
       ].filter(Boolean);
@@ -393,10 +411,14 @@ Rugu.define('places', (R) => {
     });
     jobs.add(job);
   }
-  function ruleDialog(d) {
+  /** 加一条规则；给了 old 就是改那一条（D190）。 */
+  function ruleDialog(d, old = null) {
     const people = (d.pickable ?? []).filter((e) => e.kind === 'person' && !e.isSelf && (!d.people || d.people.includes(e.id)));
+    // 「别告诉谁」里不列你自己：她不会瞒着你
+    const others = people.filter((e) => !e.principal);
     const places = d.places?.items ?? [];
-    const f = { kind: 'dnr', targetType: 'setting', settingKey: places[0]?.key ?? '', entityId: '', attribute: '', deny: new Set(), note: '' };
+    const f = (old && ruleForm(old)) ?? { kind: 'dnr', targetType: 'setting', settingKey: places[0]?.key ?? '', entityId: '', attribute: '', deny: new Set(), note: '' };
+    if (!f.settingKey) f.settingKey = places[0]?.key ?? '';
     const box = h('div', { class: 'plc-form' });
     const err = h('div', { class: 'err', role: 'alert', hidden: true });
     const select = (id, opts, value, onChange) => {
@@ -414,11 +436,11 @@ Rugu.define('places', (R) => {
           : (() => { const i = h('input', { class: 'input', id: 'plc-rt', value: f.attribute, maxlength: '60', placeholder: '比如：健康、住址、工作' }); i.addEventListener('input', () => { f.attribute = i.value; }); return i; })();
       const note = h('input', { class: 'input', id: 'plc-rn2', value: f.note, maxlength: '200', placeholder: '写给自己看的，可以不填' });
       note.addEventListener('input', () => { f.note = note.value; });
-      const denyBox = f.kind !== 'dnr' && people.length ? h('div', { class: 'field' }, h('label', null, f.kind === 'deny' ? '别告诉谁' : '尤其别告诉谁（可以不选）'),
-        h('div', { class: 'plc-people' }, people.filter((e) => String(e.id) !== String(f.entityId)).slice(0, 60).map((e) => {
+      const denyBox = f.kind !== 'dnr' && others.length ? h('div', { class: 'field' }, h('label', null, f.kind === 'deny' ? '别告诉谁' : '尤其别告诉谁（可以不选）'),
+        h('div', { class: 'plc-people' }, others.filter((e) => String(e.id) !== String(f.entityId)).slice(0, 60).map((e) => {
           const c = h('input', { type: 'checkbox', checked: f.deny.has(e.id) });
           c.addEventListener('change', () => { if (c.checked) f.deny.add(e.id); else f.deny.delete(e.id); });
-          return h('label', { class: 'cbox' }, c, e.name);
+          return h('label', { class: 'cbox' }, c, h('span', null, e.name));
         }))) : null;
       // 分段每次重建：选完以后焦点放回同一个分段里选中的那一项
       const back = (label) => box.querySelector(`[aria-label="${label}"] [aria-selected="true"]`)?.focus();
@@ -433,13 +455,13 @@ Rugu.define('places', (R) => {
         h('div', { class: 'field' }, h('label', { for: 'plc-rn2' }, '备注'), note));
     };
     draw2();
-    const ok = btn('添加', { kind: 'primary', onclick: async () => {
+    const ok = btn(old ? '保存' : '添加', { kind: 'primary', onclick: async () => {
       const body = ruleBody(f);
       if (body.error) { err.hidden = false; R.clear(err, body.error); return; }
       err.hidden = true; ok.disabled = true;
-      try { await act('rules.add', body); layer.close(); R.toast('规则加上了'); reloadQuiet(); } catch (e) { ok.disabled = false; err.hidden = false; R.clear(err, R.errorText(e)); }
+      try { await (old ? act('rules.update', { id: old.id, ...body }) : act('rules.add', body)); layer.close(); R.toast(old ? '规则改好了' : '规则加上了'); reloadQuiet(); } catch (e) { ok.disabled = false; err.hidden = false; R.clear(err, R.errorText(e)); }
     } });
-    const layer = R.dialog({ title: '添加规则', body: [box, err], actions: [btn('取消', { onclick: () => layer.close() }), ok], initial: () => box.querySelector('.seg button[aria-selected="true"]') });
+    const layer = R.dialog({ title: old ? '改规则' : '添加规则', body: [box, err], actions: [btn('取消', { onclick: () => layer.close() }), ok], initial: () => box.querySelector('.seg button[aria-selected="true"]') });
   }
 
   // ── 叮嘱 ───────────────────────────────────────────────────────────────
@@ -488,6 +510,15 @@ Rugu.define('places', (R) => {
     draw();
   }
   function leave() { for (const j of [...jobs]) j.flush(); S = null; }
+  /** 自己跟上：和现在画着的不一样才重画（D190）。 */
+  async function refresh() {
+    if (!S?.d || jobs.size) return;
+    const at = S;
+    const d = await R.api.get('places');
+    if (S !== at || jobs.size || JSON.stringify({ ...d, now: 0 }) === JSON.stringify({ ...S.d, now: 0 })) return;
+    S.d = d;
+    draw();
+  }
 
-  return { render, leave, logic };
+  return { render, leave, refresh, logic };
 });

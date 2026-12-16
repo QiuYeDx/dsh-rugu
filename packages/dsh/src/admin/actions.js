@@ -32,6 +32,26 @@ const REVERT_REASON = {
   gone: '这条记忆已经不在了',
   'changed-since': '这条记忆之后又换过版本，请到「事实」里看现在的那一条',
 };
+/** 主人在页面上改记忆、管人物没成的原因（核心 encode.owner*、entities.owner* 给的码，D191）→ 人话。 */
+const OWNER_REASON = {
+  'not-a-fact': '只有事实和经验能改。经历和打算是从当时的原话来的，不想要可以隐藏、忘掉',
+  'not-found': '没有找到，可能已经删掉了',
+  'changed-since': '这条刚刚又有了新的说法，请看现在的那一条',
+  forgotten: '这条已经忘掉了，先恢复再改',
+  empty: '不能空着',
+  'too-long': '太长了，拆成几条写',
+  same: '和现在的一样，没有改',
+  'not-a-version': '这不是这条记忆以前的说法',
+  'no-such-person': '没有找到这个人',
+  'no-owner': '还不知道你是谁：先和她说上一句话',
+  'already-same': '这两个已经是同一个人了',
+  'only-one': '这个人只有这一个档案，没有可以分开的',
+};
+/** 核心说没成 → 400 带人话；成了原样返回。 */
+function ownerResult(r, path) {
+  if (r?.ok) return r;
+  throw new InputError(path, OWNER_REASON[r?.reason] ?? '没有改成');
+}
 /** 游戏模式一次最多开多久（小时）；不给 = 一直开到手动关。 */
 const GAME_MODE_MAX_H = 24;
 /** 管理页能改的配置项（其余配置只能改配置文件；保留期不在这里：它只能走确认语 + 冷静期，§12.6、D56）。 */
@@ -268,12 +288,24 @@ export function createActions(deps) {
   const currentRetention = () => pm.admin.retention.get()?.current ?? '2y';
   const shortens = (to) => RETENTION_ORDER.indexOf(to) < RETENTION_ORDER.indexOf(currentRetention());
 
+  /** 核心的 admin.memory / admin.person（D191）；老核心没有 → 503。 */
+  const ownerPart = (k) => { const x = pm.admin[k]; if (!x) throw unavailable(k === 'memory' ? '直接改记忆' : '管理人物'); return x; };
+
   /** @type {Record<string, {parse: (b: any) => any, needsConfirm?: (p: any) => boolean|Promise<boolean>, prepare?: (p: any) => any, bind?: (p: any) => any, run: (p: any, confirmed: {phrase: string|null}|null) => any}>} */
   const A = {
     // ── 需要你知道 ──────────────────────────────────────────────────────
     'ntk.read': {
       parse: (b) => ({ id: posInt(onlyKeys(b, ['action', 'id']).id, 'id') }),
       run: (p) => { pm.admin.needToKnow.markRead(p.id); return {}; },
+    },
+    // 一次标为已读（D190）：页面把看得到的那几条的 id 一起给，期间新来的不会被顺带标掉
+    'ntk.readMany': {
+      parse: (b) => {
+        const ids = onlyKeys(b, ['action', 'ids']).ids;
+        if (!Array.isArray(ids) || !ids.length || ids.length > 200) throw new InputError('ids', '应为 1–200 个编号');
+        return { ids: [...new Set(ids.map((x, i) => posInt(x, `ids[${i}]`)))] };
+      },
+      run: (p) => { for (const id of p.ids) pm.admin.needToKnow.markRead(id); return { read: p.ids.length }; },
     },
     // 按来源撤回（§12.7）：某人在某段时间提供的全部内容 → 先对别人隐藏、进审核队列，主人批准后才删
     'source.withdraw': {
@@ -316,6 +348,17 @@ export function createActions(deps) {
     'rules.add': {
       parse: parseRule,
       run: (p) => ({ id: pm.admin.rules.add(p) }),
+    },
+    // 改一条规则（D190）：先按新的加上，再撤掉旧的——中间出错时宁可多一条，不会少一条
+    'rules.update': {
+      parse: (b) => { const { id, ...rest } = b; return { id: posInt(id, 'id'), rule: parseRule(rest) }; },
+      run: (p) => {
+        const old = ['do_not_remember', 'disclosure'].flatMap((k) => pm.admin.rules.list(k)).find((r) => r.id === p.id);
+        if (!old) throw Object.assign(new Error('这条规则已经不在了。'), { code: 'NOT_FOUND', status: 404 });
+        const id = pm.admin.rules.add(p.rule);
+        pm.admin.rules.revoke(p.id);
+        return { id };
+      },
     },
     'rules.revoke': {
       parse: (b) => ({ id: posInt(onlyKeys(b, ['action', 'id']).id, 'id') }),
@@ -378,6 +421,39 @@ export function createActions(deps) {
     'memory.hide': { parse: (b) => ({ ref: opaque(onlyKeys(b, ['action', 'ref']).ref, 'ref') }), run: (p) => { pm.admin.hide(p.ref); return {}; } },
     'memory.forget': { parse: (b) => ({ ref: opaque(onlyKeys(b, ['action', 'ref']).ref, 'ref') }), run: (p) => { pm.admin.forget(p.ref); return {}; } },
     'memory.restore': { parse: (b) => ({ ref: opaque(onlyKeys(b, ['action', 'ref']).ref, 'ref') }), run: (p) => { pm.admin.restore(p.ref); return {}; } },
+    // ── 主人直接改记忆、管人物（D191）：都能撤销，不要确认 ─────────────
+    'memory.revise': {
+      parse: (b) => { onlyKeys(b, ['action', 'ref', 'text']); return { ref: opaque(b.ref, 'ref'), text: text(b.text, 'text', { max: 4000, normalize: false }) }; },
+      run: (p) => { const r = ownerResult(ownerPart('memory').revise(p.ref, p.text), 'text'); return { ref: r.ref, was: r.was }; },
+    },
+    'memory.confirm': {
+      parse: (b) => ({ ref: opaque(onlyKeys(b, ['action', 'ref']).ref, 'ref') }),
+      run: (p) => ({ ref: ownerResult(ownerPart('memory').confirm(p.ref), 'ref').ref }),
+    },
+    'memory.useVersion': {
+      parse: (b) => { onlyKeys(b, ['action', 'ref', 'from', 'undo']); return { ref: opaque(b.ref, 'ref'), from: opaque(b.from, 'from'), undo: b.undo == null ? false : bool(b.undo, 'undo') }; },
+      run: (p) => { const r = ownerResult(ownerPart('memory').useVersion(p.ref, p.from, { undo: p.undo }), 'from'); return { ref: r.ref, was: r.was }; },
+    },
+    'memory.note': {
+      parse: (b) => {
+        onlyKeys(b, ['action', 'text', 'about', 'restriction']);
+        return { text: text(b.text, 'text', { max: 4000, normalize: false }), about: b.about == null ? null : posInt(b.about, 'about'),
+          restriction: b.restriction == null ? 'none' : oneOf(b.restriction, RESTRICTIONS, 'restriction') };
+      },
+      run: (p) => { const r = ownerResult(ownerPart('memory').note(p), 'text'); return { ref: r.ref, known: !!r.known }; },
+    },
+    'person.rename': {
+      parse: (b) => { onlyKeys(b, ['action', 'id', 'name']); return { id: posInt(b.id, 'id'), name: text(b.name, 'name', { max: 40 }) }; },
+      run: (p) => { if (!ownerPart('person').rename(p.id, p.name)) throw new InputError('name', '这个名字用不了，换一个试试'); return { name: p.name }; },
+    },
+    'person.merge': {
+      parse: (b) => { onlyKeys(b, ['action', 'a', 'b']); return { a: posInt(b.a, 'a'), b: posInt(b.b, 'b') }; },
+      run: (p) => { ownerResult(ownerPart('person').merge(p.a, p.b), 'b'); return {}; },
+    },
+    'person.split': {
+      parse: (b) => { onlyKeys(b, ['action', 'id', 'member']); return { id: posInt(b.id, 'id'), member: posInt(b.member, 'member') }; },
+      run: (p) => { ownerResult(ownerPart('person').split(p.id, p.member), 'member'); return {}; },
+    },
     // 解除一条她在守的叮嘱（D113，「分寸」页）：只认 discretion.explicitLimit 认的条目
     'limit.relax': { parse: (b) => ({ ref: opaque(onlyKeys(b, ['action', 'ref']).ref, 'ref') }), run: (p) => ({ applied: !!pm.admin.relaxLimit(p.ref)?.applied }) },
     // 撤下一条场合规矩（D179，「场合」里展开的细项）：只认她学到的和主人认可过的；群公告来的、已经不在生效的返回 applied: false 和原因

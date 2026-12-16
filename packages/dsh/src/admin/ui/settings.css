@@ -20,13 +20,16 @@
 .set-inline .input { flex: 1; min-width: 0; }
 .set-rownote { padding: 0 0 16px; }
 .set-pre { white-space: pre-wrap; font-size: 12px; line-height: 18px; }
-.set-select { height: 36px; font-size: 14px; padding: 0 8px; }
+.set-select { height: 36px; font-size: 14px; padding: 0 34px 0 12px; }
 .set-allok { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--muted-foreground); }
 .set-allok svg { color: var(--gold-ink); }
 .set-count { margin-left: auto; flex: none; font-variant-numeric: tabular-nums; }
 .set-fhint { display: flex; gap: 12px; align-items: baseline; }
 .set-savebar { display: flex; align-items: center; gap: 16px; margin-top: 20px; }
 .set-savebar .fhint { margin: 0; max-width: 520px; }
+/* 有没保存的改动：保存按钮吸在底下，不用滚下去找（D189） */
+.set-kept:not(:empty) { margin-bottom: 16px; }
+.set-savebar.dirty { position: sticky; bottom: 0; z-index: 5; margin: 8px -12px -12px; padding: 12px; background: var(--pm-page, var(--background)); box-shadow: 0 -1px 0 var(--border); }
 .set-acct { max-width: 220px; }
 .set-hours { width: auto; }
 .set-num { width: 120px; flex: none !important; }
@@ -48,6 +51,11 @@
 .set-opt { text-align: left; display: flex; gap: 14px; align-items: flex-start; width: 100%; padding: 14px 16px; border-radius: var(--radius-xl); border: 1px solid var(--border); background: var(--card); color: var(--foreground); font: inherit; transition: border-color var(--duration-fast), box-shadow var(--duration-fast); }
 .set-opt[aria-checked="true"] { border-color: var(--blue); box-shadow: 0 0 0 1px var(--blue); }
 .set-opt[disabled] { opacity: 0.55; cursor: default; }
+/* 选中的那一张连着它的细项 */
+.set-optw { border-radius: var(--radius-xl); border: 1px solid var(--blue); box-shadow: 0 0 0 1px var(--blue); background: var(--card); }
+.set-optw > .set-opt { border-color: transparent; box-shadow: none; background: none; }
+.set-optb { padding: 0 16px 14px 48px; }
+@media (max-width: 560px) { .set-optb { padding-left: 16px; } }
 @media (hover: hover) and (pointer: fine) { .set-opt:not([aria-checked="true"]):not([disabled]):hover { border-color: color-mix(in oklab, var(--foreground) 20%, transparent); } }
 .set-opt .radio { width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid color-mix(in oklab, var(--foreground) 30%, transparent); margin-top: 3px; flex: none; display: grid; place-items: center; }
 .set-opt[aria-checked="true"] .radio { border-color: var(--blue); }
@@ -80,9 +88,14 @@
 .set-fig .k { font-size: 13px; color: var(--muted-foreground); }
 .set-fig .v { margin-top: 2px; font-size: 24px; line-height: 32px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .set-fig .s { margin-top: 4px; font-size: 13px; line-height: 18px; color: var(--muted-foreground); }
-.set-spark { display: flex; align-items: flex-end; gap: 3px; height: 40px; margin-top: 12px; }
+.set-spark { display: flex; align-items: stretch; gap: 0; height: 56px; margin-top: 12px; }
+.set-spark button { all: unset; box-sizing: border-box; flex: 1; min-width: 0; padding: 0 1.5px; display: flex; align-items: flex-end; cursor: pointer; }
 .set-spark i { flex: 1; border-radius: 2px; background: color-mix(in oklab, var(--muted-foreground) 35%, transparent); }
-.set-spark i.today { background: var(--foreground); }
+.set-spark .today i, .set-spark button[aria-pressed="true"] i { background: var(--foreground); }
+.set-spark button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 3px; }
+@media (hover: hover) and (pointer: fine) { .set-spark button:hover i { background: var(--foreground); } }
+.set-sparkx { display: flex; justify-content: space-between; margin-top: 4px; font-size: 12px; line-height: 16px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.set-sparkcap { font-variant-numeric: tabular-nums; }
 .set-meterrow + .set-meterrow { margin-top: 14px; }
 .set-meterhead { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; line-height: 20px; }
 .set-meter { margin-top: 6px; height: 4px; border-radius: 2px; background: var(--secondary); overflow: hidden; }
@@ -99,6 +112,8 @@
 /* ── 备份 ──────────────────────────────────────────────────────────────── */
 .set-status { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
 .set-status .ftext { min-width: 200px; }
+/* 备份的操作（下载、恢复）不能等鼠标移上去才出现 */
+.set-packrow .more-btn { opacity: 1; }
 .row.set-bad .ttl { color: var(--muted-foreground); }
 .row.set-bad .lead { opacity: 0.6; }
 

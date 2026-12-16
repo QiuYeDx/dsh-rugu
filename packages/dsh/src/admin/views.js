@@ -6,6 +6,7 @@ import { InputError, nonNegInt, numbersOnly, oneOf, opaque, posInt, text, timeMs
 import { verdictOf } from '../ports/llm.js';
 import { createSettingsViews } from './settings-views.js';
 import { DEFAULT_PRESET_NAME, presetNameOf } from '../preset/index.js';
+import { pluginVersion } from '../host/llm-setup.js';
 
 const DAY = 86_400_000;
 /** 今天 0 点（北京时间，UTC+8；管理页的「今天」只用来数次数）。 */
@@ -479,7 +480,7 @@ export function createViews(deps) {
         selfCheck: hs && !hs.error && isObj(hs.selfCheck) ? selfCheckSummaryOf(hs.selfCheck) : null,
       };
       const alerts = alertsOf(o);
-      return homeView({ core, o, alerts, hostCfg: cfg.host, nights });
+      return homeView({ core, o, alerts, hostCfg: cfg.host, nights, version: pluginVersion() });
     },
 
     // ── 需要你知道（§9.3.7） ────────────────────────────────────────────
@@ -617,6 +618,7 @@ export function createViews(deps) {
       const core = config().core;
       return {
         overview: overview?.error ? overview : trimBackupOverview(overview),
+        trouble: backupTrouble(overview),
         packs: packs?.error ? packs : { ...packs, items: (packs.items ?? []).map(packRow) },
         drills, retention,
         offsiteDir: typeof core?.backup?.offsiteDir === 'string' ? core.backup.offsiteDir : '',
@@ -740,6 +742,8 @@ export function createViews(deps) {
       const open = pm.admin.list({ view: 'needToKnow', status: 'open', limit: 200 });
       const read = await part(() => pm.admin.list({ view: 'needToKnow', status: 'read', limit: 20 }));
       const rv = VIEWS.review({ limit: 200 });
+      // 批准过、驳回过的（D190）：最近 20 条；老核心不认这个状态就没有
+      const past = await part(() => pm.admin.list({ view: 'review', status: 'decided', limit: 20 }));
       const memo = (ref) => {
         try {
           const d = ref ? pm.admin.get(ref) : null;
@@ -748,12 +752,13 @@ export function createViews(deps) {
         } catch { return null; }
       };
       // 忘掉请求、分寸要改：那条记忆的一句话；只有你能做的操作：那条消息的原话（核心批准时也是从这条消息取文字）
-      const items = (rv.items ?? []).map((r) => {
+      const withMemo = (r) => {
         const p = r.payload ?? {};
         if ((r.kind === 'forget_request' || r.kind === 'norm_change') && typeof p.ref === 'string') return { ...r, memo: memo(p.ref) };
         if (r.kind === 'owner_op' && Number.isSafeInteger(p.perceptId)) return { ...r, memo: memo(`p${p.perceptId}`) };
         return r;
-      });
+      };
+      const items = (rv.items ?? []).map(withMemo);
       const disc = await part(() => VIEWS.discretion({ limit: 50 }));
       const off = tz * 60_000;
       const today = Math.floor((now() + off) / DAY) * DAY - off;
@@ -765,6 +770,7 @@ export function createViews(deps) {
         needToKnow: { items: open.items ?? [], total: Number(open.total ?? 0) },
         read: read?.error ? read : { items: read.items ?? [], total: Number(read.total ?? 0) },
         review: { items, total: Number(rv.total ?? 0) },
+        decided: past?.error ? { items: [], total: 0 } : { items: (past.items ?? []).map(withMemo), total: Number(past.total ?? 0) },
         blocked: disc?.error ? disc : { items: disc.blocked?.items ?? [], total: Number(disc.blocked?.total ?? 0), legacy: disc.legacy ?? null },
         // 误拦观察（原来在总览）：今天外发守护挡下了几句、公开渠道挂起了几句
         today: { guard: countOf({ view: 'blocked', basis: 'guard', from: today }), publicHold: countOf({ view: 'blocked', basis: 'public', verdict: 'hold', from: today }) },
@@ -931,6 +937,18 @@ function trimBackupOverview(o) {
   return { ...o, last: isObj(o.last) ? { ...o.last, path: base(o.last.path) } : null };
 }
 
+/**
+ * 没通过验证的备份要不要主人管（D189）：'bad' = 一份好的都没有，或者最近一份好的之后连着坏了两份以上；'warn' = 只坏了最近一份；
+ * null = 没坏过，或者坏过以后又有了好的。首页、总览的提醒、设置的提醒点、备份页都用这一个判断。纯函数。
+ * @param {{failed?: number, failedSinceOk?: number, lastOk?: number|null}|null} b
+ */
+export function backupTrouble(b) {
+  if (!b || b.error || !(b.failed > 0)) return null;
+  const since = b.failedSinceOk ?? b.failed;
+  if (!since) return null;
+  return since >= 2 || b.lastOk == null ? 'bad' : 'warn';
+}
+
 /** 一份备份给页面的样子（不带完整路径）。removable：手动备份和导入的能在管理页删（D180）。 */
 export function packRow(b) {
   return { id: b.id, kind: b.kind, reason: b.reason ?? null, location: b.location, removable: b.kind === 'manual' || b.location === 'imported',
@@ -953,7 +971,7 @@ function healthRow(h) {
 }
 
 /** 入口没报 displayName 时（老的核心、老的适配器、只给了 id 的列表）的退路：只认内置的两个入口 id，别的照原样显示。 */
-const ADAPTER_NAMES = Object.freeze({ qq: 'QQ', 'dsh-web': 'DSH 网页' });
+const ADAPTER_NAMES = Object.freeze({ qq: 'QQ', 'dsh-web': 'DSH 桌面' });
 /** 入口 id → 管理页上的名字（D111：不显示原始 id）。 */
 export const adapterTitle = (id) => (typeof id === 'string' ? ADAPTER_NAMES[id] ?? id : String(id ?? ''));
 
@@ -1277,7 +1295,8 @@ function alertsOf(o) {
     if (!b.offsite?.configured) add('warn', '备份只在这块盘上，硬盘坏了会全部丢失。建议在「备份与恢复」里设一个异地目录', 'backups', 'backup.offsite');
     else if (!b.offsite?.encrypted) add('warn', '设了异地目录，但还没开备份加密：异地副本要先设恢复码', 'backups', 'backup.encrypt');
     if (b.lowDisk) add('bad', `备份所在的盘剩余空间不足${b.diskFreeGb != null ? `（${b.diskFreeGb} GB）` : ''}`, 'backups', 'backup.disk');
-    if (b.failed > 0) add('bad', `有 ${b.failed} 份备份没通过验证`, 'backups', 'backup.failed');
+    const bt = backupTrouble(b);
+    if (bt) add(bt, bt === 'bad' ? `最近 ${b.failedSinceOk ?? b.failed} 份备份都没通过验证` : '最近一份备份没通过验证', 'backups', 'backup.failed');
     if (!b.lastOk) add('warn', '还没有一份验证过的备份', 'backups', 'backup.none');
     else if (o.now - b.lastOk > 2 * DAY) add('warn', '最近两天没有验证过的新备份', 'backups', 'backup.stale');
     if (b.lastDrill && !b.lastDrill.ok) add('bad', '最近一次恢复演练没通过', 'backups', 'backup.drill');
@@ -1373,9 +1392,10 @@ export function homeHealth(o, hostCfg = null) {
   // 备份
   const b = o.backup;
   if (!b || b.error) row('backup', '备份', 'warn', '读不出来', 'settings/backup');
-  else if (b.failed > 0) row('backup', '备份', 'bad', `${n0(b.failed)} 份没通过验证`, 'settings/backup');
+  else if (backupTrouble(b) === 'bad') row('backup', '备份', 'bad', `最近 ${n0(b.failedSinceOk ?? b.failed)} 份都没通过`, 'settings/backup');
   else if (b.lowDisk) row('backup', '备份', 'bad', '盘快满了', 'settings/backup');
   else if (b.lastDrill && !b.lastDrill.ok) row('backup', '备份', 'bad', '恢复演练没通过', 'settings/backup');
+  else if (backupTrouble(b)) row('backup', '备份', 'warn', '最近一份没通过', 'settings/backup');
   else if (!b.last) row('backup', '备份', 'dim', '今晚第一次', 'settings/backup');
   else if (!b.lastOk) row('backup', '备份', 'warn', '还没有验证过的', 'settings/backup');
   else if (o.now - b.lastOk > 2 * DAY) row('backup', '备份', 'warn', '两天没有新的', 'settings/backup');
@@ -1446,9 +1466,9 @@ export function nightSummary(n) {
 
 /**
  * 核心的 home + 宿主的状态 → 首页要的样子。纯函数（测试直接喂数据）。
- * @param {{core: any, o: any, alerts: any[], hostCfg: any, nights?: any}} x
+ * @param {{core: any, o: any, alerts: any[], hostCfg: any, nights?: any, version?: string|null}} x
  */
-export function homeView({ core, o, alerts, hostCfg, nights }) {
+export function homeView({ core, o, alerts, hostCfg, nights, version = null }) {
   const ok = core && !core.error;
   const settings = {};
   if (ok) for (const [k, s] of Object.entries(core.settings ?? {})) settings[k] = settingTitle(s);
@@ -1477,7 +1497,7 @@ export function homeView({ core, o, alerts, hostCfg, nights }) {
   } : null;
   return {
     now: o.now, dayStart: ok ? num(core.dayStart) : null, readOnly: !!o.store?.readOnly,
-    headline, today, fresh, presetName,
+    headline, today, fresh, presetName, version,
     pending: ok ? { total: num(core.pending?.total) ?? 0, needToKnow: num(core.pending?.needToKnow) ?? 0, review: num(core.pending?.review) ?? 0, top: arr(core.pending?.top) } : null,
     notices, recent, entries, health, spend, settings, names, night: nightSummary(nights),
     ...(ok ? {} : { error: core?.error ?? 'UNAVAILABLE' }),

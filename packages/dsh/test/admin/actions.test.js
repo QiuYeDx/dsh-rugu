@@ -463,3 +463,48 @@ test('花费护栏（D121）：自定义存成 budget.overrides（和那一档�
   // 每次写都记一行日志（操作名，不记值）
   assert.ok(s.logs.some(([, ev, f]) => ev === 'admin.request' && f?.action === 'budget.set'));
 });
+
+test('主人直接改记忆（D191）：参数校验；交给核心；核心说没成 → 400 带人话；撤销走 useVersion', async () => {
+  const s = setup();
+  const R = async (action, body) => { const r = await s.act(action, body); return [r.status, r.body.result ?? r.body.error]; };
+  for (const [a, b] of [['memory.revise', { ref: 'a2' }], ['memory.revise', { ref: 'a2', text: '  ' }], ['memory.revise', { ref: 'a2', text: '字'.repeat(4001) }], ['memory.revise', { ref: 'a2', text: 'x', y: 1 }],
+    ['memory.confirm', {}], ['memory.useVersion', { ref: 'a2' }], ['memory.useVersion', { ref: 'a2', from: 'a1', undo: 'yes' }], ['memory.note', { text: '' }], ['memory.note', { text: 'x', about: 0 }],
+    ['memory.note', { text: 'x', restriction: 'secret' }]]) assert.equal((await s.act(a, b)).status, 400, `${a} ${JSON.stringify(b).slice(0, 40)}`);
+  assert.equal(s.pm.calls.filter((c) => c.name.startsWith('admin.memory.')).length, 0, '没过校验的不往核心送');
+  const [st, r] = await R('memory.revise', { ref: 'a2', text: ' 他不玩那个游戏了 ' });
+  assert.equal(st, 200);
+  assert.equal(r.was, 'a2');
+  assert.deepEqual(s.callsOf('admin.memory.revise')[0].args, ['a2', '他不玩那个游戏了']);
+  const again = await s.act('memory.revise', { ref: 'a2', text: '别的' });
+  assert.equal(again.status, 400);
+  assert.match(JSON.stringify(again.body), /新的说法/);
+  assert.match(JSON.stringify((await s.act('memory.revise', { ref: 'e1', text: '别的' })).body), /只有事实和经验能改/);
+  assert.equal((await R('memory.useVersion', { ref: r.ref, from: 'a2', undo: true }))[0], 200);
+  assert.deepEqual(s.callsOf('admin.memory.useVersion')[0].args, [r.ref, 'a2', { undo: true }]);
+  assert.deepEqual(await R('memory.confirm', { ref: 'a1' }), [200, { ref: 'a1' }]);
+  const n = await R('memory.note', { text: '我对花生过敏', about: 10, restriction: 'strict' });
+  assert.equal(n[1].known, false);
+  assert.deepEqual(s.callsOf('admin.memory.note')[0].args, [{ text: '我对花生过敏', about: 10, restriction: 'strict' }]);
+  assert.equal((await R('memory.note', { text: '我对花生过敏' }))[1].known, true);
+  assert.equal((await setup({ scenario: 'readonly' }).act('memory.revise', { ref: 'a2', text: 'x' })).status, 409);
+  const old = setup();
+  delete old.pm.admin.memory;
+  assert.equal((await old.act('memory.confirm', { ref: 'a1' })).status, 503, '老核心没有这个功能');
+});
+
+test('管人物（D191）：改名、合并、分开；做不了的说清楚为什么', async () => {
+  const s = setup();
+  for (const [a, b] of [['person.rename', { id: 10 }], ['person.rename', { id: 10, name: ' ' }], ['person.rename', { id: 10, name: '字'.repeat(41) }], ['person.merge', { a: 10 }], ['person.merge', { a: 10, b: 'x' }], ['person.split', { id: 10 }]]) {
+    assert.equal((await s.act(a, b)).status, 400, `${a} ${JSON.stringify(b).slice(0, 40)}`);
+  }
+  assert.equal((await s.act('person.rename', { id: 10, name: ' 老同学 ' })).body.result.name, '老同学');
+  const who = async (id) => (await s.view('people', { id: String(id) })).body.data.items[0];
+  assert.equal((await who(10)).name, '老同学');
+  assert.equal((await s.act('person.merge', { a: 10, b: 11 })).status, 200);
+  assert.deepEqual((await who(11)).members.slice().sort((x, y) => x - y), [10, 11, 44]);
+  assert.match(JSON.stringify((await s.act('person.merge', { a: 11, b: 10 })).body), /已经是同一个人/);
+  assert.equal((await s.act('person.split', { id: 10, member: 11 })).status, 200);
+  assert.deepEqual((await who(11)).members, [11]);
+  assert.match(JSON.stringify((await s.act('person.split', { id: 11, member: 11 })).body), /没有可以分开的/);
+  assert.equal((await s.act('person.rename', { id: 1, name: '别的' })).status, 400, '她自己的名字在设置里改');
+});

@@ -31,13 +31,13 @@ export const parseIds = (s) => {
   try { const v = JSON.parse(s ?? '[]'); return Array.isArray(v) ? v.filter((x) => Number.isSafeInteger(x)) : []; } catch { return []; }
 };
 
-/** 和 encode.derivedFrom 同样语义的 SQL（备份副本上用）：别的证据 = 别的感知，或没有感知的导入 / 推断 / 她自己生成的来源。 */
+/** 和 encode.derivedFrom 同样语义的 SQL（备份副本上用）：别的证据 = 别的感知，或没有感知的导入 / 推断 / 她自己生成的来源，或主人在管理页上写的、确认的（D191）。 */
 function derivedSql(db, perceptId) {
   if (!hasTable(db, 'sources')) return [];
   const out = db.all(`SELECT s.owner_kind AS kind, s.owner_id AS id,
                         (SELECT count(*) FROM sources s2 WHERE s2.owner_kind = s.owner_kind AND s2.owner_id = s.owner_id
                            AND ((s2.percept_id IS NOT NULL AND s2.percept_id <> ?)
-                                OR (s2.percept_id IS NULL AND s2.mode IN ('imported','inferred','self_generated')))) AS others
+                                OR (s2.percept_id IS NULL AND (s2.mode IN ('imported','inferred','self_generated') OR s2.extract_ver = 'owner-page')))) AS others
                       FROM sources s WHERE s.percept_id = ? GROUP BY s.owner_kind, s.owner_id`, perceptId, perceptId)
     .map((r) => ({ ref: refOf(r.kind, r.id), onlySource: Number(r.others) === 0 }));
   if (hasColumn(db, 'percepts', 'episode_id')) {

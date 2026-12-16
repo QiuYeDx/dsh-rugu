@@ -94,13 +94,18 @@ export function enqueueReview(core, item) {
   return id;
 }
 
-/** @returns {import('../contract/types.js').ReviewItem[]} */
+/**
+ * 审核项。status = 'decided'（D190）：主人批准过、驳回过的，最近处理的在前；自动过期、已经由别处回答的不算。其余按排进来的先后。
+ * @returns {import('../contract/types.js').ReviewItem[]}
+ */
 export function listReview(core, q = {}) {
   const where = [];
   const p = [];
-  if (q.status) { where.push('status = ?'); p.push(q.status); }
+  const decided = q.status === 'decided';
+  if (decided) where.push("status IN ('approved', 'rejected')");
+  else if (q.status) { where.push('status = ?'); p.push(q.status); }
   if (q.kind) { where.push('kind = ?'); p.push(q.kind); }
-  return core.store.all(`SELECT * FROM review_queue ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at, id`, ...p).map(rowToItem);
+  return core.store.all(`SELECT * FROM review_queue ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY ${decided ? 'decided_at DESC, id DESC' : 'created_at, id'}`, ...p).map(rowToItem);
 }
 
 function principalEntity(core) {

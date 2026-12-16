@@ -200,6 +200,15 @@ test('restoreDrill：最新的包完整解开，抽几条记忆用自己的词�
   assert.equal(core.store.get('SELECT status FROM restore_drills ORDER BY id DESC LIMIT 1').status, 'failed');
   const o = core.mods.backup.overview(core);
   assert.equal(o.lastDrill.ok, false);
+  // 最近一份好的之后又坏了几份（D189）：坏在前面的不算
+  const good = o.lastOk;
+  const add = (at, status) => core.store.run("INSERT INTO backups(path, kind, created_at, location, verify_status) VALUES (?, 'daily', ?, 'local', ?)", `x-${at}-${status}`, at, status);
+  add(good - 1000, 'failed');
+  const base = core.mods.backup.overview(core).failedSinceOk;
+  add(good + 1000, 'failed');
+  assert.equal(core.mods.backup.overview(core).failedSinceOk, base + 1);
+  add(good + 2000, 'ok');
+  assert.equal(core.mods.backup.overview(core).failedSinceOk, 0);
 }));
 
 test('preOperationSnapshot：迁移前（backups 表还不存在）也能做一份验证过的包，之后补登记', async () => {

@@ -481,6 +481,9 @@ export function noteConfirmed(core, id, at) {
   core.store.run('UPDATE assertions SET confirmed_at = MAX(COALESCE(confirmed_at, ?), ?), updated_at = ? WHERE id = ?', at, at, core.now(), id);
 }
 
+/** 来源的 extract_ver：主人在管理页上写的、确认的（D191，owner.js）。没有原话，但算独立的证据。 */
+export const OWNER_PAGE = 'owner-page';
+
 /** 实现 encode.supersede（§5.4 第 2 条）：两条都保留；新版本至少继承旧版本的激活（第 7 条）。 */
 export function supersede(core, oldId, newId, ctx) {
   if (!oldId || !newId || oldId === newId) return;
@@ -561,7 +564,7 @@ function copyAssertion(core, id, patch) {
     eventTime: old.event_start != null ? { start: old.event_start, end: old.event_end, precision: old.event_precision } : null,
     plannedTime: planned, validFrom: patch.validFrom ?? old.valid_from, validToKnown: old.valid_to_known,
     survival: patch.survival !== undefined ? patch.survival : (old.t50_h ? { t50h: old.t50_h, shape: old.shape ?? 1 } : null),
-    plan: old.plan_status ? { agent: old.plan_agent, status: old.plan_status } : null, pinned: !!old.pinned, sources,
+    plan: old.plan_status ? { agent: old.plan_agent, status: old.plan_status } : null, pinned: !!old.pinned, sources: patch.sources ?? sources,
     norm, noTrace: true, extractVer: patch.extractVer ?? old.extract_ver, model: patch.model ?? old.model, jobId: null,
   });
   if (old.change_known && patch.changeKnown !== false) core.store.run('UPDATE assertions SET change_known = 1 WHERE id = ?', nid);
@@ -597,7 +600,10 @@ export function reviseAssertion(core, id, patch, ctx) {
  *   changed：只标「变了但不知道变成什么」（change_known=1）：不加来源（证据记在调用方那里）、不加痕迹——
  *            过时的事不该因此更容易被想起，主人的那句话也不会让它变成「主人说的」。
  *   withdraw：【D157】收回：只标过时（expired_at），不取代、不加来源；原话和那段经历都还在（清查她凭记忆答的话被记成了别人的事实）。
- *   restore：主人撤销一次改正：照 from（改之前的那一版）复制出新版本，确定程度 confirmed、把握至少 0.9、不带「变了」，取代现在这一版。
+ *   restore：主人撤销一次改正：照 from（改之前的那一版）复制出新版本，确定程度 confirmed、把握至少 0.9、不带「变了」，取代现在这一版；
+ *            keep（D191，撤销自己刚才在页面上改的）：确定程度和把握照那一版原样，不因为撤销就算确认过。
+ *   owner：【D191】主人在管理页上直接改的：换成给的文字，确认过的（把握至少 0.95），来源只有 c.source 那一条（没有原话）；
+ *            规范照旧版本，「谁知道」取交集——知道旧说法的人不等于知道新的。
  * 换版本时还开着的意图跟着指向新版本。
  */
 export function applyCorrection(core, id, c, ctx = {}) {
@@ -633,7 +639,15 @@ export function applyCorrection(core, id, c, ctx = {}) {
     if (c.op === 'restore') {
       const from = assertionRow(core, c.from);
       if (!from) return null;
-      return replaceWith(copyAssertion(core, from.id, { certainty: 'confirmed', confidence: Math.max(0.9, from.confidence), changeKnown: false }));
+      return replaceWith(copyAssertion(core, from.id, c.keep ? { changeKnown: !!from.change_known } : { certainty: 'confirmed', confidence: Math.max(0.9, from.confidence), changeKnown: false }));
+    }
+    if (c.op === 'owner') {
+      if (!String(c.text ?? '').trim() || !c.source) return null;
+      const nid = copyAssertion(core, id, { text: String(c.text).trim(), value: c.value ?? null, certainty: 'confirmed', confidence: 0.95, changeKnown: false, sources: [c.source] });
+      core.store.run('UPDATE assertions SET confirmed_at = ? WHERE id = ?', at, nid);
+      replaceWith(nid);
+      core.mods.discretion.inheritNorm(core, mref('assertion', nid), [mref('assertion', id)], { derivation: 'quote', at });
+      return nid;
     }
     if (c.op !== 'correct' || !rows.length || !String(c.text ?? '').trim()) return null;
     const sourceOf = (p) => {
@@ -661,13 +675,13 @@ export function applyCorrection(core, id, c, ctx = {}) {
 
 // ── 来源链（撤回、彻底删除的级联靠它） ─────────────────────────────────────
 
-/** 实现 encode.derivedFrom。onlySource：除了这条感知没有别的证据（导入、推断的来源也算别的证据）。 */
+/** 实现 encode.derivedFrom。onlySource：除了这条感知没有别的证据（导入、推断的来源，主人在管理页上写的、确认的也算别的证据）。 */
 export function derivedFrom(core, perceptId) {
   const owners = core.store.all('SELECT DISTINCT owner_kind, owner_id FROM sources WHERE percept_id = ?', perceptId);
   const out = [];
   for (const o of owners) {
     const other = core.store.get(`SELECT COUNT(*) AS n FROM sources WHERE owner_kind = ? AND owner_id = ?
-                                    AND ((percept_id IS NOT NULL AND percept_id <> ?) OR (percept_id IS NULL AND mode IN ('imported','inferred','self_generated')))`,
+                                    AND ((percept_id IS NOT NULL AND percept_id <> ?) OR (percept_id IS NULL AND (mode IN ('imported','inferred','self_generated') OR extract_ver = '${OWNER_PAGE}')))`,
     o.owner_kind, o.owner_id, perceptId).n;
     out.push({ ref: rstr(o.owner_kind, o.owner_id), onlySource: other === 0 });
   }

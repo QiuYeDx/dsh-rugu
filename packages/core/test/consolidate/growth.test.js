@@ -191,6 +191,9 @@ test('逐条批准方式：写 pending_text、进审核队列；主人批准后�
     const [item] = w.rec.enqueueReview;
     assert.equal(item.kind, 'growth');
     assert.ok(!JSON.stringify(item.payload).includes('喜欢呀'), '审核项里不放原文');
+    // 依据里有主人以外的人：写在这条审核上，不再另报一条「需要你知道」（D189：同一件事只算一件）
+    assert.equal(item.payload.foreign, true);
+    assert.equal(w.rec.notify.filter((n) => n.kind === 'foreign_write').length, 0);
     assert.equal(core.mods.consolidate.applyGrowth(core, add('我喜欢猫', c.refs), { by: 'sleep', at: T0 + 6 * DAY }).reason, 'already-pending');
     // 主人在管理页批准（admin.decideReview → applyGrowth by owner，只带结构化的变化）
     const ok = core.mods.consolidate.applyGrowth(core, { change: item.payload.change, evidenceRefs: item.payload.evidenceRefs }, { by: 'owner', at: T0 + 7 * DAY });

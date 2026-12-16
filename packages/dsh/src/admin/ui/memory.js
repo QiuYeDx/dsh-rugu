@@ -37,7 +37,6 @@ Rugu.define('memory', (R) => {
     forgotten: { label: '已忘掉', list: 'forgotten' },
   };
   const TIMES = { all: '全部时间', today: '今天', yesterday: '昨天', '7d': '最近 7 天', '30d': '最近 30 天' };
-  const SOURCE = { stated: '亲口说的', confirmed: '确认过的', self_said: '她自己说的', hearsay: '听别人说的', inferred: '她猜的' };
   const SRC_MODE = { told_to_her: '对她说的', overheard: '她旁听到的', read: '她读到的', observed: '她看到的', relayed: '转述的', inferred: '她推断的',
     self_generated: '她自己想的', imported: '导入的' };
   const EP_KIND = { event: '经历', summary: '今天到目前为止', diary: '日记', lapse: '没做成的事', import: '导入的经历' };
@@ -159,11 +158,7 @@ Rugu.define('memory', (R) => {
     if (k === 'fact') {
       const n = ctx.names?.[m.who];
       const who = m.who != null ? whoName(ctx, m.who) : null;
-      const src = !who ? SOURCE[m.certainty] ?? null
-        : m.certainty === 'hearsay' ? `听${who}说的`
-          : n?.self ? '她自己说的'
-            : who === '你' ? (m.certainty === 'stated' ? '你说的' : `你${SOURCE[m.certainty] ?? '说的'}`)
-              : `${who}${SOURCE[m.certainty] ?? '说的'}`;
+      const src = R.sourceText(m.certainty, who, { self: !!n?.self, principal: who === '你' });
       return [src, placeName(ctx, m.settingKey), fmt.when(m.at, now), m.confidence != null ? `把握 ${fmt.pct(m.confidence)}` : null,
         m.planStatus ? `计划：${PLAN[m.planStatus] ?? m.planStatus}` : null];
     }
@@ -279,7 +274,12 @@ Rugu.define('memory', (R) => {
     if (!hasPlaceMeta(bag.meta)) return true;
     return page.meta === true;
   }
-  const lib = { TYPES, PURGE_ALSO_BACKUPS_DEFAULT, filtersOf, paramsOf, sameFilters, rangeOf, dims, requestFor, daysRequestFor, jumpAt, whoName, placeName,
+  /** 人物的排序（纯函数，D190）：你自己总在最前；记得最多 / 最近聊过 / 按名字；一样的按记得多少。 */
+  function sortPeople(xs, by) {
+    const cmp = { at: (a, b) => (b.lastAt ?? 0) - (a.lastAt ?? 0), name: (a, b) => String(a.name).localeCompare(String(b.name), 'zh-Hans-CN') }[by] ?? (() => 0);
+    return [...xs].sort((a, b) => Number(!!b.principal) - Number(!!a.principal) || cmp(a, b) || (b.n ?? 0) - (a.n ?? 0));
+  }
+  const lib = { TYPES, sortPeople, PURGE_ALSO_BACKUPS_DEFAULT, filtersOf, paramsOf, sameFilters, rangeOf, dims, requestFor, daysRequestFor, jumpAt, whoName, placeName,
     metaParts, tagsOf, titleOf, normalize, purgeSummary, clip, mergeAllSettings, hasPlaceMeta, applyPageMeta, shouldRequestMeta, settingsEntryLabel };
 
   // ════════════════════════════════════════════════════════════════════════
@@ -294,6 +294,8 @@ Rugu.define('memory', (R) => {
     sheetRef: null,
     sheet: null,
     personId: null,
+    /** 人物那一段的排序和种类（这次打开期间记着）。 */
+    pplSort: 'n', pplKind: '',
     sky: null,
     /** 「日记」「做梦」两个分段的状态（D175）。 */
     diary: null,
@@ -306,6 +308,9 @@ Rugu.define('memory', (R) => {
   // 页头
   // ════════════════════════════════════════════════════════════════════════
   const DESC = { list: '她记得的事，你都看得到，包括对别人隐藏的。',
+    people: '她认识的人，还有记得的宠物、地方。点开看她对这个人的印象、大家怎么叫。',
+    starmap: '一颗星是一条记忆，越亮越容易想起来。点一颗看是什么，也能把时间倒回去看。',
+    growth: '她从经历里慢慢长出来的性格。每一处变化都写着依据，不认同就撤销。',
     diary: '她每天夜里把这一天写成一篇日记。聊到好几天以前的事、或者她要回想这几天过得怎么样时，会先翻日记。',
     dream: '每天凌晨她会自己整理一遍白天的记忆，这就是她的「做梦」。每一晚改了什么、写了什么、性格有没有变化，都在这里。' };
   function head(route) {
@@ -334,7 +339,9 @@ Rugu.define('memory', (R) => {
     L.els.box = h('div', { class: 'mem-list', 'aria-live': 'off' });
     L.els.foot = h('div', { class: 'mem-pager' });
     L.els.sentinel = h('div', { class: 'mem-sentinel', 'aria-hidden': 'true' });
-    R.clear(body, h('div', { class: 'toolbar mem-toolbar' }, h('label', { class: 'search' }, icon('search', 16), search), L.els.chips, L.els.end), L.els.ro, L.els.top, L.els.box, L.els.foot, L.els.sentinel);
+    L.els.found = h('div', { class: 'mem-found', role: 'status' });
+    L.els.fresh = h('div', { class: 'mem-fresh' });
+    R.clear(body, h('div', { class: 'toolbar mem-toolbar stick' }, h('label', { class: 'search' }, icon('search', 16), search), L.els.chips, L.els.end, L.els.found), L.els.ro, L.els.fresh, L.els.top, L.els.box, L.els.foot, L.els.sentinel);
     if (typeof IntersectionObserver === 'function') {
       L.io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting) && L.next && !L.loading && L.items.length < AUTO_MAX) loadMore(); }, { rootMargin: '600px 0px' });
       L.io.observe(L.els.sentinel);
@@ -392,10 +399,11 @@ Rugu.define('memory', (R) => {
       { label: '新的在前', checked: f.order === 'desc', onSelect: () => setFilters({ order: 'desc' }) },
       { label: '旧的在前', checked: f.order === 'asc', onSelect: () => setFilters({ order: 'asc' }) }]));
     const canPick = !S.readOnly && f.type !== 'check' && f.type !== 'checkall';
+    const noteBtn = S.readOnly ? null : btn('告诉她一件事', { size: 'sm', ic: 'plus', onclick: () => noteDialog() });
     const selBtn = canPick ? btn(L.picking ? '完成' : '选择', { kind: 'ghost', size: 'sm', ic: L.picking ? 'check' : 'select', onclick: () => setPicking(!L.picking) }) : null;
     // 全新的、什么都没有的时候：排序、选择都用不上
     const fresh = L.total === 0 && !(f.q || f.who || f.place || f.time !== 'all' || f.type !== 'all');
-    R.clear(L.els.end, fresh ? null : [ordBtn, selBtn]);
+    R.clear(L.els.end, fresh ? noteBtn : [ordBtn, selBtn, noteBtn]);
     R.clear(L.els.ro, S.readOnly ? h('div', { class: 'mem-ro' }, roNote()) : null);
   }
   function rangeText(f) {
@@ -417,7 +425,7 @@ Rugu.define('memory', (R) => {
     const L = S.list;
     const [view, q] = requestFor(L.f, { ...page, meta: shouldRequestMeta(page) });
     const d = await R.api.get(view, q);
-    if (d?.unsupported) throw Object.assign(new Error('这个版本的核心还没有合并的记忆列表，先去旧版看。'), { code: 'UNAVAILABLE', status: 503 });
+    if (d?.unsupported) throw Object.assign(new Error('插件还没更新完整，这一页先看不了。更新插件、彻底重启 DSH 后再来看。'), { code: 'UNAVAILABLE', status: 503 });
     applyPageMeta(d, view);
     if (typeof d.readOnly === 'boolean') S.readOnly = d.readOnly;
     Object.assign(L.names, d.names ?? {});
@@ -479,6 +487,22 @@ Rugu.define('memory', (R) => {
     append((d.items ?? []).map((x) => normalize(x, L.f.type)));
     drawPagers();
   }
+  /**
+   * 自己跟上（D190）：看第一页有没有比现在最上面那条还新的，有就在列表上面提示，点了才重读——不在人看着的时候把行挪走。
+   * 只在「新的在前」、没有跳到某一天、没有在多选时看。
+   */
+  async function refreshList() {
+    const L = S.list;
+    if (!L || L.loading || L.picking || L.f.order !== 'desc' || L.f.at != null || !L.els.box?.isConnected) return;
+    const seq = L.seq;
+    const [view, q] = requestFor(L.f, { meta: false });
+    const d = await R.api.get(view, q);
+    if (S.list !== L || seq !== L.seq) return;
+    const keys = (d.items ?? []).map((x) => normalize(x, L.f.type)).map((m) => m.ref ?? m.key).filter(Boolean);
+    const n = keys.findIndex((k) => L.byRef.has(k));
+    const fresh = n < 0 ? keys.length : n;
+    R.clear(L.els.fresh, fresh ? btn(n < 0 && L.items.length ? '有新的记忆，点一下看' : `有 ${fresh} 条新的，点一下看`, { size: 'sm', ic: 'refresh', onclick: () => { R.clear(L.els.fresh); window.scrollTo({ top: 0 }); loadFirst(); } }) : null);
+  }
   /** 往回翻（跳到某一天以后，看更新 / 更早的）：插在最上面，屏幕上的那一行不动。 */
   async function loadPrev() {
     const L = S.list;
@@ -524,8 +548,18 @@ Rugu.define('memory', (R) => {
       L.group.append(el);
     }
   }
+  /** 有筛选时在工具条下面说清找到多少条，能一键清掉（D190）。 */
+  function drawFound() {
+    const L = S.list;
+    const on = filtered(L.f);
+    R.clear(L.els.found, on ? [h('span', null, L.total != null ? `找到 ${fmt.num(L.total)} 条` : `已经找到 ${fmt.num(L.items.length)} 条${L.next ? '，往下翻还有' : ''}`),
+      h('button', { type: 'button', class: 'link', onclick: clearFilters }, '清掉筛选')] : null);
+  }
+  const filtered = (f) => !!(f.q || f.who || f.place || f.time !== 'all' || f.type !== 'all');
+  const clearFilters = () => { if (S.list?.els.search) S.list.els.search.value = ''; R.setParams({ type: '', who: '', place: '', time: '', from: '', to: '', q: '', order: '', at: '' }); };
   function drawPagers() {
     const L = S.list;
+    drawFound();
     R.clear(L.els.top, L.prev ? btn(L.f.order === 'asc' ? '看更早的' : '看更新的', { kind: 'ghost', size: 'sm', ic: L.f.order === 'asc' ? 'down' : 'refresh', onclick: () => loadPrev() }) : null);
     if (!L.items.length) { R.clear(L.els.foot); return; }
     const count = L.total != null ? `共 ${fmt.num(L.total)} 条` : null;
@@ -540,8 +574,7 @@ Rugu.define('memory', (R) => {
   function drawEmpty() {
     const L = S.list;
     const f = L.f;
-    const filtered = f.q || f.who || f.place || f.time !== 'all' || f.type !== 'all';
-    if (!filtered) {
+    if (!filtered(f)) {
       R.clear(L.els.box, R.empty({ ic: 'book', title: '她还什么都没记住',
         text: '她在场时听到、说过的话，会慢慢整理成一件件事、一段段经历，出现在这里。在 DSH 里和她聊几句，或者接上 QQ，过一会儿再来看。' }));
       return;
@@ -550,9 +583,12 @@ Rugu.define('memory', (R) => {
       unverified: '她自己琢磨出来、还没被证实的做法会在这里。', old: '一件事有了新说法以后，旧的会在这里。' }[f.type];
     R.clear(L.els.box, R.empty({ ic: f.q ? 'search' : 'book', title: f.q ? `没有搜到「${clip(f.q, 20)}」` : '这里没有符合条件的记忆',
       text: hint ?? '换个说法，或者清掉筛选再看。',
-      actions: btn('清掉筛选', { onclick: () => R.setParams({ type: '', who: '', place: '', time: '', from: '', to: '', q: '', order: '', at: '' }) }) }));
+      actions: btn('清掉筛选', { onclick: clearFilters }) }));
   }
 
+  const PPL_SORT = { n: '记得最多', at: '最近聊过', name: '按名字' };
+  const PPL_KIND = { person: '人', pet: '宠物', place: '地方', other: '别的' };
+  const kindOf = (p) => (PPL_KIND[p.kind ?? 'person'] ? p.kind ?? 'person' : 'other');
   // ── 一行 ─────────────────────────────────────────────────────────────
   function memRow(m) {
     const L = S.list;
@@ -565,7 +601,7 @@ Rugu.define('memory', (R) => {
       if (m.ref) R.setParams({ open: m.ref });
       else if (m._t === 'check') openDetail(m.after?.ref ?? m.before?.ref);
     };
-    const el = R.row({ title: titleOf(m), tags, meta: metaLine(metaParts(m, ctxOf(L))), onOpen: open, check, sel: picking && L.picked.has(m.ref) || S.sheetRef === m.ref,
+    const el = R.row({ title: L.f.q ? R.markHits(titleOf(m), L.f.q) : titleOf(m), tags, meta: metaLine(metaParts(m, ctxOf(L))), onOpen: open, check, sel: picking && L.picked.has(m.ref) || S.sheetRef === m.ref,
       cls: `mem-row${m.state ? ' mem-dim' : ''}`, label: picking ? `选中：${clip(titleOf(m), 30)}` : null,
       trail: picking ? null : R.moreButton(() => rowMenu(m), '这条记忆的操作') });
     el.setAttribute('role', 'listitem');
@@ -678,7 +714,9 @@ Rugu.define('memory', (R) => {
         anyOn ? btn('恢复', { size: 'sm', onclick: () => bulk(refs, null) }) : null,
         btn('隐藏', { size: 'sm', onclick: () => bulk(refs, 'hidden') }),
         btn('忘掉', { size: 'sm', onclick: () => bulk(refs, 'forgotten') }),
-        btn('彻底删除…', { size: 'sm', kind: 'danger', onclick: () => purge(refs) }),
+        // 不常用、找不回来的放远一点，用红字不用红底（D190）
+        h('span', { class: 'gap', 'aria-hidden': 'true' }),
+        btn('彻底删除…', { size: 'sm', kind: 'danger-ghost', onclick: () => purge(refs) }),
         btn('', { size: 'sm', kind: 'ghost', ic: 'x', title: '取消选择', onclick: () => setPicking(false) })));
     document.body.append(bar);
   }
@@ -794,16 +832,32 @@ Rugu.define('memory', (R) => {
     const who = (id) => whoName(ctx, Number(id));
     const place = (k) => placeName(ctx, k) ?? '某个场合';
     const parts = [];
-    parts.push(h('div', { class: 'mem-big' }, text));
+    const textBox = h('div', { class: 'mem-big' }, text);
+    parts.push(textBox);
     if (kind !== 'window') parts.push(cutNote(row.text ?? row.narrative));
     if (kind === 'episode' && row.title && row.narrative) parts.push(h('p', { class: 'mem-p' }, row.narrative));
     parts.push(listItem ? metaLine(metaParts(listItem, { ...ctxOf(S.list) })) : metaLine(fmt.when(row.recorded_at ?? row.t_end ?? row.at ?? row.formed_at ?? row.updated_at)));
+    // 改一下、这条没错（D191）：只有事实和经验能改；旧版本、忘掉的不改
+    const editable = kind === 'assertion' && !S.readOnly && (row.superseded_by ?? row.supersededBy) == null && sup?.state !== 'forgotten';
+    if (editable) {
+      const acts = h('div', { class: 'mem-edit' });
+      const draw = () => {
+        const edit = btn('改一下', { size: 'sm', ic: 'pen', onclick: () => reviseInline(layer, ref, String(row.text ?? ''), textBox, acts, draw) });
+        edit.dataset.focus = 'edit';
+        R.clear(acts, edit, row.certainty === 'confirmed' ? R.status('确认过', 'ok')
+          : btn('这条没错', { size: 'sm', kind: 'ghost', ic: 'checkc', onclick: () => confirmFact(ref) }));
+      };
+      draw();
+      parts.push(acts);
+    }
     // 她是怎么知道的（来源原话，看前后）
     const sources = (x.sources ?? []).slice(0, 20);
     if (sources.length) {
       parts.push(ss(`她是怎么知道的（${(x.sources ?? []).length}）`, sources.map((s) => {
         const q = s.percept?.text ?? s.quote;
         const sk = s.percept?.settingKey ?? s.settingKey;
+        // 你在这个页面上写的、确认的（D191）：没有原话，也不是过期了
+        if (s.page) return h('div', { class: 'mem-src' }, h('div', { class: 'q' }, '你在这个页面上写的或确认过的'), metaLine(fmt.when(s.at)));
         return h('div', { class: 'mem-src' }, q ? h('div', { class: 'q' }, `「${q}」`) : h('div', { class: 'q mem-faint' }, '（原话已过保留期）'),
           metaLine(s.speaker != null ? who(s.speaker) : null, SRC_MODE[s.mode] ?? null, s.hop ? `转了 ${s.hop} 手` : null, place(sk), fmt.when(s.percept?.at ?? s.at)),
           s.perceptId && sk ? h('div', { class: 'mem-src-go' }, R.link('看前后的原话', () => around(sk, s.percept?.at ?? s.at))) : null);
@@ -840,7 +894,8 @@ Rugu.define('memory', (R) => {
     if (versions.length > 1) {
       parts.push(ss('之前和之后的说法', versions.map((v) => h('div', { class: `mem-src${v.ref === ref ? ' cur' : ''}` },
         h('div', { class: `q${v.ref === ref ? '' : ' mem-faint'}` }, v.text), metaLine(`${fmt.when(v.recordedAt)} 记的`, v.ref === ref ? '就是这一条' : null, v.expiredAt ? `${fmt.when(v.expiredAt)} 起不算了` : null),
-        v.ref !== ref ? h('div', { class: 'mem-src-go' }, R.link('看这一版', () => { closeSheet(); R.setParams({ open: v.ref }); })) : null))));
+        v.ref !== ref ? h('div', { class: 'mem-src-go mem-vers' }, R.link('看这一版', () => { closeSheet(); R.setParams({ open: v.ref }); }),
+          editable ? R.link('换回这一版', () => swapVersion(ref, v.ref), { arrow: false }) : null) : null))));
     }
     if (x.planHistory?.length) parts.push(ss('计划的进展', R.kv(x.planHistory.map((p) => [fmt.when(p.at), PLAN[p.status] ?? p.status]))));
     if (x.sameType?.length) parts.push(ss('同一类事的其他几次', x.sameType.slice(0, 8).map((s) => h('div', { class: 'mem-src' }, h('div', { class: 'q' }, s.text), metaLine(fmt.when(s.eventStart ?? s.recordedAt))))));
@@ -876,6 +931,113 @@ Rugu.define('memory', (R) => {
         : [btn('隐藏', { size: 'sm', disabled: ro, onclick: async () => { if (await setState(ref, 'hidden', null)) closeSheet(); } }),
           btn('忘掉', { size: 'sm', disabled: ro, onclick: async () => { if (await setState(ref, 'forgotten', null)) closeSheet(); } })]);
     if (ro) foot.prepend(h('div', { class: 'mem-ro-foot' }, `${roHint}，这里的操作先关着。`));
+  }
+
+  // ── 主人直接改（D191）：改一下 / 这条没错 / 换回以前的说法 / 告诉她一件事 ──────
+  /** 列表里那一行换成新的一版（引用变了），不重读、不挪位置。 */
+  function swapRow(oldRef, newRef, patch) {
+    const L = S.list;
+    const m = L?.byRef.get(oldRef);
+    const el = L?.rows.get(oldRef);
+    if (!m || !el) return;
+    Object.assign(m, patch, { ref: newRef, id: Number(newRef.slice(1)) });
+    // 这一页的名字表里可能还没有你：补上，小字才写「你」
+    if (m.who != null && m.who === ownerRef()) L.names[m.who] = { ...L.names[m.who], principal: true };
+    L.byRef.delete(oldRef); L.byRef.set(newRef, m);
+    const fresh = memRow(m);
+    el.replaceWith(fresh);
+    L.rows.delete(oldRef); L.rows.set(newRef, fresh);
+  }
+  const ownerRef = () => (S.meta?.pickable ?? []).find((p) => p.principal)?.id ?? null;
+  const BY_OWNER = () => ({ certainty: 'confirmed', confidence: 0.95, who: ownerRef(), settingKey: null, needsReview: false });
+  /** 换了版本以后：列表那一行跟上，面板换成新的那一版。 */
+  function showVersion(oldRef, newRef, patch) {
+    swapRow(oldRef, newRef, patch);
+    if (R.route()?.params.open === oldRef || S.sheetRef === oldRef) { closeSheet(); R.setParams({ open: newRef }); }
+  }
+  async function undoTo(ref, was, patch) {
+    try { const r = await R.api.act('memory.useVersion', { ref, from: was, undo: true }); showVersion(ref, r.ref, patch); R.toast('已撤销，恢复原样'); } catch (e) { R.toast(R.errorText(e), { tone: 'bad' }); }
+  }
+  /** 这一行改之前的样子（撤销时放回去）。 */
+  function before(ref, text) {
+    const m = S.list?.byRef.get(ref);
+    return m ? { text, certainty: m.certainty, confidence: m.confidence, who: m.who, settingKey: m.settingKey, needsReview: m.needsReview } : { text };
+  }
+  function reviseInline(layer, ref, text, textBox, acts, back) {
+    const ta = h('textarea', { class: 'textarea', rows: 3, maxlength: '4000', 'aria-label': '改成' });
+    ta.value = text;
+    const err = h('div', { class: 'err', role: 'alert', hidden: true });
+    const cancel = () => { textBox.hidden = false; back(); acts.querySelector('[data-focus="edit"]')?.focus({ preventScroll: true }); };
+    const save = btn('保存', { kind: 'primary', size: 'sm', onclick: async () => {
+      const next = ta.value.trim();
+      if (!next) { err.hidden = false; R.clear(err, '不能空着。不想要这条，用下面的隐藏或忘掉。'); return; }
+      if (next === text.trim()) { cancel(); return; }
+      save.disabled = true; err.hidden = true;
+      try {
+        const old = before(ref, text);
+        const r = await R.api.act('memory.revise', { ref, text: next });
+        showVersion(ref, r.ref, { ...BY_OWNER(), text: next });
+        R.toast('改好了，以后她按这个说', { undo: () => undoTo(r.ref, r.was, old) });
+      } catch (e) { save.disabled = false; err.hidden = false; R.clear(err, R.errorText(e)); }
+    } });
+    // Esc 只收起编辑框，不关掉整个面板
+    ta.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancel(); }
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.isComposing) { e.preventDefault(); save.click(); }
+    });
+    textBox.hidden = true;
+    R.clear(acts, h('div', { class: 'mem-revise' }, ta, err, h('p', { class: 'mem-faint mem-hint' }, '旧的说法留着，随时能换回来。'),
+      h('div', { class: 'mem-revise-acts' }, btn('取消', { size: 'sm', onclick: cancel }), save)));
+    ta.focus({ preventScroll: true });
+    ta.setSelectionRange(text.length, text.length);
+  }
+  async function confirmFact(ref) {
+    try { await R.api.act('memory.confirm', { ref }); } catch (e) { R.toast(R.errorText(e), { tone: 'bad' }); return; }
+    const m = S.list?.byRef.get(ref);
+    if (m) swapRow(ref, ref, { certainty: 'confirmed', confidence: Math.max(0.9, m.confidence ?? 0), needsReview: false, ...(m._t === 'lesson' ? { status: 'verified', confirmable: false } : {}) });
+    closeSheet(); R.setParams({ open: '' }); R.setParams({ open: ref });
+    R.toast('记下了：这条没错');
+  }
+  async function swapVersion(ref, from) {
+    try {
+      const d = await R.api.get('memory', { ref: from });
+      const text = d.detail?.row?.text ?? '';
+      const old = before(ref, S.list?.byRef.get(ref)?.text ?? '');
+      const r = await R.api.act('memory.useVersion', { ref, from });
+      showVersion(ref, r.ref, { ...BY_OWNER(), text });
+      R.toast('换回这一版了', { undo: () => undoTo(r.ref, r.was, old) });
+    } catch (e) { R.toast(R.errorText(e), { tone: 'bad' }); }
+  }
+  /** 告诉她一件事：关于谁、说不说得出去都能选；默认关于你、说不说由她掂量。 */
+  function noteDialog(about = '') {
+    const people = (S.meta?.pickable ?? []).filter((p) => !p.principal && !p.isSelf);
+    const self = (S.meta?.pickable ?? []).find((p) => p.isSelf);
+    const f = { restriction: 'none' };
+    const ta = h('textarea', { class: 'textarea', id: 'mem-note', rows: 3, maxlength: '4000', placeholder: '写成一句完整的话，比如：我对花生过敏' });
+    const who = h('select', { class: 'input', id: 'mem-note-who' }, h('option', { value: '' }, '我'), self ? h('option', { value: String(self.id) }, '她自己') : null,
+      people.map((p) => h('option', { value: String(p.id), selected: String(p.id) === String(about) }, p.name)));
+    const HINT = { none: '别人聊到时说不说、说多少，由她看场合掂量。', soft: '她心里有数，没人问就不主动提。', strict: '只有你和她知道，不对别人说。' };
+    const hint = h('div', { class: 'fhint' }, HINT.none);
+    const segBox = h('div');
+    const drawSeg = () => R.clear(segBox, R.seg([['none', '她自己掂量'], ['soft', '别主动提'], ['strict', '别说出去']], f.restriction, (k) => { f.restriction = k; drawSeg(); R.clear(hint, HINT[k]); segBox.querySelector('[aria-selected="true"]')?.focus(); }, '能不能对别人说'));
+    drawSeg();
+    const err = h('div', { class: 'err', role: 'alert', hidden: true });
+    const ok = btn('告诉她', { kind: 'primary', onclick: async () => {
+      const text = ta.value.trim();
+      if (!text) { err.hidden = false; R.clear(err, '先写要告诉她什么。'); ta.focus(); return; }
+      ok.disabled = true; err.hidden = true;
+      try {
+        const r = await R.api.act('memory.note', { text, ...(who.value ? { about: Number(who.value) } : {}), restriction: f.restriction });
+        layer.close();
+        R.toast(r.known ? '这件事她已经记着了，算你又确认了一次' : '她记下了', r.known ? {} : { undo: async () => { if (await setState(r.ref, 'forgotten', null, { quiet: true })) { R.toast('已撤销'); reread(); } } });
+        reread();
+      } catch (e) { ok.disabled = false; err.hidden = false; R.clear(err, R.errorText(e)); }
+    } });
+    const reread = () => { if (S.sub === 'list' && S.list) loadFirst(); };
+    const layer = R.dialog({ title: '告诉她一件事', initial: () => ta,
+      body: [h('div', { class: 'field' }, h('label', { for: 'mem-note' }, '什么事'), ta), h('div', { class: 'field' }, h('label', { for: 'mem-note-who' }, '关于谁'), who),
+        h('div', { class: 'field' }, h('label', null, '能不能对别人说'), segBox, hint), err],
+      actions: [btn('取消', { onclick: () => layer.close() }), ok] });
   }
 
   // ── 时间：自定时间段、跳到某一天 ──────────────────────────────────────
@@ -951,7 +1113,7 @@ Rugu.define('memory', (R) => {
     R.clear(body, R.loading('正在看她认识谁…'));
     let d;
     try { d = await R.api.get('people'); } catch (e) { R.clear(body, R.errorBox(e, () => renderPeople(body, route), { title: '人物读不出来' })); return; }
-    if (d?.unsupported) { R.clear(body, R.empty({ ic: 'users', title: '这个版本还看不了人物', text: '插件更新、重启 DSH 后再来看；可以先去旧版的「记忆 → 人与物」。' })); return; }
+    if (d?.unsupported) { R.clear(body, R.empty({ ic: 'users', title: '这个版本还看不了人物', text: '插件还没更新完整。更新插件、彻底重启 DSH 后再来看。' })); return; }
     if (typeof d.readOnly === 'boolean') S.readOnly = d.readOnly;
     const all = d.items ?? [];
     if (!all.length) {
@@ -960,15 +1122,21 @@ Rugu.define('memory', (R) => {
     }
     const q = h('input', { type: 'search', placeholder: '搜名字', 'aria-label': '搜名字', autocomplete: 'off' });
     const grid = h('div', { class: 'mem-people', role: 'list' });
+    const ends = h('div', { class: 'chips' });
+    const count = h('span', { class: 'mem-faint mem-pcount', role: 'status' });
     const draw = () => {
       const s = q.value.trim();
-      const xs = all.filter((p) => !s || p.name.includes(s) || p.aliases?.some((a) => a.includes(s)));
-      R.clear(grid, xs.length ? xs.map(personCard) : h('p', { class: 'quiet' }, `没有叫「${clip(s, 16)}」的人。`));
+      const xs = sortPeople(all, S.pplSort).filter((p) => (!S.pplKind || kindOf(p) === S.pplKind) && (!s || p.name.includes(s) || p.aliases?.some((a) => a.includes(s))));
+      R.clear(count, `${xs.length} 个`);
+      R.clear(grid, xs.length ? xs.map(personCard) : h('p', { class: 'quiet' }, s ? `没有叫「${clip(s, 16)}」的。` : '这一类还没有。'));
+      const kinds = Object.keys(PPL_KIND).filter((k) => all.some((p) => kindOf(p) === k));
+      R.clear(ends, kinds.length > 1 ? R.dropdown('种类', [{ value: '', label: '全部' }, { sep: true }, ...kinds.map((k) => ({ value: k, label: PPL_KIND[k] }))], S.pplKind, (v) => { S.pplKind = v; draw(); }) : null,
+        R.dropdown('排序', Object.entries(PPL_SORT).map(([k, t]) => ({ value: k, label: t })), S.pplSort, (v) => { S.pplSort = v; draw(); }, { allValue: 'n' }));
     };
     q.addEventListener('input', draw);
     const mergeBox = h('div');
     R.clear(body, mergeBox, h('div', { class: 'toolbar mem-toolbar spaced' }, h('label', { class: 'search mem-psearch' }, icon('search', 16), q),
-      h('span', { class: 'mem-faint mem-pcount' }, `${all.length} 个`)), grid);
+      ends, count), grid);
     draw();
     if (route.params.person) openPerson(Number(route.params.person));
     // 等你确认的「可能是同一个人」（读不出来就不提）
@@ -994,7 +1162,8 @@ Rugu.define('memory', (R) => {
       h('div', { class: 'main' },
         h('button', { type: 'button', class: 'hit', onclick: () => R.setParams({ person: String(p.id) }) }, h('div', { class: 'nm' }, p.principal ? '你' : p.name, p.principal ? [' ', tag('主人', 'gold')] : null)),
         p.impression ? R.revealClipped(h('div', { class: 'imp' }, p.impression), { toggle: true }) : sub ? R.revealClipped(h('div', { class: 'imp' }, sub), { toggle: true }) : null,
-        metaLine(`记得 ${fmt.num(p.n)} 件事`, p.lastAt ? `最近 ${fmt.day(p.lastAt)}` : null)));
+        // 有印象时第二行是印象：别名放进小字里，照样看得到（D190）
+        metaLine(p.impression && p.aliases?.length ? `也叫${clip(p.aliases[0], 10)}` : null, `记得 ${fmt.num(p.n)} 件事`, p.lastAt ? `最近 ${fmt.day(p.lastAt)}` : null)));
   }
   const KIND_NAME_ENT = { person: '人', place: '地方', thing: '东西', group: '群体', org: '组织', pet: '宠物' };
 
@@ -1030,15 +1199,16 @@ Rugu.define('memory', (R) => {
       h('div', { class: 'mem-phead' }, leadOf(p, true), h('div', null, h('div', { class: 'mem-big' }, p.principal ? '你' : p.name),
         metaLine(p.aliases?.length ? `也叫${p.aliases.join('、')}` : null, `记得 ${fmt.num(p.n)} 件事`, p.lastAt ? `最近一次 ${fmt.when(p.lastAt)}` : null))),
       ss('她的印象', imps.length ? imps.map((i) => h('div', null, h('p', { class: 'mem-p' }, imps.length > 1 ? h('span', { class: 'mem-faint' }, i.layer === 'shared' ? '大家都知道的：' : '她私下了解的：') : null, i.text), cutNote(i.text)))
-        : h('p', { class: 'mem-p mem-faint' }, p.impression ?? '还没形成印象。和他聊得多了，夜里整理时会慢慢有。')),
+        : h('p', { class: 'mem-p mem-faint' }, p.impression ?? '还没形成印象。聊得多了，夜里整理时会慢慢有。')),
       names.length ? ss('大家怎么叫', h('div', { class: 'mem-names' }, names.slice(0, 16).map((n) => h('div', { class: 'mem-name' }, h('b', null, n.text),
         h('span', null, [n.scope ? `在「${place(n.scope)}」` : '各处', `${n.count} 次`].join(' · ')))))) : null,
       dt.descriptors?.length ? ss('关系', dt.descriptors.map((r) => h('p', { class: 'mem-p' }, `${whoName(ctx, r.anchor)}的${r.relation}${r.text ? `：${r.text}` : ''}`))) : null,
-      ss(`关于他的记忆（${fmt.num(p.n)}）`, mem?.error ? h('p', { class: 'err' }, R.errorText(mem.error, 'read'))
+      ss(`关于${p.principal ? '你' : `「${clip(p.name, 12)}」`}的记忆（${fmt.num(p.n)}）`, mem?.error ? h('p', { class: 'err' }, R.errorText(mem.error, 'read'))
         : rows.length ? h('div', { class: 'list' }, rows.map((m) => R.row({ title: m.text, tags: tagsOf(m).map(([t, tone]) => tag(t, tone)), meta: metaLine(metaParts(m, ctx)),
           onOpen: () => { closeSheet(); R.go('memory/list', { params: { who: String(p.id), open: m.ref } }); } })))
           : h('p', { class: 'mem-p mem-faint' }, '名下还没有事实、经历或打算。'),
       h('div', { class: 'mem-src-go' }, R.link('在记忆列表里看全部', () => { closeSheet(); R.go('memory/list', { params: { who: String(p.id) } }); }))),
+      identitySection(p, dt),
       h('div', { class: 'mem-ss' }, R.more('技术细节', R.kv([
         ['档案', h('span', { class: 'mem-mono' }, (dt.members ?? p.members.map((m) => ({ id: m }))).map((m) => `n${m.id}${m.status ? `（${m.status === 'established' ? '认得' : m.status === 'provisional' ? '还不确定' : m.status === 'retracted' ? '撤销了' : m.status}）` : ''}`).join('，'))],
         dt.links?.length ? ['认成同一个人', dt.links.map((l) => `n${l.a}–n${l.b} ${l.rel === 'same' ? '同一个人' : l.rel === 'maybe_same' ? '可能是' : '不是'}（${l.decidedBy === 'owner' ? '你定的' : l.decidedBy}）`).join('；')] : null,
@@ -1048,8 +1218,88 @@ Rugu.define('memory', (R) => {
     R.clear(body, parts);
     const ro = S.readOnly;
     R.clear(foot, btn('按来源撤回…', { size: 'sm', kind: 'danger-ghost', disabled: ro, onclick: () => withdraw(p) }), h('span', { class: 'sp' }),
+      // 你自己的称呼在设置里改
+      p.principal ? null : btn('改名', { size: 'sm', ic: 'pen', disabled: ro, onclick: () => renamePerson(p) }),
       btn('隐藏这个人', { size: 'sm', disabled: ro, onclick: async () => { if (await setState(`n${p.id}`, 'hidden', null)) closeSheet(); } }));
     if (ro) foot.prepend(h('div', { class: 'mem-ro-foot' }, `${roHint}，这里的操作先关着。`));
+  }
+  // ── 管人物（D191）：改名、两个是同一个人、这个不是同一个人 ──────────────
+  /** 认人：现在有哪几个档案算成这一个人，能分出去；也能和另一个人合到一起。 */
+  function identitySection(p, dt) {
+    const ro = S.readOnly;
+    const alive = (dt.members ?? []).filter((m) => m.status !== 'retracted');
+    const join = btn('和另一个是同一个人…', { size: 'sm', ic: 'merge', disabled: ro, onclick: () => mergeDialog(p) });
+    return ss('认人', alive.length > 1 ? [h('p', { class: 'mem-p mem-faint' }, `她把这 ${alive.length} 个当成了同一个人。认错了就分开，各归各的。`),
+      h('div', { class: 'list' }, alive.map((m) => R.row({ title: m.name || '没有名字的', clamp: false, meta: metaLine(m.lastMentionAt ? `最近 ${fmt.day(m.lastMentionAt)}` : null, m.id === p.id ? '现在用的是这个的名字' : null),
+        trail: m.id === p.id ? null : btn('不是同一个人', { size: 'sm', disabled: ro, onclick: () => splitPerson(p, m) }) })))] : null,
+    h('div', { class: 'mem-src-go' }, join));
+  }
+  /** 改完人物：列表重画，面板重开（id 可能换成了合并后的代表）。 */
+  async function repaintPeople(id) {
+    closeSheet();
+    S.personId = null;
+    S.meta = null;
+    R.setParams({ person: '' });
+    if (S.sub === 'people' && host) await render(host, R.route());
+    if (id) R.setParams({ person: String(id) });
+  }
+  function renamePerson(p) {
+    const input = h('input', { class: 'input', id: 'mem-rn', value: p.name ?? '', maxlength: '40', autocomplete: 'off', spellcheck: 'false' });
+    const err = h('div', { class: 'err', role: 'alert', hidden: true });
+    const save = async (name, done) => { await R.api.act('person.rename', { id: p.id, name }); done?.(); await repaintPeople(p.id); };
+    const ok = btn('保存', { kind: 'primary', onclick: async () => {
+      const name = input.value.trim();
+      if (!name) { err.hidden = false; R.clear(err, '名字不能空着。'); return; }
+      if (name === p.name) { layer.close(); return; }
+      ok.disabled = true;
+      try { await save(name, () => layer.close()); R.toast(`以后叫「${clip(name, 12)}」`, { undo: () => save(p.name).then(() => R.toast('已撤销')).catch((e) => R.toast(R.errorText(e), { tone: 'bad' })) }); } catch (e) { ok.disabled = false; err.hidden = false; R.clear(err, R.errorText(e)); }
+    } });
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); ok.click(); } });
+    const layer = R.dialog({ title: '改名', initial: () => input, body: [h('p', null, '她心里和这些页面都用这个名字。别人怎么叫照样认得出来，也不会改平台上的昵称。'), h('div', { class: 'field' }, h('label', { for: 'mem-rn' }, '名字'), input), err],
+      actions: [btn('取消', { onclick: () => layer.close() }), ok] });
+    input.select();
+  }
+  async function mergeDialog(p) {
+    let all = [];
+    try { all = (await R.api.get('people')).items ?? []; } catch (e) { R.toast(R.errorText(e, 'read'), { tone: 'bad' }); return; }
+    const others = all.filter((x) => x.id !== p.id && x.kind === p.kind);
+    if (!others.length) { R.toast('没有别的可以合到一起的'); return; }
+    let pick = null;
+    const q = h('input', { type: 'search', placeholder: '搜名字', 'aria-label': '搜名字', autocomplete: 'off' });
+    const box = h('div', { class: 'mem-pick', role: 'radiogroup', 'aria-label': '和谁是同一个人' });
+    const err = h('div', { class: 'err', role: 'alert', hidden: true });
+    const say = h('p', { class: 'mem-faint mem-hint', role: 'status' }, '选一个。');
+    const nm = (x) => (x.principal ? '你' : `「${clip(x.name, 12)}」`);
+    const ok = btn('是同一个人', { kind: 'primary', disabled: true, onclick: async () => {
+      ok.disabled = true;
+      try {
+        await R.api.act('person.merge', { a: p.id, b: pick.id });
+        layer.close();
+        const single = pick.members?.length === 1 ? pick.id : p.members?.length === 1 ? p.id : null;
+        const rest = single === pick.id ? p.id : pick.id;
+        const undo = single == null ? undefined : () => R.api.act('person.split', { id: rest, member: single }).then(() => repaintPeople(null)).then(() => R.toast('已撤销，又分开了')).catch((e) => R.toast(R.errorText(e), { tone: 'bad' }));
+        await repaintPeople(p.id);
+        R.toast(`${nm(p)}和${nm(pick)}合在一起了`, undo ? { undo } : {});
+      } catch (e) { ok.disabled = false; err.hidden = false; R.clear(err, R.errorText(e)); }
+    } });
+    const draw = () => {
+      const s = q.value.trim();
+      const xs = others.filter((x) => !s || x.name.includes(s) || x.aliases?.some((a) => a.includes(s))).slice(0, 60);
+      R.clear(box, xs.length ? xs.map((x) => h('button', { type: 'button', class: 'mem-pickrow', role: 'radio', 'aria-checked': String(pick?.id === x.id), onclick: () => {
+        pick = x; ok.disabled = false; draw();
+        R.clear(say, `她记得的关于${nm(p)}的 ${fmt.num(p.n)} 件事和关于${nm(x)}的 ${fmt.num(x.n)} 件事会合在一起，以后当成一个人。${x.principal || p.principal ? '合进「你」以后，那个账号说的话就当成你说的。' : ''}`);
+      } }, leadOf(x), h('span', { class: 't' }, h('b', null, x.principal ? '你' : x.name), h('small', null, [x.aliases?.length ? `也叫${x.aliases[0]}` : null, `记得 ${fmt.num(x.n)} 件事`].filter(Boolean).join(' · '))))) : h('p', { class: 'quiet' }, `没有叫「${clip(s, 16)}」的。`));
+    };
+    q.addEventListener('input', draw);
+    const layer = R.dialog({ title: `${p.principal ? '你' : clip(p.name, 12)}和谁是同一个人`, initial: () => q, body: [h('label', { class: 'search' }, icon('search', 16), q), box, say, err], actions: [btn('取消', { onclick: () => layer.close() }), ok] });
+    draw();
+  }
+  async function splitPerson(p, m) {
+    const name = m.name ? `「${clip(m.name, 12)}」` : '这一个';
+    if (!(await R.confirmSimple({ title: '不是同一个人', okText: '分开', text: `${name}会从${p.principal ? '你' : `「${clip(p.name, 12)}」`}里分出去，单独算一个人，记得的事各归各的。她以后不会再把这两个当成同一个。` }))) return;
+    try { await R.api.act('person.split', { id: p.id, member: m.id }); } catch (e) { R.toast(R.errorText(e), { tone: 'bad' }); return; }
+    await repaintPeople(p.id);
+    R.toast(`${name}分出去了`, { undo: () => R.api.act('person.merge', { a: p.id, b: m.id }).then(() => repaintPeople(p.id)).then(() => R.toast('已撤销')).catch((e) => R.toast(R.errorText(e), { tone: 'bad' })) });
   }
   /** 按来源撤回（§12.7）：这个人某段时间里说的全部内容先对别人隐藏、进「等你批准」，批准了才删。 */
   async function withdraw(p) {
@@ -1071,7 +1321,7 @@ Rugu.define('memory', (R) => {
   // ════════════════════════════════════════════════════════════════════════
   function renderStarmap(body) {
     const lib2 = window.__pmStarmap;
-    if (!lib2?.mount) { R.clear(body, R.empty({ ic: 'warn', tone: 'warn', title: '星图的脚本没有加载', text: '别的页照常能用；可以先去旧版的「星图」页签看。' })); return; }
+    if (!lib2?.mount) { R.clear(body, R.empty({ ic: 'warn', tone: 'warn', title: '星图的脚本没有加载', text: '别的页照常能用。彻底重启 DSH 后再来看。' })); return; }
     if (!S.sky) {
       const bar = h('div', { class: 'mem-skybar' });
       const skyEl = h('div', { class: 'mem-sky' });
@@ -1183,7 +1433,7 @@ Rugu.define('memory', (R) => {
     const versions = d.versions ?? [];
     const cur = versions.find((v) => v.version === d.current);
     const modeLine = h('p', { class: 'mem-mode' }, d.mode === 'approve' ? '每处新的变化都先放进「等你批准」。' : '新的变化自动写进去，你随时能撤销。', ' ',
-      R.link('改', 'settings/basic', { arrow: false }));
+      R.link(d.mode === 'approve' ? '改成自动写进去' : '改成每处都先问我', 'settings/basic', { arrow: false }));
     const ro = S.readOnly;
     if (!versions.length) {
       R.clear(body, h('div', { class: 'narrow' }, modeLine, R.empty({ ic: 'sprout', title: '她的性格还没长出新的部分',
@@ -1219,8 +1469,30 @@ Rugu.define('memory', (R) => {
         h('div', { class: 'ttl strong' }, `第 ${g.version} 版 · ${title}`, g.version === current ? [' ', tag('现在', 'gold')] : null, g.revokedAt ? [' ', tag('已撤销')] : null),
         diff,
         metaLine(g.createdBy === 'owner' ? '你改的' : g.createdBy === 'sleep' ? '夜里整理时写的' : g.createdBy ?? null, fmt.when(g.createdAt), g.revokedAt ? `${fmt.when(g.revokedAt)} 撤销` : null),
-        ev.length ? h('div', { class: 'mem-ev' }, h('span', { class: 'mem-faint' }, `依据 ${ev.length} 段经历：`), ev.slice(0, 8).map((r, i) => R.link(String(i + 1), () => R.setParams({ open: r }), { arrow: false }))) : null),
+        ev.length ? evidence(ev) : null),
       items.length ? h('div', { class: 'trail' }, R.moreButton(items, `第 ${g.version} 版的操作`)) : null);
+  }
+  /** 依据的那几段经历（D190）：先收着，点开才去读每一段的一句话；点一段打开详情。 */
+  function evidence(refs) {
+    const box = h('div', { class: 'mem-evs', hidden: true });
+    let loaded = false;
+    const b = h('button', { type: 'button', class: 'link', 'aria-expanded': 'false', onclick: async () => {
+      const open = box.hidden;
+      box.hidden = !open;
+      b.setAttribute('aria-expanded', String(open));
+      b.textContent = open ? '收起依据' : `看依据的 ${refs.length} 段经历`;
+      if (!open || loaded) return;
+      loaded = true;
+      R.clear(box, R.loading(''));
+      const shown = refs.slice(0, 24);
+      let by = new Map();
+      try { by = new Map(((await R.api.get('starmapPeek', { refs: shown.join(',') })).items ?? []).map((x) => [x.ref, x])); } catch { /* 读不出来就只给能点开的名字 */ }
+      R.clear(box, shown.map((r) => {
+        const x = by.get(r);
+        return R.row({ title: x?.title || x?.text || '一段经历', meta: x?.at != null ? metaLine(fmt.when(x.at)) : null, onOpen: () => R.setParams({ open: r }) });
+      }));
+    } }, `看依据的 ${refs.length} 段经历`);
+    return h('div', { class: 'mem-ev' }, b, box);
   }
   async function revoke(g) {
     const ok = await R.confirmSimple({ title: '撤销这一处变化', text: '她的性格里会去掉这一处。没有新的依据的话，同样的变化不会再写回来。', okText: '撤销这一处' });
@@ -1271,12 +1543,13 @@ Rugu.define('memory', (R) => {
       if (day !== D.lastDay || !D.group) {
         D.lastDay = day;
         const [a, b] = fmt.dayLabel(m.tEnd);
-        D.els.box.append(h('div', { class: 'mem-dayhead' }, a, b ? h('span', null, b) : null));
-        D.group = h('div', { class: 'list', role: 'list' });
+        D.els.box.append(h('div', { class: 'mem-dayhead mem-diaryday' }, a, b ? h('span', null, b) : null));
+        D.group = h('div', { class: 'mem-diaries', role: 'list' });
         D.els.box.append(D.group);
       }
       const el = R.row({ title: m.narrative || m.title || '', clamp: false, tags: m.state === 'hidden' ? [tag('已隐藏')] : [],
-        meta: metaLine('她夜里写的日记', m.title), onOpen: () => R.setParams({ open: m.ref }), cls: 'mem-diary' });
+        // 每篇都写「她夜里写的日记」没有意思（页头说过了）：只留这一篇讲的是什么
+        meta: m.title ? metaLine(m.title) : null, onOpen: () => R.setParams({ open: m.ref }), cls: 'mem-diary' });
       el.setAttribute('role', 'listitem');
       D.group.append(el);
       D.items += 1;
@@ -1491,5 +1764,8 @@ Rugu.define('memory', (R) => {
     S.meta = null;
   }
 
-  return { render, update, leave, lib };
+  /** 自己跟上（D190）：只有列表要；别的分段是回头看的，不自己动。 */
+  const refresh = (route) => (route?.sub === 'list' ? refreshList() : undefined);
+
+  return { render, update, leave, refresh, lib };
 });

@@ -198,7 +198,7 @@ export {};
  * @property {(sink: PerceptionSink) => (() => void)} [start]
  * @property {() => IdentityClaim[]} selfClaims
  * @property {() => IdentityClaim[]} principalClaims
- * @property {string} [displayName]               【补 D111】入口在管理页上的名字（「QQ」「DSH 网页」）；不给就显示 id。只给管理页，不进提示词
+ * @property {string} [displayName]               【补 D111】入口在管理页上的名字（「QQ」「DSH 桌面」）；不给就显示 id。只给管理页，不进提示词
  * @property {(id: SettingId) => string|null} [quietReason]
  *           【补 D111】这个场合现在为什么可能收不到东西（「没有配置……」）；接得上就返回 null。只给管理页，同步、不抛错
  * @property {(token: string, approve: boolean, detail?: {text: string}) => Promise<void>} [onHoldDecision]

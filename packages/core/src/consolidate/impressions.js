@@ -47,11 +47,14 @@ function isSharedFact(core, entityId, f, srcs) {
   return !norm.unassessed && (norm.restriction ?? 'none') === 'none' && !norm.identityLink;
 }
 
+/** 记错了、后来改正的旧说法不算证据（D191）：它从来没成立过，不是「以前是这样」。事情变了的旧说法照旧留着，标「已过时」。 */
+const HELD = `NOT (a.superseded_by IS NOT NULL AND a.valid_from IS NOT NULL AND a.valid_to_known IS NOT NULL AND a.valid_to_known <= a.valid_from)`;
+
 /** 现在的 shared 印象用到的证据里，是不是一条都不再够格放在这一层了（没有证据的旧数据不管）。 */
 function sharedUnsupported(core, row) {
   const ids = safeJson(row.evidence_ids_json, []).map((r) => parseRef(r)).filter((m) => m?.kind === 'assertion').map((m) => m.id);
   if (!ids.length) return false;
-  const facts = core.store.all('SELECT id, certainty FROM assertions WHERE id IN (SELECT value FROM json_each(?))', JSON.stringify(ids));
+  const facts = core.store.all(`SELECT a.id, a.certainty FROM assertions a WHERE a.id IN (SELECT value FROM json_each(?)) AND ${HELD}`, JSON.stringify(ids));
   return !facts.some((f) => isSharedFact(core, row.entity_id, f, sourcesOf(core, 'assertion', f.id)));
 }
 
@@ -69,7 +72,7 @@ export function layerEvidence(core, entityId, { factsPerLayer, at }) {
   const facts = core.store.all(`SELECT DISTINCT a.id, a.text, a.certainty, a.recorded_at, a.event_start, a.superseded_by, a.valid_from, a.valid_to_known,
         a.t50_h, a.shape, a.change_known, a.confirmed_at
       FROM assertion_entities ae JOIN assertions a ON a.id = ae.assertion_id
-      WHERE ae.entity_id = ? AND ae.role IN ('subject','object') ORDER BY a.recorded_at DESC LIMIT 300`, entityId);
+      WHERE ae.entity_id = ? AND ae.role IN ('subject','object') AND ${HELD} ORDER BY a.recorded_at DESC LIMIT 300`, entityId);
   const hidden = suppressedSet(core, facts.map((f) => `a${f.id}`));
   const shared = [];
   const priv = [];

@@ -212,6 +212,46 @@
   };
   R.fmt = fmt;
 
+  /**
+   * 一条事实是怎么来的，写成一句完整的话（纯函数，D189）。who 是说话的人在页面上的名字，没有就是 null；self / principal：是她自己 / 是你。
+   * 首页和记忆列表共用：以前是「名字 + 说法」直接拼，碰上「她猜的」会拼成「某某她猜的」。
+   */
+  function sourceText(certainty, who, { self = false, principal = false } = {}) {
+    const n = !who || self ? null : principal ? '你' : who;
+    if (certainty === 'inferred') return n ? `她从${n}的话里猜的` : '她猜的';
+    if (certainty === 'hearsay') return n ? `听${n}说的` : self ? '她自己说的' : '听别人说的';
+    // 说的人和确认的人不一定是同一个（可能是你在页面上点的「这条没错」）
+    if (certainty === 'confirmed') return !n ? '确认过的' : principal ? '你确认过的' : `${n}说的，确认过`;
+    if (self) return '她自己说的';
+    if (!n) return { stated: '亲口说的', self_said: '她自己说的' }[certainty] ?? null;
+    if (principal) return '你说的';
+    return certainty === 'stated' ? `${n}亲口说的` : certainty === 'self_said' ? `${n}自己说的` : `${n}说的`;
+  }
+  R.sourceText = sourceText;
+
+  /**
+   * 这一版改了什么（D190）：「关于」里一直有；从以前的版本升级上来的，首页提一次，看过就不再出现。
+   * v 只写前两段（大版本、小版本）；改了小版本要跟着换内容（有测试守着）。
+   */
+  const NEWS = { v: '0.2', items: [
+    '有人说过「别外传」的事，她记得整段，只守住不能说的那一点，不会整段都想不起来。',
+    '你隐藏、忘掉一件事以后，她对人的印象、记着的故事也会跟着改，不再留着旧的。',
+    '你定的规则都按写的意思生效了，以前有几种加了不起作用。',
+    '她记错了，在「记忆」里点开就能直接改，旧的说法留着能换回来；漏记的可以直接告诉她。把两个人认成一个、一个人认成两个，在「人物」里能改。',
+    '管理页重新理了一遍：没保存的人设会留着草稿，提醒能一次看完，搜索会标出找到的字，换电脑用的备份更好找。',
+  ] };
+  const NEWS_KEY = 'rugu:news-seen';
+  /** 要不要在首页提一次：现在的版本正是这一版、不是刚装好的、还没看过。 */
+  function newsDue(version, fresh) {
+    if (!String(version ?? '').startsWith(`${NEWS.v}.`)) return false;
+    try {
+      if (fresh) { G.localStorage.setItem(NEWS_KEY, NEWS.v); return false; }
+      return G.localStorage.getItem(NEWS_KEY) !== NEWS.v;
+    } catch { return false; }
+  }
+  const newsSeen = () => { try { G.localStorage.setItem(NEWS_KEY, NEWS.v); } catch { /* 存不了就下次再提 */ } };
+  Object.assign(R, { NEWS, newsDue, newsSeen });
+
   // ════════════════════════════════════════════════════════════════════════
   // 路由：地址栏的 hash，#/去处/分段?参数=值
   // ════════════════════════════════════════════════════════════════════════
@@ -222,7 +262,7 @@
     memory: [['list', '记忆'], ['people', '人物'], ['diary', '日记'], ['dream', '做梦'], ['starmap', '星图'], ['growth', '成长']],
     pending: [['all', '全部'], ['ntk', '需要你知道'], ['approve', '等你批准'], ['blocked', '被拦下的话']],
     places: [['list', '场合'], ['rules', '规则'], ['notes', '叮嘱']],
-    settings: [['basic', '基本', 'user'], ['models', '模型', 'cpu'], ['connect', '接入', 'plug'], ['cost', '花费', 'coins'], ['backup', '备份', 'archive'], ['diag', '诊断', 'activity'], ['about', '关于', 'info']],
+    settings: [['basic', '基本', 'user'], ['models', '模型', 'cpu'], ['connect', '接入', 'plug'], ['cost', '花费', 'coins'], ['backup', '备份', 'archive'], ['records', '导入导出', 'upload'], ['diag', '诊断', 'activity'], ['about', '关于', 'info']],
     wizard: [['1', '知情'], ['2', '她是谁'], ['3', '模型'], ['4', '接 QQ'], ['5', '完成']],
   };
   const ALL_DESTS = new Set([...DESTS.map(([k]) => k), 'wizard']);
@@ -374,7 +414,6 @@
         const input = pr.phrase ? h('input', { class: 'input', autocomplete: 'off', spellcheck: 'false', id: 'rg-phrase', 'aria-describedby': 'rg-phrase-hint' }) : null;
         const msg = h('div', { class: 'err', role: 'alert', hidden: true });
         const ok = btn(opts.okText ?? '确定', { kind: opts.danger === false ? 'primary' : 'danger', disabled: !!pr.phrase });
-        const mins = Math.max(1, Math.round(((pr.expiresAt ?? Date.now() + 60_000) - Date.now()) / 60000));
         const layer = dialog({
           title: opts.title,
           body: [
@@ -386,7 +425,7 @@
             opts.details ? more('技术细节', h('div', { class: 'fhint' }, opts.details(pr.preview))) : null,
             msg,
           ],
-          actions: [h('span', { class: 'sp' }, `${mins} 分钟内有效`), btn('取消', { onclick: () => layer.close() }), ok],
+          actions: [btn('取消', { onclick: () => layer.close() }), ok],
           initial: () => input ?? ok,
           onClose: () => { if (!done) resolve(null); },
         });
@@ -530,6 +569,32 @@
   function section(title, aside, ...body) {
     return h('section', { class: 'sec' }, title ? h('div', { class: 'sh' }, h('h2', null, title), aside ? (aside instanceof G.Node ? aside : h('span', { class: 'aside' }, aside)) : null) : null, ...body);
   }
+  /**
+   * 把文字里搜到的词标出来（纯函数，D190）：返回 [文字, 是不是命中] 的片段。词按空白分开，不分大小写；一个都没有就整段一片。
+   * @param {string} text @param {string} q
+   */
+  function hitParts(text, q) {
+    const s = String(text ?? '');
+    const words = [...new Set(String(q ?? '').toLowerCase().split(/\s+/).filter(Boolean))].sort((a, b) => b.length - a.length);
+    const low = s.toLowerCase();
+    // 变小写以后长度变了的文字（少数外文）对不上位置：不标
+    if (!words.length || low.length !== s.length) return s ? [[s, false]] : [];
+    const out = [];
+    let i = 0; let from = 0;
+    while (i < s.length) {
+      const w = words.find((x) => low.startsWith(x, i));
+      if (!w) { i += 1; continue; }
+      if (i > from) out.push([s.slice(from, i), false]);
+      out.push([s.slice(i, i + w.length), true]);
+      i += w.length; from = i;
+    }
+    if (from < s.length) out.push([s.slice(from), false]);
+    return out;
+  }
+  /** 搜索结果里的文字：命中的字放进 <mark>（都是文本节点）。 */
+  const markHits = (text, q) => hitParts(text, q).map(([t, hit]) => (hit ? h('mark', { class: 'hit-word' }, t) : t));
+  R.hitParts = hitParts; R.markHits = markHits;
+
   /** 一行小字元信息：用「·」隔开，空的跳过。 */
   function metaLine(...parts) {
     const xs = parts.flat().filter((x) => x != null && x !== false && x !== '');
@@ -939,6 +1004,8 @@
   let curDef = null;       // 当前模块
   let focusTitle = false;
   const counts = { pending: 0 };
+  /** 上次读这一页、上次读待处理的数是什么时候（开着的页面自己跟上，见 autoRefresh）。 */
+  let readAt = 0; let countAt = 0;
   /**
    * 换页：go('memory/people')、go('memory/list', {params: {open: 'a12'}})、go('home', {replace: true})。
    * 改的是地址栏的 hash：刷新、前进后退都对。
@@ -961,7 +1028,33 @@
   R.route = () => cur;
   R.go = go; R.setParams = setParams;
   /** 设主导航上「待处理」的数字（首页、待处理页读到总数后调）。 */
-  R.setPendingCount = (n) => { counts.pending = Math.max(0, Number(n) || 0); renderTop(); };
+  R.setPendingCount = (n) => {
+    const v = Math.max(0, Number(n) || 0);
+    countAt = Date.now();
+    if (v === counts.pending && topEl?.firstChild) return;
+    counts.pending = v;
+    renderTop();
+  };
+
+  // ── 开着的页面自己跟上（D190）：嵌在 DSH 里没有浏览器的刷新按钮 ─────────
+  //   回到这个窗口时、以及开着每满一分钟，安静地重读当前这一页（模块给了 refresh 才读）；别的去处顺便更新「待处理」的数。
+  //   有弹窗、菜单、正在打字、有还没提交的操作时不动，免得把手上的东西冲掉。
+  const REFRESH_MS = 60_000;
+  const typing = () => /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName ?? '');
+  const idle = () => document.visibilityState !== 'hidden' && !layers.length && !openMenu && !pendingCommits.size && !typing();
+  function autoRefresh(minAge) {
+    if (!cur || cur.dest === 'wizard' || !idle()) return;
+    const t = Date.now();
+    if (curDef?.refresh && t - readAt >= minAge) {
+      readAt = t;
+      Promise.resolve().then(() => curDef.refresh(cur)).catch((e) => G.console?.warn?.('[如故] 自动刷新没成', e?.code ?? e?.name));
+    }
+    if (cur.dest !== 'home' && cur.dest !== 'pending' && t - countAt >= Math.max(minAge, REFRESH_MS)) readCount();
+  }
+  function readCount() {
+    countAt = Date.now();
+    api.get('home').then((d) => { if (d?.pending) R.setPendingCount(d.pending.total); }).catch(() => {});
+  }
 
   function renderTop() {
     if (!topEl) return;
@@ -981,6 +1074,7 @@
   async function render() {
     if (!mainEl) return;
     const route = cur;
+    readAt = Date.now();
     closeAll();
     renderTop();
     document.title = `如故 · ${TITLES[route.dest] ?? ''}`;
@@ -1046,7 +1140,9 @@
     G.addEventListener('hashchange', onHash);
     // 离开页面、页面藏起来（DSH 换到别的设置项）时，还在等的延迟操作立刻提交
     G.addEventListener('pagehide', flushPending);
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushPending(); });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushPending(); else autoRefresh(5000); });
+    G.addEventListener('focus', () => autoRefresh(5000));
+    setInterval(() => autoRefresh(REFRESH_MS), 10_000);
     cur = parseHash(G.location.hash);
     // D173：首次设置模式（page.js 放的标记：还没有核心，别的去处都打不开）——一打开就进向导
     if (document.querySelector('meta[name="rugu-setup-mode"]') && cur.dest !== 'wizard') { cur = parseHash('#/wizard'); G.history.replaceState(null, '', buildHash(cur.path)); }
@@ -1054,9 +1150,7 @@
     render();
     // 导航上「待处理」的数字：首页和待处理页打开时自己会设；直接打开别的去处时这里读一次（读不到就不显示，不打扰）
     const dest = String(cur.path ?? '').split('/')[0];
-    if (dest !== 'home' && dest !== 'pending') {
-      api.get('home').then((d) => { if (d?.pending) R.setPendingCount(d.pending.total); }).catch(() => {});
-    }
+    if (dest !== 'home' && dest !== 'pending') readCount();
   }
   R.start = start;
 

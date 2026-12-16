@@ -15,7 +15,7 @@
 | `memory.js` / `memory.css` | 记忆（列表、人物、星图、成长，D171） |
 | `pending.js` / `pending.css` | 待处理（D172） |
 | `places.js` / `places.css` | 场合（场合、规则、叮嘱，D172） |
-| `settings.js` / `settings.css` | 设置（基本、模型、接入、花费、备份、诊断、关于，D173） |
+| `settings.js` / `settings.css` | 设置（基本、模型、接入、花费、备份、导入导出、诊断、关于，D173、D190） |
 | `help.js` / `help.css` | 帮助：常见问题和用法说明（内容写在页面里；外部链接由视图 `help` 给，D183） |
 | `wizard.js` / `wizard.css` | 首次设置（一步一屏，没有核心时设置模式也走它，D173） |
 
@@ -40,6 +40,7 @@ Rugu.define('memory', (R) => {
 });
 ```
 
+- `refresh(route)`（可选，D190）：开着的页面自己跟上。`base.js` 在回到窗口时和每满一分钟调一次，有弹窗、正在打字、有没提交的延迟操作时不调；实现里和现在画着的一样就别重画，列表类的只提示有新的、不挪行。
 - 去处的键固定：`home` / `memory` / `pending` / `places` / `settings` / `help` / `wizard`。分段在 `R.SUBS` 里（改分段先改那里，别在模块里写死另一份）。
 - 每个文件在自己的 `<script>` 里：一个出语法错只坏它自己。`factory` 或 `render` 抛错、返回的 Promise 失败，只坏那一页：显示「这一块没打开」+「重试」，别的去处照常。文件读不到时 `page.js` 登记 `Rugu.missing(名字)`，效果一样。`base.js` 自己坏了，启动脚本写一句话和一个「刷新」按钮。
 - 换去处时（`leave` 之前）还在等的延迟提交（`R.deferred`）会立刻提交。
@@ -87,6 +88,9 @@ if (r) R.toast('已彻底删除');
 | `section(title, aside?, ...body)` | 一节：h2 + 右边的小字或 `link()` |
 | `row({lead?, title, strong?, clamp = true, meta?, tags?, trail?, onOpen?, sel?, check?, label?})` / `list(rows)` | 列表行（全页唯一一种）：主文 + 小字元信息 + 行尾。`onOpen` 让整行可点、可聚焦；主文默认截成两行，截了会给 title 和（不能点开的行）「展开」按钮（D177） |
 | `revealClipped(el, {full?, tipEl?, toggle?})` | 被省略号截掉的文字要能看全（D177）：真的被截了才给 `title`；`toggle` 时再多一个「展开 / 收起」按钮。自己用 `-webkit-line-clamp` 或 `text-overflow: ellipsis` 截文字的地方都要经它 |
+| `markHits(text, q)` / `hitParts(text, q)` | 标出搜到的字（D190）：前者给节点（`<mark class="hit-word">`），后者是纯函数，给 `[文字, 是不是命中]` 的片段 |
+| `sourceText(certainty, who, {self, principal})` | 一条事实怎么来的，写成一句完整的话（D189）；不要自己拼「名字 + 说法」 |
+| `NEWS` / `newsDue(version, fresh)` / `newsSeen()` | 这一版改了什么（D190）：改了小版本要换内容 |
 | `metaLine(...parts)` | 「·」隔开的小字，空的跳过 |
 | `moreButton(items)` | 行尾的「⋯」（悬停 / 聚焦 / 选中时出现）；items 同 `menu` |
 | `menu(anchor, items, {align})` / `closeMenu()` | 弹出菜单：`[{label, ic?, onSelect, danger?, checked?, disabled?}]`，可夹 `{sep}`、`{header}`、`{hint}`；上下键、Esc、Tab |

@@ -1,4 +1,4 @@
-// 待处理（D172）：一个收件箱。四个分段：全部（「要你知道的」「等你点头的」两组）· 需要你知道 · 等你批准 · 被拦下的话。
+// 待处理（D172）：一个收件箱。四个分段：全部（「需要你知道」「等你批准」两组）· 需要你知道 · 等你批准 · 被拦下的话。
 // 一条 = 一张卡：类型和时间、一句话说发生了什么、引用的原话（或之前 → 之后），右下一主一次两个按钮。
 // 数据只来自一个视图 admin.data?view=inbox（packages/dsh/src/admin/views.js）；数字的口径和首页一样（需要你知道开着的 + 审核等着的）。
 // 撤销（设计说明 8.3 第 2 条）：后端语义不变。点了以后卡片先收起、数字减一、出现带「撤销」的提示条；R.deferred 6 秒后才真的提交，
@@ -167,6 +167,7 @@ Rugu.define('pending', (R) => {
       case 'growth': {
         const n = Array.isArray(p.evidenceRefs) ? p.evidenceRefs.length : 0;
         return { ...base, ic: 'sprout', cap: '她的性格想改一处', title: '夜里整理发现她最近变了，想把这一处写进她的性格。', diff: diffOf(p.change),
+          desc: p.foreign ? '依据里有你以外的人说的话，看看像不像她。' : null,
           meta: [n ? `依据 ${n} 段经历` : null], links: [{ type: 'go', label: '去成长里看', path: 'memory/growth' }],
           secondary: decide(x, 'reject', '不同意', '这处不写进去了'), primary: decide(x, 'approve', '同意', '写进她的性格了') };
       }
@@ -265,7 +266,7 @@ Rugu.define('pending', (R) => {
 
   const EMPTY = {
     all: ['checkc', '没有等你决定的事', '有人想改她的设定、要她瞒着你、她想在公开的地方说话之类的，会先出现在这里。'],
-    ntk: ['checkc', '没有要你知道的事', '没有权限的人想给她下指令、有人要她瞒着你、聊到安全的事，会列在这里。'],
+    ntk: ['checkc', '没有需要你知道的事', '没有权限的人想给她下指令、有人要她瞒着你、聊到安全的事，会列在这里。'],
     approve: ['checkc', '没有等你批准的事', '她想在公开的地方说的话、可能是同一个人、她想改的性格，会在这里等你点头。'],
     blocked: ['hand', '最近没有被拦下的话', '平常的话都照常说；只有几乎原样复述别人叮嘱过别外传的话时，才会挡一句。'],
   };
@@ -367,7 +368,8 @@ Rugu.define('pending', (R) => {
       h('div', { class: 'pend-f' },
         h('div', { class: 'meta' }, [...c.meta.filter(Boolean), ...(blocked ? [] : c.links.map((l) => opLink(l, c)))].map((p, i) => (i ? [h('span', { class: 'dot', 'aria-hidden': 'true' }), p] : p))),
         blocked ? (c.links[0] ? R.link(c.links[0].label, () => run(c.links[0], c)) : null)
-          : h('div', { class: 'pend-acts' }, opButton(c.secondary, 'secondary', c), opButton(c.primary, 'primary', c))));
+          // 轻重（D190）：「知道了」只是看过，用普通按钮；真要决定的才是主按钮，批准以后会删东西的用红色
+          : h('div', { class: 'pend-acts' }, opButton(c.secondary, c.group === 'ntk' ? 'ghost' : 'secondary', c), opButton(c.primary, c.group === 'ntk' ? 'secondary' : c.primary?.danger ? 'danger' : 'primary', c))));
     return el;
   }
 
@@ -377,21 +379,56 @@ Rugu.define('pending', (R) => {
     return R.seg(subs, S.sub, (k) => R.go(`pending/${k}`, { focus: false }), '待处理的分类');
   }
 
+  /** 「全部知道了」（D190）：要紧的不算在里面，得一条条看；只剩一条时不用这个。 */
+  function readAllLink(ntk) {
+    const calm = ntk.filter((c) => !c.urgent);
+    if (calm.length < 2 || S.d.readOnly) return null;
+    return h('button', { type: 'button', class: 'link', onclick: () => readAll(calm) }, calm.length === ntk.length ? `${calm.length} 件全部知道了` : `其余 ${calm.length} 件全部知道了`);
+  }
+  function readAll(cards) {
+    const keys = cards.map((c) => c.key);
+    for (const k of keys) S.gone.add(k);
+    redraw();
+    const job = R.deferred({
+      text: `${keys.length} 件都标为已读`,
+      commit: () => R.api.act('ntk.readMany', { ids: cards.map((c) => c.primary.body.id) }),
+      undo: () => { jobs.delete(job); if (S) { for (const k of keys) S.gone.delete(k); redraw(); } },
+      done: () => { jobs.delete(job); if (S) for (const k of keys) S.committed.add(k); },
+    });
+    jobs.add(job);
+  }
+
+  /** 处理过的一行写什么：有原话、有改动的写「类型：内容」，没有的那句话本身就说清了。 */
+  function pastTitle(c) {
+    const what = c.quote ? `「${clip(c.quote, 60)}」` : c.diff?.add ? `「${clip(c.diff.add, 60)}」` : c.diff?.del ? `去掉「${clip(c.diff.del, 60)}」` : null;
+    return what ? `${c.cap}：${what}` : c.title;
+  }
+  /** 处理过的（D190）：批准过、驳回过的和读过的，按这一段该有的列；默认收着。 */
   function readBlock(d) {
-    const rd = d.read;
-    if (!rd || rd.error || !rd.total) return null;
+    const rd = S.sub === 'approve' || !d.read || d.read.error ? { items: [], total: 0 } : d.read;
+    const dc = S.sub === 'ntk' || !d.decided ? { items: [], total: 0 } : d.decided;
+    const total = rd.total + dc.total;
+    if (!total) return null;
     const box = h('div', { class: 'pend-read' });
     const toggle = h('button', { type: 'button', class: 'link', 'aria-expanded': String(S.showRead), onclick: () => { S.showRead = !S.showRead; redraw(); } },
-      S.showRead ? '收起已读的' : `看已读的 ${rd.total} 件`);
+      S.showRead ? '收起处理过的' : `看处理过的 ${total} 件`);
     R.add(box, toggle);
     if (S.showRead) {
-      R.add(box, R.list(rd.items.map((x) => {
+      const past = dc.items.map((x) => {
+        const c = reviewCard(d, x);
+        const yes = x.status === 'approved';
+        return { at: x.decidedAt ?? x.createdAt, el: R.row({ lead: h('span', { class: 'lead sm' }, icon(c.ic, 16)), title: pastTitle(c),
+          meta: R.metaLine(yes ? `你选了「${(c.primary?.label ?? '批准').replace('…', '')}」` : `你选了「${(c.secondary?.label ?? '驳回').replace('…', '')}」`, x.decidedAt ? fmt.when(x.decidedAt, d.now) : null) }) };
+      });
+      const reads = rd.items.map((x) => {
         const c = ntkCard(d, x);
         const items = [c.secondary, ...c.links].filter((o) => o && (o.type === 'server' || o.type === 'go'))
           .map((o) => ({ label: o.label, ic: o.type === 'server' ? 'undo' : 'book', disabled: d.readOnly && o.type === 'server', onSelect: () => run(o, null) }));
-        return R.row({ lead: h('span', { class: 'lead sm' }, icon(c.ic, 16)), title: `${c.cap}：${c.quote ? `「${clip(c.quote, 60)}」` : c.title}`,
-          meta: R.metaLine(...c.meta, x.readAt ? `${fmt.when(x.readAt, d.now)} 读过` : null), trail: items.length ? R.moreButton(items) : null });
-      })));
+        return { at: x.readAt ?? x.createdAt, el: R.row({ lead: h('span', { class: 'lead sm' }, icon(c.ic, 16)), title: pastTitle(c),
+          meta: R.metaLine(...c.meta, x.readAt ? `${fmt.when(x.readAt, d.now)} 读过` : null), trail: items.length ? R.moreButton(items) : null }) };
+      });
+      R.add(box, R.list([...past, ...reads].sort((a, b) => b.at - a.at).map((x) => x.el)));
+      if (total > past.length + reads.length) R.add(box, h('p', { class: 'meta' }, `只列最近的 ${past.length + reads.length} 件（一共 ${total} 件）。`));
     }
     return box;
   }
@@ -435,14 +472,16 @@ Rugu.define('pending', (R) => {
     const cards = (xs) => h('div', { class: 'cards' }, xs.map(cardEl));
     if (sub === 'all') {
       if (!ntk.length && !approve.length) { out.push(emptyOf('all')); out.push(readBlock(d)); return out; }
-      if (ntk.length) out.push(R.section('要你知道的', `${ntk.length} 件`, cards(ntk)));
-      if (approve.length) out.push(R.section('等你点头的', `${approve.length} 件`, cards(approve)));
+      if (ntk.length) out.push(R.section('需要你知道', readAllLink(ntk) ?? `${ntk.length} 件`, cards(ntk)));
+      if (approve.length) out.push(R.section('等你批准', `${approve.length} 件`, cards(approve)));
       out.push(readBlock(d));
       return out;
     }
     const xs = sub === 'ntk' ? ntk : approve;
+    const all = sub === 'ntk' ? readAllLink(xs) : null;
+    if (all) out.push(h('div', { class: 'pend-bar' }, all));
     out.push(xs.length ? cards(xs) : emptyOf(sub));
-    if (sub === 'ntk') out.push(readBlock(d));
+    out.push(readBlock(d));
     return out;
   }
   function emptyOf(sub) { const [ic, title, text] = EMPTY[sub]; return R.empty({ ic, title, text }); }
@@ -459,7 +498,7 @@ Rugu.define('pending', (R) => {
     if (hadFocus) {
       const i = order.indexOf(focusAfter);
       const next = order.slice(i + 1).concat(order.slice(0, i).reverse()).map((k) => S.body.querySelector(`[data-key="${k}"]`)).find(Boolean);
-      (next?.querySelector('.pend-acts .btn-primary:not([disabled])') ?? next ?? S.el.querySelector('[data-page-title]'))?.focus({ preventScroll: true });
+      (next?.querySelector('.pend-acts .btn:last-child:not([disabled])') ?? next ?? S.el.querySelector('[data-page-title]'))?.focus({ preventScroll: true });
     }
   }
 
@@ -497,7 +536,7 @@ Rugu.define('pending', (R) => {
     S = { d: fresh ? null : S.d, gone: new Set(), committed: new Set(), showRead: fresh ? false : S.showRead, legacy: null, sub: route.sub, el, head: null, body: null, segSlot: null };
     S.segSlot = h('div', { class: 'pend-segslot' });
     S.body = h('div', { class: 'pend-body', 'aria-live': 'off' }, R.loading('正在看有什么等你…'));
-    R.clear(el, h('div', { class: 'wrap' }, h('div', { class: 'narrow' }, R.pageHead('待处理', '要你知道、或等你点头的事。', S.segSlot), S.body)));
+    R.clear(el, h('div', { class: 'wrap' }, h('div', { class: 'narrow' }, R.pageHead('待处理', '需要你知道的、等你批准的事。', S.segSlot), S.body)));
     R.clear(S.segSlot, R.seg(R.SUBS.pending.map(([k, t]) => [k, t]), route.sub, (k) => R.go(`pending/${k}`, { focus: false }), '待处理的分类'));
     try { S.d = await R.api.get('inbox'); } catch (e) {
       R.clear(S.body, R.errorBox(e, () => render(el, route), { title: '待处理读不出来' }));
@@ -512,6 +551,18 @@ Rugu.define('pending', (R) => {
     return true;
   }
   function leave() { for (const j of [...jobs]) j.flush(); S = null; }
+  /** 自己跟上：有新的、少了的才重画（D190）。 */
+  async function refresh() {
+    if (!S?.d || jobs.size) return;
+    const at = S;
+    const d = await R.api.get('inbox');
+    if (S !== at || jobs.size) return;
+    const same = (x) => JSON.stringify({ ...x, now: 0 });
+    if (same(d) === same(S.d)) return;
+    S.d = d;
+    S.gone = new Set(); S.committed.clear();
+    redraw();
+  }
 
-  return { render, update, leave, logic };
+  return { render, update, leave, refresh, logic };
 });

@@ -4,7 +4,7 @@
 //   script 在截图前跑（切页签、点按钮、打开对话框……），返回值会打印出来。
 //   可选：reduce: true 模拟「减少动态效果」；keys: ['Tab', 'ArrowRight'] 在 script 之后按键；hover: {x, y} 最后把鼠标移到这个位置（看悬停态）；
 //   click: 'css 选择器' 或 {selector, hold?: ms, after?: ms, check?: '表达式'}（可以是数组）在元素正中真的按下、抬起鼠标，打印鼠标下面是什么元素和 check 的值。
-// 只结束命令行里带这个配置目录名的 chrome.exe，不碰用户自己的 Chrome。
+// 只结束自己起的那个 Chrome（Windows 上另外结束命令行里带这个配置目录名的 chrome.exe），不碰用户自己的 Chrome。
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,7 +12,11 @@ import path from 'node:path';
 const [jobsFile, outDir] = process.argv.slice(2);
 const jobs = JSON.parse(fs.readFileSync(jobsFile, 'utf8'));
 fs.mkdirSync(outDir, { recursive: true });
-const chrome = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+// 哪个 Chrome：CHROME_BIN 指定的优先，否则按系统找默认的安装位置
+const chrome = process.env.CHROME_BIN || {
+  win32: 'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  darwin: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+}[process.platform] || 'google-chrome';
 const port = Number(process.env.CDP_PORT) || 9341;
 const profile = path.resolve(process.env.PROFILE || path.join(outDir, '..', 'chrome-shot-profile'));
 fs.rmSync(profile, { recursive: true, force: true });
@@ -91,5 +95,5 @@ for (const job of jobs) {
 }
 ws.close();
 proc.kill();
-spawnSync('powershell', ['-NoProfile', '-Command', "Get-CimInstance Win32_Process -Filter \"name='chrome.exe'\" | Where-Object { $_.CommandLine -like ('*' + $env:SHOT_PROFILE + '*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"], { env: { ...process.env, SHOT_PROFILE: path.basename(profile) } });
+if (process.platform === 'win32') spawnSync('powershell', ['-NoProfile', '-Command', "Get-CimInstance Win32_Process -Filter \"name='chrome.exe'\" | Where-Object { $_.CommandLine -like ('*' + $env:SHOT_PROFILE + '*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"], { env: { ...process.env, SHOT_PROFILE: path.basename(profile) } });
 process.exit(0);

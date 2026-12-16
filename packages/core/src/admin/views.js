@@ -781,7 +781,7 @@ function sourcesOf(core, kind, id) {
     const p = s.percept_id ? core.store.get('SELECT text, at, setting_key, text_state, media_json FROM percepts WHERE id = ?', s.percept_id) : null;
     if (p?.media_json) p.text = core.mods.intake.mediaText(core, p.text, p.media_json, { who: '她' }) || null;
     return { perceptId: s.percept_id, settingKey: s.perceived_in, snapshotId: s.snapshot_id, speaker: s.speaker, asserter: s.asserter, mode: s.mode, hop: s.hop,
-      quote: s.quote, confidence: s.confidence, usedBackground: j(s.used_bg_json, []), at: s.at, percept: p ? { text: p.text, at: p.at, settingKey: p.setting_key, textState: p.text_state } : null };
+      quote: s.quote, confidence: s.confidence, usedBackground: j(s.used_bg_json, []), at: s.at, ...(s.extract_ver === 'owner-page' ? { page: true } : {}), percept: p ? { text: p.text, at: p.at, settingKey: p.setting_key, textState: p.text_state } : null };
   });
 }
 

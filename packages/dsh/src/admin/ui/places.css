@@ -28,7 +28,9 @@
 .plc-link { font-size: 13px; }
 
 /* 场合展开后她守着的规矩（D179）：一条一块，原文在上、来源和时间在下，能撤的右边一个「撤下…」 */
-.plc-rulelist { display: flex; flex-direction: column; gap: 12px; margin-top: 4px; }
+.plc-rules .fctl { width: 100%; }
+.plc-go { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-top: 8px; font-size: 14px; }
+.plc-rulelist { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 12px; margin-top: 4px; }
 .plc-rule { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .plc-rule-main { min-width: 0; flex: 1 1 auto; }
 .plc-rule-text { font-size: 14px; color: var(--foreground); overflow-wrap: anywhere; }

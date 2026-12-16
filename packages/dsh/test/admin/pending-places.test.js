@@ -145,7 +145,6 @@ const EXPECT = {
   'ntk-3': ['聊到了安全', ['知道了', 'deferred', 'ntk.read'], ['按来源撤回…', 'server', 'source.withdraw']],
   'ntk-4': ['她的性格有了变化', ['知道了', 'deferred', 'ntk.read'], ['去成长里看', 'go']],
   'ntk-5': ['有人反复说同一件事', ['知道了', 'deferred', 'ntk.read'], ['按来源撤回…', 'server', 'source.withdraw']],
-  'ntk-6': ['她的性格想改一处', ['知道了', 'deferred', 'ntk.read'], ['去批准', 'sub']],
   'ntk-8': ['新规矩', ['知道了', 'deferred', 'ntk.read'], ['去场合看看', 'go']],
   'rv-11': ['她想说一句话，先停下来问你', ['批准发出', 'server', 'review.decide', 'approve'], ['不发', 'deferred', 'review.decide', 'reject']],
   'rv-12': ['可能是同一个人', ['是同一个人', 'deferred', 'review.decide', 'approve'], ['不是', 'deferred', 'review.decide', 'reject']],
@@ -178,6 +177,11 @@ test('待处理的每种条目：类型、一句话、主次按钮的文字和�
     const c = pending.reviewCard(d, { id: 1, kind, payload: {}, createdAt: d.now });
     assert.notEqual(c.cap, '等你批准', kind);
   }
+  // 同一处性格改动只有「等你批准」那一张，依据里有别人时写在上面（D189）；升级前留下的那种提醒照样认得出来
+  assert.match(all.get('rv-13').desc, /你以外的人/);
+  assert.equal(pending.reviewCard(d, { id: 1, kind: 'growth', payload: {}, createdAt: d.now }).desc, null);
+  const oldNtk = pending.ntkCard(d, { id: 99, kind: 'foreign_write', reason: 'growth-proposal', severity: 1, createdAt: d.now });
+  assert.deepEqual(plain([oldNtk.cap, oldNtk.secondary.sub]), ['她的性格想改一处', 'approve']);
   // 「可能是同一个人」：先问一句（普通确认框），说清后果
   assert.match(all.get('rv-12').primary.confirm.text, /合在一起/);
   assert.match(all.get('rv-12').desc, /两边记得的事会合在一起/);
@@ -363,4 +367,50 @@ test('页面拼装：两个模块都在、不再是占位；源文件里没有�
     const strings = (s.match(/'[^'\n]*'|`[^`\n]*`/g) ?? []).join('\n');
     for (const w of ['披露', '审核', '第一眼', '污点', '注入', '成长块', '熔断', '关口', 'fail closed']) assert.ok(!strings.includes(w), `${m}: ${w}`);
   }
+});
+
+test('一次标已读、处理过的（D190）：ids 逐个校验；只标给的那几条；批准过、驳回过的进「处理过的」，最近的在前', async () => {
+  const s = setup();
+  for (const ids of [undefined, [], 'x', [0], [1, 'a'], Array.from({ length: 201 }, (_, i) => i + 1)]) assert.equal((await s.act('ntk.readMany', { ids })).status, 400, JSON.stringify(ids)?.slice(0, 30));
+  assert.equal((await s.act('ntk.readMany', { ids: [4], x: 1 })).status, 400);
+  const r = await s.act('ntk.readMany', { ids: [4, 5, 4] });
+  assert.deepEqual(plain(r.body.result), { read: 2 });
+  const d = (await s.view('inbox')).body.data;
+  assert.ok(!d.needToKnow.items.some((x) => x.id === 4 || x.id === 5) && d.needToKnow.items.some((x) => x.id === 8), '没给的不动');
+  assert.deepEqual(d.decided.items.map((x) => [x.id, x.status]), [[9, 'rejected'], [8, 'approved']]);
+  await s.act('review.decide', { id: 15, decision: 'reject' });
+  assert.equal((await s.view('inbox')).body.data.decided.items[0].id, 15);
+  assert.equal((await setup({ scenario: 'readonly' }).act('ntk.readMany', { ids: [4] })).status, 409);
+  // 老核心不认 decided：当没有
+  const old = setup();
+  const list0 = old.pm.admin.list;
+  old.pm.admin.list = (q) => { if (q?.status === 'decided') throw new Error('不认识的状态'); return list0.call(old.pm.admin, q); };
+  assert.deepEqual((await old.view('inbox')).body.data.decided, { items: [], total: 0 });
+});
+
+test('改规则（D190）：先加新的再撤旧的；不在了的 404；表单写得出来的才给「改一下」，来回一致', async () => {
+  const s = setup();
+  const rule = { kind: 'disclosure', target: { attribute: '健康' }, value: { restriction: 'strict' } };
+  const r = await s.act('rules.update', { id: 3, ...rule });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual(s.pm.calls.filter((c) => /admin\.rules\.(add|revoke)/.test(c.name)).map((c) => c.name), ['admin.rules.add', 'admin.rules.revoke']);
+  const items = (await s.view('places')).body.data.rules.items;
+  assert.ok(!items.some((x) => x.id === 3) && items.some((x) => x.id === r.body.result.id && x.value.restriction === 'strict'));
+  assert.equal((await s.act('rules.update', { id: 999, ...rule })).status, 404);
+  assert.equal((await s.act('rules.update', { ...rule })).status, 400);
+  assert.equal((await s.act('rules.update', { id: 3, kind: 'mode', target: { settingKey: 'sk-thread' } })).status, 400);
+  const { places } = loadUi();
+  const back = (x) => { const f = places.ruleForm(x); return f && plain(places.ruleBody(f)); };
+  for (const x of [
+    { kind: 'do_not_remember', target: { settingKey: 'k' }, note: '太乱了' },
+    { kind: 'disclosure', target: { entityId: 10 }, value: { restriction: 'strict', deny: [13, 17] } },
+    { kind: 'disclosure', target: { attribute: '健康' }, value: { restriction: 'soft' } },
+    { kind: 'disclosure', target: { settingKey: 'k' }, value: { restriction: 'none', deny: [13] } },
+  ]) assert.deepEqual(back({ id: 1, ...x }), x);
+  for (const x of [
+    { kind: 'do_not_remember', target: { ref: 'a29' } },
+    { kind: 'disclosure', target: { entityId: 10, settingKey: 'k' }, value: { restriction: 'strict' } },
+    { kind: 'disclosure', target: { settingAttrs: { x: 1 } }, value: { restriction: 'strict' } },
+    { kind: 'disclosure', target: { entityId: 10 }, value: { restriction: 'strict', allow: [3] } },
+  ]) assert.equal(places.ruleForm({ id: 1, ...x }), null, JSON.stringify(x.target));
 });

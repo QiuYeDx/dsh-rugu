@@ -240,10 +240,10 @@ export function applyGrowthImpl(core, change, ctx) {
               ON CONFLICT(name) DO UPDATE SET pending_text = excluded.pending_text`, NAME, p.growth.charLimit, at, text);
       core.mods.admin.enqueueReview(core, {
         kind: 'growth',
-        payload: { name: NAME, baseVersion: cur.version, change: stored, evidenceRefs: evidence },
+        payload: { name: NAME, baseVersion: cur.version, change: stored, evidenceRefs: evidence, ...(foreign ? { foreign: true } : {}) },
         reason: 'growth-proposal',
       });
-      if (foreign) sideEffect(core, 'growth.notify', () => core.mods.admin.notifyNeedToKnow(core, { kind: 'foreign_write', ref: null, reason: 'growth-proposal', severity: 1, at }));
+      // 依据里有主人以外的人：记在这条审核上（foreign），不再另报一条「需要你知道」——同一件事只要主人处理一次（D189）
     });
     metric(core, 'growth.queued');
     return { version: null, queued: true };

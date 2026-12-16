@@ -185,6 +185,17 @@ test('memory.js：行的小字（谁说的 · 在哪儿 · 什么时候 · 把�
   assert.equal(lib.metaParts({ _t: 'fact', who: 10, certainty: 'hearsay', at }, ctx, now)[0], '听阿明说的');
   assert.equal(lib.metaParts({ _t: 'fact', who: 2, certainty: 'stated', at }, ctx, now)[0], '你说的');
   assert.equal(lib.metaParts({ _t: 'fact', who: 1, certainty: 'self_said', at }, ctx, now)[0], '她自己说的');
+  // 来源写成整句，不再「名字 + 说法」硬拼（D189）
+  const src = (who, certainty) => lib.metaParts({ _t: 'fact', who, certainty, at }, ctx, now)[0];
+  assert.equal(src(10, 'inferred'), '她从阿明的话里猜的');
+  assert.equal(src(10, 'self_said'), '阿明自己说的');
+  assert.equal(src(10, 'confirmed'), '阿明说的，确认过');
+  assert.equal(src(2, 'confirmed'), '你确认过的');
+  assert.equal(src(2, 'inferred'), '她从你的话里猜的');
+  assert.equal(src(2, 'hearsay'), '听你说的');
+  assert.equal(src(1, 'inferred'), '她猜的');
+  assert.equal(src(null, 'inferred'), '她猜的');
+  assert.equal(src(null, 'stated'), '亲口说的');
   const ep = lib.metaParts({ _t: 'episode', epKind: 'event', participants: [10, 2], settingKey: 'sk', tStart: at - 1800_000, at }, ctx, now).filter(Boolean);
   eq(ep, ['经历', '阿明、你', '摸鱼小群', '13:30–14:00']);
   eq(lib.metaParts({ _t: 'intent', who: 10, intentState: 'formed', until: now + 2 * DAY, at }, ctx, now).filter(Boolean).slice(0, 2), ['她打算做的', '对阿明']);
@@ -353,4 +364,15 @@ test('星图：新页面的挂载——不画工具条和详情卡，种类、�
   inst.control.escape();
   assert.ok(!maxRoot.classList.contains('mem-sky-max'));
   inst.hide();
+});
+
+test('人物的排序（D190）：你自己总在最前；记得最多 / 最近聊过 / 按名字', () => {
+  const { lib } = memoryModule();
+  const xs = [{ name: '小鹿', n: 3, lastAt: 30 }, { name: '阿明', n: 9, lastAt: 10 }, { name: '主人', n: 0, lastAt: null, principal: true }, { name: '团子', n: 3, lastAt: 40 }];
+  const by = (k) => [...lib.sortPeople(xs, k)].map((p) => p.name);
+  assert.deepEqual(by('n'), ['主人', '阿明', '小鹿', '团子']);
+  assert.deepEqual(by('at'), ['主人', '团子', '小鹿', '阿明']);
+  assert.equal(by('name')[0], '主人');
+  assert.equal(by('name')[1], '阿明');
+  assert.equal(xs[0].name, '小鹿', '不改原来的数组');
 });

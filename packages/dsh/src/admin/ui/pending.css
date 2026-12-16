@@ -32,6 +32,8 @@
 .pend-link[disabled] { opacity: 0.5; pointer-events: none; }
 
 .pend-desc { margin: 0 0 16px; }
+.pend-bar { display: flex; justify-content: flex-end; margin: -8px 0 12px; font-size: 14px; }
+.pend-read .list + .meta { margin-top: 12px; }
 .pend-today { margin: -8px 0 16px; }
 .pend-read, .pend-legacy { margin-top: 24px; }
 .pend-read .list { margin-top: 12px; }

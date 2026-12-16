@@ -19,7 +19,8 @@ import {
   noteMentionInternal, corroboration, descriptorRowsFor,
 } from './resolve.js';
 import { repairMentionGhosts as repairGhostsImpl } from './repair.js';
-import { link as linkImpl, belief as beliefImpl, rightsHolder as rightsHolderImpl, linksOf } from './links.js';
+import { link as linkImpl, belief as beliefImpl, rightsHolder as rightsHolderImpl, linksOf,
+  ownerRename as ownerRenameImpl, ownerMerge as ownerMergeImpl, ownerSplit as ownerSplitImpl } from './links.js';
 import { compilePatterns, findAll, dropContained } from './matcher.js';
 import {
   writeImpression as writeImpressionImpl, impressionSources as impressionSourcesImpl, retireImpression as retireImpressionImpl, refreshImpressions as refreshImpressionsImpl,
@@ -409,6 +410,39 @@ export function resolveExtracted(core, ents, ctx) { return resolveExtractedImpl(
  * @returns {number} 链接 id
  */
 export function link(core, a, b, link) { return linkImpl(core, a, b, link); }
+
+/**
+ * 【D191】主人给一个人（宠物、地方……）定个名字：显示名以主人的为准（别的来源盖不过），原来的名字照样认得出来。
+ * 没有这个档案、收回了、是场合或她自己的、名字清洗后是空的 → false。
+ * @param {import('../core-types.js').CoreContext} core
+ * @param {number} id
+ * @param {string} name
+ * @param {{at?: number}} [ctx]
+ * @returns {boolean}
+ */
+export function ownerRename(core, id, name, ctx) { return ownerRenameImpl(core, id, name, ctx ?? {}); }
+
+/**
+ * 【D191】主人说两个档案是同一个人：建 decidedBy='owner' 的 same，跨这两组、还在等主人批的 merge 审核一起结案。
+ * 已经在一组里、有一个是她自己或场合、档案不在 → {ok: false, reason}。
+ * @param {import('../core-types.js').CoreContext} core
+ * @param {number} a
+ * @param {number} b
+ * @param {{at?: number}} [ctx]
+ * @returns {{ok: boolean, reason?: string}}
+ */
+export function ownerMerge(core, a, b, ctx) { return ownerMergeImpl(core, a, b, ctx ?? {}); }
+
+/**
+ * 【D191】主人说一个档案不是这个人：它和这一组里别的每个档案都标 not_same（decidedBy='owner'）；
+ * 原来只靠它连着的那几个，按原来那两条链接里低的那一级直接连上，不跟着散掉。
+ * @param {import('../core-types.js').CoreContext} core
+ * @param {number} id      这一组里的任何一个档案
+ * @param {number} member  要分出去的那个
+ * @param {{at?: number}} [ctx]
+ * @returns {{ok: boolean, reason?: string}}
+ */
+export function ownerSplit(core, id, member, ctx) { return ownerSplitImpl(core, id, member, ctx ?? {}); }
 
 /**
  * 改关系（亲密度、权限）。authority 只能由配置（主人）或管理页改，调用方负责权限。

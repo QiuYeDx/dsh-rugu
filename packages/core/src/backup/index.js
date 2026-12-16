@@ -259,13 +259,13 @@ export async function setupEncryption(core, opt = {}) {
  * @returns {{packs: Record<string, Record<string, number>>, last: {path: string, kind: string, at: number, status: string}|null,
  *            lastOk: number|null, lastDrill: {at: number, ok: boolean, sampled: number, found: number}|null,
  *            offsite: {configured: boolean, encrypted: boolean}, diskFreeGb: number|null, lowDisk: boolean,
- *            replay: ReplayGap[]|null, gaps: ReplayGap[], unverified: number, failed: number, totalBytes: number}}
+ *            replay: ReplayGap[]|null, gaps: ReplayGap[], unverified: number, failed: number, failedSinceOk: number, totalBytes: number}}
  *          packs：kind → location → 份数；replay：恢复后还在补回时，各场合正在补的那段（带 count / refilled，补完为 null）；
  *          gaps：补回结束之后仍补不回的时间段
  */
 export function overview(core) {
   const out = { packs: {}, last: null, lastOk: null, lastDrill: null, offsite: { configured: !!offsiteRoot(core), encrypted: false },
-    diskFreeGb: null, lowDisk: false, replay: null, gaps: [], unverified: 0, failed: 0, totalBytes: 0 };
+    diskFreeGb: null, lowDisk: false, replay: null, gaps: [], unverified: 0, failed: 0, failedSinceOk: 0, totalBytes: 0 };
   try { out.offsite.encrypted = !!bcrypto.activeBackupKey(core); } catch { out.offsite.encrypted = false; }
   const free = freeBytes(backupRoot(core));
   if (free != null) { out.diskFreeGb = Math.round(free / 1e8) / 10; out.lowDisk = free < param(core, 'backup.lowDiskGb') * 1e9; }
@@ -280,6 +280,8 @@ export function overview(core) {
   if (last) out.last = { path: last.path, kind: last.kind, at: last.created_at, status: last.verify_status };
   const lastOk = core.store.get("SELECT created_at FROM backups WHERE deleted_at IS NULL AND location = 'local' AND verify_status = 'ok' ORDER BY created_at DESC LIMIT 1");
   out.lastOk = lastOk?.created_at ?? null;
+  // 最近一份好的之后又坏了几份（D189）：以前坏过、后来又有好的，不用主人操心
+  out.failedSinceOk = Number(core.store.get("SELECT count(*) AS n FROM backups WHERE deleted_at IS NULL AND location = 'local' AND verify_status = 'failed' AND created_at > ?", out.lastOk ?? -1)?.n ?? 0);
   const d = core.store.get('SELECT at, status, sampled, found FROM restore_drills ORDER BY at DESC, id DESC LIMIT 1');
   if (d) out.lastDrill = { at: d.at, ok: d.status === 'ok', sampled: d.sampled, found: d.found };
   try { const r = restore.replayStatus(core); out.replay = r.active ? r.gaps : null; out.gaps = r.active ? [] : r.gaps; } catch { /* 忽略 */ }

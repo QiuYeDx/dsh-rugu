@@ -698,24 +698,26 @@ function attachVersions(ac, list, deep) {
       head = n;
     }
     push(head);
-    // 新版本后面跟着最近被取代的几版
+    // 新版本后面跟着最近被取代的几版。记错了、后来改正的那一版从来没成立过（neverHeld），不跟：不然会说成「之前……，后来……」（D191）
     let cur = head;
     for (let h = 0; h < hops; h++) {
       const prev = cur.meta?.row?.supersedes;
       if (!prev) break;
       const pref = `a${prev}`;
       const o = linked(ac, pref, head);
-      if (!o) break;
+      if (!o || neverHeld(o.meta?.row)) break;
       cur.previousRef = pref;
       o.versionOf = cur.ref;
       if (!inList.has(pref)) o.attachedTo = head.ref;
       push(o);
       cur = o;
     }
-    if (!placed.has(c.ref)) push(c);
+    if (!placed.has(c.ref) && !(head !== c && neverHeld(row))) push(c);
   }
   return out;
 }
+/** 被取代的这一版是记错了、不是事情变了：取代它的那一版和它覆盖同一段时间，它等于从来没成立过（encode.supersede）。 */
+const neverHeld = (r) => r?.superseded_by != null && r.valid_from != null && r.valid_to_known != null && r.valid_to_known <= r.valid_from;
 
 /**
  * 计划的结果（§5.5、§6.6「沿链接多跳：完成」）：想起了一条有结果的计划（plan_outcome_ref 指向完成它的那条情节或事实），

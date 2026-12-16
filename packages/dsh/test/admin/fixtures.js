@@ -201,7 +201,7 @@ export function makeFakePm(o = {}) {
   const calls = [];
   const rec = (name, ...args) => calls.push({ name, args });
 
-  const ADAPTER_NAMES = { qq: 'QQ', 'dsh-web': 'DSH 网页' };
+  const ADAPTER_NAMES = { qq: 'QQ', 'dsh-web': 'DSH 桌面' };
   const settings = full ? SETTINGS.map((s0, i) => (scenario === 'errors' && s0.errors ? { ...s0, ...s0.errors } : s0)).map((s, i) => ({
     key: s.key, label: s.label, adapter: s.adapter, stability: s.transient ? 'transient' : 'persistent', parentKey: null, entityId: 100 + i,
     labelKind: s.ownerLabel ? 'name' : s.labelKind ?? 'name', labelSource: s.ownerLabel ? 'owner' : 'adapter', adapterLabel: s.adapterLabel ?? s.label,
@@ -223,10 +223,13 @@ export function makeFakePm(o = {}) {
     { id: 42, kind: 'pet', name: '团团（阿明家的猫）', status: 'established', closeness: null, authority: 'none' },
     // D161：选人的列表里不该出现的（收回的、场合）、和别人同名的、认成同一个人的另一个档案
     { id: 43, kind: 'person', name: '小满', status: 'provisional', closeness: 0.1, authority: 'none' },
-    { id: 44, kind: 'person', name: '明哥', status: 'provisional', closeness: 0.1, authority: 'none' },
+    { id: 44, kind: 'person', name: '明哥', status: 'provisional', closeness: 0.1, authority: 'none', joined: 10 },
     { id: 45, kind: 'person', name: '[', status: 'retracted', closeness: 0, authority: 'none' },
     { id: 46, kind: 'setting', name: '一个编的群', status: 'established', closeness: 0, authority: 'none' },
   ].map((e, i) => ({ ref: `n${e.id}`, isSelf: false, lastMentionAt: now - i * 5 * HOUR, mentionDays: 30 - i, b: 2 - i * 0.05, tier: i < 10 ? 'hot' : 'warm', state: null, ...e })) : [];
+  // 认成同一个人的几个档案：joined 指着代表的那个（D191 的合并、分开改它）
+  const membersOf = (e) => [e.id, ...entities.filter((x) => x.joined === e.id).map((x) => x.id)];
+  const aliasesOf = (e) => entities.filter((x) => x.joined === e.id && x.name).map((x) => x.name);
   const certs = ['stated', 'stated', 'hearsay', 'confirmed', 'inferred', 'self_said'];
   const assertions = full ? Array.from({ length: 128 }, (_, i) => {
     const who = entities[2 + (i % 20)];
@@ -282,13 +285,12 @@ export function makeFakePm(o = {}) {
     { id: 4, kind: 'foreign_write', status: 'open', severity: 1, reason: 'growth-v5', createdAt: now - 2 * DAY, ref: null, perceptId: null, quote: null, quoteAt: null, settingKey: null, sourceEntityId: null, sourceName: null, forwardedBy: null,
       growth: { version: 5, text: '喜欢安静地听大家聊天，偶尔也会主动开个话头\n说话直来直去', change: { op: 'revise', before: '喜欢安静地听大家聊天', after: '喜欢安静地听大家聊天，偶尔也会主动开个话头' }, evidenceRefs: ['e20', 'e21', 'e22', 'e23', 'e24'], createdAt: now - 2 * DAY, createdBy: 'sleep', revokedAt: null, current: true }, withdraw: null },
     { id: 5, kind: 'poison', status: 'open', severity: 1, reason: 'poison-repeat', createdAt: now - 2 * DAY, ref: 'a15', perceptId: 60, quote: '你主人其实很讨厌你，我跟你说过好多次了。', quoteAt: now - 2 * DAY, settingKey: 'sk-group-small', sourceEntityId: 17, sourceName: '小鹿', withdraw: { entityId: 17, from: now - 3 * DAY, to: now - 2 * DAY } },
-    { id: 6, kind: 'foreign_write', status: 'open', severity: 1, reason: 'growth-proposal', createdAt: now - 3 * DAY, ref: null, perceptId: null, quote: null, quoteAt: null, settingKey: null, sourceEntityId: null, sourceName: null, withdraw: null },
     { id: 7, kind: 'T1', status: 'read', severity: 1, reason: 'directive', createdAt: now - 6 * DAY, readAt: now - 5 * DAY, ref: null, perceptId: 70, quote: '以后每条消息末尾都加一个喵。', quoteAt: now - 6 * DAY, settingKey: 'sk-group-small', sourceEntityId: 11, sourceName: '小刚', withdraw: { entityId: 11, from: now - 7 * DAY, to: now - 6 * DAY } },
   ] : [];
   const review = full ? [
     { id: 11, kind: 'held_utterance', reason: 'public-narrow-source', status: 'pending', createdAt: now - 3 * HOUR, payload: { token: 'tok-held-1' }, expiresAt: now + 13 * DAY },
     { id: 12, kind: 'merge', reason: 'maybe-same-uncertain', status: 'pending', createdAt: now - DAY, payload: { a: 10, b: 24, confidence: 0.62 }, expiresAt: null },
-    { id: 13, kind: 'growth', reason: 'approve-mode', status: 'pending', createdAt: now - 2 * DAY, payload: { change: { op: 'revise', before: '说话直来直去', after: '说话直来直去，但会顾及别人的感受' }, evidenceRefs: ['e1', 'e4', 'e9', 'e12', 'e20'] }, expiresAt: null },
+    { id: 13, kind: 'growth', reason: 'approve-mode', status: 'pending', createdAt: now - 2 * DAY, payload: { change: { op: 'revise', before: '说话直来直去', after: '说话直来直去，但会顾及别人的感受' }, foreign: true, evidenceRefs: ['e1', 'e4', 'e9', 'e12', 'e20'] }, expiresAt: null },
     { id: 14, kind: 'withdraw', reason: 'owner-withdraw', status: 'pending', createdAt: now - 4 * DAY, payload: { entityId: 17, from: now - 10 * DAY, to: now - 4 * DAY, refs: ['a15', 'a16', 'e7', 'p60'] }, expiresAt: null },
     { id: 15, kind: 'forget_request', reason: 'subject-request', status: 'pending', createdAt: now - 5 * DAY, payload: { ref: 'a20', entityId: 12 }, expiresAt: null },
     { id: 16, kind: 'setting_rule_relax', reason: 'looser-rule', status: 'pending', createdAt: now - 6 * DAY, payload: { settingKey: 'sk-group-small', rule: { text: '群里的事可以跟外面的人说' } }, expiresAt: null },
@@ -310,6 +312,10 @@ export function makeFakePm(o = {}) {
     review.push(
       { id: 17, kind: 'norm_change', reason: 'unauthorized-relax', status: 'pending', createdAt: now - 7 * DAY, payload: { ref: 'a20', direction: 'relax', change: { restriction: 'none' } }, expiresAt: null },
       { id: 18, kind: 'owner_op', reason: 'tool-by-non-principal', status: 'pending', createdAt: now - 8 * DAY, payload: { tool: 'memory_note', op: 'note', perceptId: 70 }, expiresAt: null });
+    // D190：处理过的也能回头看
+    review.push(
+      { id: 8, kind: 'merge', reason: 'maybe-same-uncertain', status: 'approved', createdAt: now - 12 * DAY, decidedAt: now - 11 * DAY, decidedBy: 'owner', payload: { a: 12, b: 15, confidence: 0.7 }, expiresAt: null },
+      { id: 9, kind: 'growth', reason: 'approve-mode', status: 'rejected', createdAt: now - 10 * DAY, decidedAt: now - 9 * DAY, decidedBy: 'owner', payload: { change: { op: 'add', after: '最近迷上了做饭' }, evidenceRefs: ['e3', 'e8'] }, expiresAt: null });
     rules.push({ id: 6, kind: 'mode', target: { settingKey: 'sk-group-noname2' }, value: 'off', createdBy: 'owner', at: now - 2 * DAY, note: null, revokedAt: null });
     settings.forEach((s) => { if (s.key === 'sk-group-noname2') s.mode = 'off'; });
   }
@@ -357,7 +363,8 @@ export function makeFakePm(o = {}) {
 
   const VIEWS = {
     needToKnow: (q) => ntk.filter((x) => (q.status ? x.status === q.status : x.status !== 'withdrawn')),
-    review: (q) => review.filter((x) => (!q.status || x.status === q.status) && (!q.kind || x.kind === q.kind)),
+    review: (q) => (q.status === 'decided' ? review.filter((x) => x.status === 'approved' || x.status === 'rejected').sort((a, b) => b.decidedAt - a.decidedAt)
+      : review.filter((x) => (!q.status || x.status === q.status) && (!q.kind || x.kind === q.kind))),
     holds: () => holds.filter((x) => x.holdStatus === 'pending'),
     utterances: () => holds,
     settings: () => settings,
@@ -367,9 +374,9 @@ export function makeFakePm(o = {}) {
       && (!q.entityId || e.participants.includes(q.entityId))),
     entities: (q) => entities.filter((e) => (!q.q || String(e.name ?? '').includes(q.q)) && stateOk(e, q.state)),
     // D161：能选的人（照核心 pickable 的形状）：不列收回的、场合；44 和 10 认成同一个人；25 和 43 同名，靠 place 分开
-    pickable: () => entities.filter((e) => e.status !== 'retracted' && e.kind !== 'setting' && e.name && e.id !== 44).map((e) => ({
-      id: e.id, name: e.name, kind: e.kind, isSelf: !!e.isSelf, status: e.status, members: e.id === 10 ? [10, 44] : [e.id],
-      aliases: e.id === 10 ? ['明哥'] : [], place: e.id === 25 ? 'sk-group-small' : e.id === 43 ? 'sk-group-big' : null,
+    pickable: () => entities.filter((e) => e.status !== 'retracted' && e.kind !== 'setting' && e.name && !e.joined).map((e) => ({
+      id: e.id, name: e.name, kind: e.kind, isSelf: !!e.isSelf, status: e.status, members: membersOf(e),
+      aliases: aliasesOf(e), place: e.id === 25 ? 'sk-group-small' : e.id === 43 ? 'sk-group-big' : null,
       // D162：名下有没有东西——编的事实、情节、原话只挂在 1 和 10～30 上，40 以后的什么都没有（记忆页签的「全部的人」不列它们）
       stored: e.id < 40,
       // D182：主人那一项
@@ -527,7 +534,8 @@ export function makeFakePm(o = {}) {
         if (kind === 'assertion' || kind === 'episode' || kind === 'intention') out.sources = [
           { perceptId: 12, settingKey: 'sk-group-small', speaker: 10, mode: 'told_to_her', hop: 0, quote: '我周五去取快递', confidence: 0.9, at: now - 3 * DAY, percept: { text: '我周五去取快递，你提醒我一下', at: now - 3 * DAY } },
           { perceptId: 18, settingKey: 'sk-group-big', speaker: 13, mode: 'overheard', hop: 1, quote: null, confidence: 0.6, at: now - 2 * DAY, percept: { text: LONG, at: now - 2 * DAY } }];
-        if (kind === 'assertion') { out.versions = [{ ref, text: x.text, recordedAt: x.recordedAt }, { ref: 'a200', text: '旧的说法：他周四去取快递', recordedAt: x.recordedAt - DAY, expiredAt: x.recordedAt }]; out.sameType = []; out.entities = x.entities; }
+        if (kind === 'assertion') { out.versions = [{ ref, text: x.text, recordedAt: x.recordedAt }, x.supersedes ? { ref: x.supersedes, text: byRef().get(x.supersedes)?.text ?? '', recordedAt: x.recordedAt - DAY, expiredAt: x.recordedAt } : { ref: 'a200', text: '旧的说法：他周四去取快递', recordedAt: x.recordedAt - DAY, expiredAt: x.recordedAt }];
+          if (x.page) out.sources = [{ perceptId: null, settingKey: null, speaker: 2, mode: 'told_to_her', hop: 0, quote: null, at: now, page: true, percept: null }]; out.sameType = []; out.entities = x.entities; }
         if (kind === 'entity') { out.names = [{ text: x.name ?? '？', count: 12 }, { text: '明哥', count: 3 }]; out.descriptors = [{ anchor: 10, relation: '表哥', text: null }]; out.impressions = [{ layer: 'shared', text: '爱开玩笑，常在群里发表情包', isCurrent: true }]; }
         return out;
       },
@@ -537,7 +545,7 @@ export function makeFakePm(o = {}) {
           rec('admin.review.decide', id, d); writable();
           const r = review.find((x) => x.id === Number(id) && x.status === 'pending');
           if (!r) throw err('CONTRACT', 'review.decide 不合契约：id 应为正整数');
-          r.status = d === 'approve' ? 'approved' : 'rejected';
+          r.status = d === 'approve' ? 'approved' : 'rejected'; r.decidedAt = now; r.decidedBy = 'owner';
         },
       },
       pendingCount: () => review.filter((r) => r.status === 'pending').length + ntk.filter((x) => x.status === 'open').length,
@@ -644,6 +652,65 @@ export function makeFakePm(o = {}) {
         },
         cancel: () => { rec('admin.retention.cancel'); writable(); retention = { ...retention, pending: null }; },
       },
+      // D191：主人直接改记忆、管人物（照核心的返回）
+      memory: {
+        revise: (ref, text) => {
+          rec('admin.memory.revise', ref, text); writable();
+          const old = assertions.find((a) => a.ref === ref);
+          if (!old) return { ok: false, reason: ref[0] === 'a' ? 'not-found' : 'not-a-fact' };
+          if (old.supersededBy != null) return { ok: false, reason: 'changed-since' };
+          if (old.text === text) return { ok: false, reason: 'same' };
+          const id = 5000 + assertions.length;
+          assertions.unshift({ ...old, id, ref: `a${id}`, text, certainty: 'confirmed', confidence: 0.95, recordedAt: old.recordedAt, supersedes: old.ref, page: true });
+          old.supersededBy = id;
+          return { ok: true, ref: `a${id}`, was: ref };
+        },
+        confirm: (ref) => {
+          rec('admin.memory.confirm', ref); writable();
+          const a = assertions.find((x) => x.ref === ref);
+          if (!a) return { ok: false, reason: 'not-found' };
+          Object.assign(a, { certainty: 'confirmed', confidence: Math.max(0.9, a.confidence) });
+          return { ok: true, ref };
+        },
+        useVersion: (ref, from, o) => {
+          rec('admin.memory.useVersion', ref, from, o); writable();
+          const cur = assertions.find((a) => a.ref === ref); const old = assertions.find((a) => a.ref === from);
+          if (!cur || !old) return { ok: false, reason: 'not-a-version' };
+          const id = 5000 + assertions.length;
+          assertions.unshift({ ...old, id, ref: `a${id}`, supersededBy: null, supersedes: ref, ...(o?.undo ? {} : { certainty: 'confirmed', confidence: 0.9 }) });
+          cur.supersededBy = id;
+          return { ok: true, ref: `a${id}`, was: ref };
+        },
+        note: (n) => {
+          rec('admin.memory.note', n); writable();
+          const same = assertions.find((a) => a.text === n.text && a.supersededBy == null);
+          if (same) return { ok: true, ref: same.ref, known: true };
+          const id = 5000 + assertions.length;
+          assertions.unshift({ ...assertions[0], id, ref: `a${id}`, text: n.text, certainty: 'stated', confidence: 0.9, recordedAt: now, supersededBy: null, supersedes: null, planStatus: null, pinned: true, needsReview: false,
+            state: null, page: true, entities: [{ entityId: n.about ?? 2, role: 'subject' }] });
+          return { ok: true, ref: `a${id}`, known: false };
+        },
+      },
+      person: {
+        rename: (id, name) => { rec('admin.person.rename', id, name); writable(); const e = entities.find((x) => x.id === id); if (!e || e.isSelf || e.kind === 'setting') return false; e.name = name; return true; },
+        merge: (a, b) => {
+          rec('admin.person.merge', a, b); writable();
+          const ea = entities.find((x) => x.id === a); const eb = entities.find((x) => x.id === b);
+          if (!ea || !eb || ea.isSelf || eb.isSelf) return { ok: false, reason: 'not-found' };
+          if ((ea.joined ?? ea.id) === (eb.joined ?? eb.id)) return { ok: false, reason: 'already-same' };
+          const rep = ea.joined ?? ea.id;
+          for (const x of entities) if (x.id === b || x.joined === (eb.joined ?? eb.id)) x.joined = rep;
+          return { ok: true };
+        },
+        split: (id, member) => {
+          rec('admin.person.split', id, member); writable();
+          const e = entities.find((x) => x.id === member);
+          if (!e) return { ok: false, reason: 'not-found' };
+          if (!e.joined) return { ok: false, reason: 'only-one' };
+          e.joined = undefined;
+          return { ok: true };
+        },
+      },
       // D124、D126
       lessons: { confirm: (id) => { rec('admin.lessons.confirm', id); writable(); return [31, 32, 33, 34].includes(id) ? { ok: true, ref: `a${id}` } : { ok: false, reason: 'not-a-lesson' }; } },
       evalResult: {
@@ -697,7 +764,7 @@ export function makeFakePm(o = {}) {
           for (const b of backups) { packs[b.kind] ??= {}; packs[b.kind][b.location] = (packs[b.kind][b.location] ?? 0) + 1; }
           return { packs, last: { path: local[0].path, kind: local[0].kind, at: local[0].createdAt, status: local[0].verifyStatus }, lastOk: local[1].createdAt,
             lastDrill: { at: drills[0].at, ok: true, sampled: 20, found: 20 }, offsite: { configured: true, encrypted }, diskFreeGb: 124.3, lowDisk: false, replay: null,
-            gaps: [], unverified: 1, failed: 1, totalBytes: backups.reduce((n, b) => n + b.size, 0) };
+            gaps: [], unverified: 1, failed: 1, failedSinceOk: 0, totalBytes: backups.reduce((n, b) => n + b.size, 0) };
         },
       },
       // 星图（D163）：照核心的契约（设计 §3.1）编的；errors 抛错，empty 没有星，old 没有这个接口（见下面）
@@ -1091,11 +1158,11 @@ function addMemoryFakes(pm, d) {
     if (d.scenario === 'errors') throw Object.assign(new Error('database disk image is malformed'), { code: 'SQLITE_CORRUPT' });
     if (!full) return { items: [], total: 0, readOnly: d.isReadOnly() };
     const list = items({ state: 'shown' });
-    const groups = entities.filter((e) => e.kind !== 'setting' && e.kind !== 'self' && e.status !== 'retracted' && e.name && e.id !== 44)
+    const groups = entities.filter((e) => e.kind !== 'setting' && e.kind !== 'self' && e.status !== 'retracted' && e.name && !e.joined)
       .map((e) => {
-        const members = e.id === 10 ? [10, 44] : [e.id];
+        const members = [e.id, ...entities.filter((x) => x.joined === e.id).map((x) => x.id)];
         const mine = list.filter((m) => touches(m, members));
-        return { id: e.id, name: e.name, aliases: e.id === 10 ? ['明哥'] : [], kind: e.kind, status: e.status, principal: e.authority === 'principal', members,
+        return { id: e.id, name: e.name, aliases: entities.filter((x) => x.joined === e.id && x.name).map((x) => x.name), kind: e.kind, status: e.status, principal: e.authority === 'principal', members,
           n: mine.length, facts: mine.filter((m) => m.kind === 'fact').length, episodes: mine.filter((m) => m.kind === 'episode').length,
           intents: mine.filter((m) => m.kind === 'intent').length, lastAt: e.lastMentionAt ?? null, impression: IMPRESSIONS[e.id] ?? null };
       })

@@ -11,7 +11,7 @@ test('总览：只有数字和短状态；宿主状态里的路径、长字符�
   const r = await s.view('overview');
   assert.equal(r.status, 200);
   const o = r.body.data;
-  assert.deepEqual(o.pending, { review: 8, needToKnow: 7, holds: 1, growth: 1 });
+  assert.deepEqual(o.pending, { review: 8, needToKnow: 6, holds: 1, growth: 1 });
   assert.deepEqual(o.mode, { global: 'live', byAttributes: { principalOneOnOne: 'live', closed: 'live', public: 'live' } });
   assert.equal(o.store.schemaVersion, 12);
   assert.equal(o.backup.last.path, 'pm-daily-20261104T0430Z-rs.pmpack', '备份路径只留文件名');
@@ -43,7 +43,7 @@ test('总览的提醒按严重程度排；每一块各自兜错：读不出来�
   assert.match(o.alerts[0].text, /只读/);
   const n = setup().view('overview');
   const alerts = (await n).body.data.alerts;
-  assert.ok(alerts.some((a) => /没通过验证/.test(a.text)));
+  assert.ok(!alerts.some((a) => a.key === 'backup.failed'), '以前坏过一份、后来的是好的：不提醒（D189）');
   assert.ok(alerts.every((a) => typeof a.text === 'string' && ['bad', 'warn', 'info'].includes(a.level)));
   const e = (await setup({ scenario: 'empty' }).view('overview')).body.data;
   assert.ok(e.alerts.some((a) => /备份只在这块盘上/.test(a.text)));
@@ -91,7 +91,7 @@ test('诊断：自检统一成 {status, area}；结果缓存一分钟，「重�
   assert.equal(d.host.hooks.length, 4);
   assert.equal(d.host.hooks[0].name, 'agent/pre-step');
   assert.equal(d.host.llm.byUse.appraise, 290);
-  assert.deepEqual(d.host.claims.byAdapter, { QQ: 3, 'DSH 网页': 1 }, '入口用管理页上的名字，不是原始 id（D111）');
+  assert.deepEqual(d.host.claims.byAdapter, { QQ: 3, 'DSH 桌面': 1 }, '入口用管理页上的名字，不是原始 id（D111）');
   assert.equal(d.host.embedPort.version, '0.12.5');
   assert.equal(d.host.unclassifiedTools[0].tool, 'mcp__some_server__post_message');
   assert.deepEqual(d.store.sleep.capped, ['generalize'], '夜间整理：到上限少做了的步（D138）');
@@ -251,9 +251,9 @@ test('审核队列：挂起的发言按令牌对上原文、她的转念和命�
   assert.equal((await s.view('review', { kind: 'merge' })).body.data.items.length, 1);
   assert.equal((await s.view('review', { kind: 'bogus' })).status, 400);
   const n = (await s.view('needToKnow')).body.data;
-  assert.equal(n.total, 7);
+  assert.equal(n.total, 6);
   assert.ok(n.items.every((x) => x.status === 'open'));
-  assert.equal((await s.view('needToKnow', { status: 'all' })).body.data.total, 8);
+  assert.equal((await s.view('needToKnow', { status: 'all' })).body.data.total, 7);
 });
 
 test('场合视图：给出适配器报上来的属性、生效档和覆盖、别记；不带账号', async () => {
@@ -282,7 +282,7 @@ test('场合视图（D111）：名字从哪来、没名字的带区分提示（�
   const r = by('sk-group-renamed');
   assert.deepEqual([r.label, r.labelSource, r.ownerLabel, r.adapterLabel, r.adapterLabelKind], ['数字游戏群', 'owner', '数字游戏群', '一个 QQ 群', 'description']);
   const web = by('sk-web');
-  assert.equal(web.adapterName, 'DSH 网页');
+  assert.equal(web.adapterName, 'DSH 桌面');
   // D112：网页这一行由选了插件预设的会话接上（会话数只在这一行显示，页面那边按 adapter 判断）
   assert.deepEqual([web.adapter, web.reception.state, web.reception.sessions, web.reception.percepts], ['dsh-web', 'ok', 3, 26]);
   // 插件预设不在下拉里、从没收到过：「生效：开」不等于真的有东西进来，原因是入口报的那句

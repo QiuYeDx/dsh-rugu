@@ -45,17 +45,12 @@ Rugu.define('home', (R) => {
   }
 
   // ── 她最近记住的：每一行的小字（和记忆列表同一种写法） ─────────────
-  const SOURCE = { stated: '亲口说的', confirmed: '确认过的', self_said: '她自己说的', hearsay: '听别人说的', inferred: '她猜的' };
   function recentMeta(d, m) {
     const now = d.now;
     if (m.kind === 'fact') {
       const n = d.names?.[m.who];
       const who = nameOf(d, m.who);
-      const src = !who ? SOURCE[m.certainty] ?? null
-        : m.certainty === 'hearsay' ? `听${who}说的`
-          : n?.self ? '她自己说的'
-            : n?.principal ? (m.certainty === 'stated' ? '你说的' : `你${SOURCE[m.certainty] ?? '说的'}`)
-              : `${who}${SOURCE[m.certainty] ?? '说的'}`;
+      const src = R.sourceText(m.certainty, who, { self: !!n?.self, principal: !!n?.principal });
       return metaLine(src, placeOf(d, m.settingKey), fmt.when(m.at, now), m.confidence != null ? `把握 ${fmt.pct(m.confidence)}` : null);
     }
     if (m.kind === 'episode') {
@@ -94,16 +89,31 @@ Rugu.define('home', (R) => {
   }
 
   // ── 画 ─────────────────────────────────────────────────────────────────
-  const miniRow = ({ ic, name, sub, right, to, label }) => h('div', { class: 'home-mini' },
+  const miniRow = ({ ic, name, sub, right, to, label, wide }) => h('div', { class: `home-mini${wide ? ' wide' : ''}` },
     h('button', { type: 'button', onclick: () => R.go(to), 'aria-label': label ?? null }, ic ? icon(ic, 16) : null,
       h('span', { class: 'l' }, name, sub ? h('small', null, sub) : null), h('span', { class: 'r' }, right), h('span', { class: 'chev', 'aria-hidden': 'true' }, icon('right', 14))));
 
+  /** 这一版改了什么：升级上来的提一次，点「知道了」就不再出现（D190）。 */
+  function newsCard(d) {
+    if (!R.newsDue(d.version, d.fresh)) return null;
+    const box = h('section', { class: 'card home-news', 'aria-label': '这一版改了什么' },
+      h('div', { class: 'sh' }, h('h2', null, `升级到 ${R.NEWS.v} 了`), btn('知道了', { size: 'sm', onclick: () => { R.newsSeen(); box.remove(); } })),
+      h('ul', null, R.NEWS.items.map((t) => h('li', null, t))),
+      R.link('升级要注意什么', 'help?open=upgrade'));
+    return box;
+  }
+
   function hero(d) {
+    const upd = H.upd = h('span', { class: 'home-updt' }, `更新于 ${fmt.clock(H.at)}`);
     const hl = d.headline ?? { level: 'ok', title: '她在记着。', text: '' };
     const orb = { ok: ['ok', 'gu', 26, 1.9], quiet: ['quiet', 'gu', 26, 1.9], warn: ['warn', 'warn', 24], bad: ['bad', 'warn', 24] }[hl.level] ?? ['ok', 'gu', 26, 1.9];
+    // 在记着，但有别的要看：标题下面说一声（D190），免得只看标题以为一切都好
+    const n = (d.notices ?? []).length;
+    const also = hl.level === 'ok' && n ? `另外有 ${n} 处要留意，在下面。` : '';
     return h('div', { class: 'home-hero' }, h('div', { class: 'home-orb-wrap', 'aria-hidden': 'true' }, h('div', { class: `home-orb ${orb[0]}` }, icon(orb[1], orb[2], orb[3]))),
-      h('div', null, h('h1', { tabindex: '-1', 'data-page-title': '' }, hl.title), hl.text ? h('p', null, hl.text) : null,
-        hl.action ? btn(hl.action.label, { kind: 'primary', onclick: () => R.go(hl.action.to) }) : null));
+      h('div', null, h('h1', { tabindex: '-1', 'data-page-title': '' }, hl.title), hl.text || also ? h('p', null, hl.text, also) : null,
+        hl.action ? btn(hl.action.label, { kind: 'primary', onclick: () => R.go(hl.action.to) }) : null),
+      h('div', { class: 'home-upd' }, upd, btn('', { kind: 'ghost', size: 'sm', ic: 'refresh', title: '刷新', onclick: () => refresh(true) })));
   }
 
   function pendingSection(d) {
@@ -156,7 +166,7 @@ Rugu.define('home', (R) => {
     const day = last ? fmt.day(last.dayStart + 12 * 3_600_000, d.now) : null;
     const probs = (last?.run?.problems ?? 0) > 0;
     const sub = parts.length ? `${day ? `${day}：` : ''}${parts.slice(0, 3).join('，')}` : '没有要整理的新东西';
-    return { name: n.lastAt ? `上次整理 ${fmt.when(n.lastAt, d.now)}` : '夜里整理', sub, right: probs ? status('有几步没做成', 'warn') : status('看看', 'dim') };
+    return { name: n.lastAt ? `上次整理 ${fmt.when(n.lastAt, d.now)}` : '夜里整理', sub, right: probs ? status('有几步没做成', 'warn') : null };
   }
 
   function side(d) {
@@ -170,28 +180,52 @@ Rugu.define('home', (R) => {
         const t = entryText(d, e);
         return miniRow({ ic: ENTRY_ICON[e.adapter] ?? 'plug', name: e.name, sub: t.sub, right: t.right, to: t.to });
       })) : h('p', { class: 'home-quiet' }, d.error ? '读不出来。' : '还没有入口。')),
-      night ? section('夜里整理', link('去看', 'memory/dream'), h('div', null, miniRow({ ic: 'moon', name: night.name, sub: night.sub, right: night.right, to: 'memory/dream' }))) : null,
+      night ? section('夜里整理', null, h('div', null, miniRow({ ic: 'moon', name: night.name, sub: night.sub, right: night.right, to: 'memory/dream', wide: true }))) : null,
       section('状态', null, h('div', null, health.map((x) => miniRow({ name: x.label, right: x.state === 'plain' ? x.text : status(x.text, toneOf[x.state] ?? 'dim'), to: x.to })))),
-      sp ? section('今天的花费', null, h('div', { class: 'home-spend' },
+      sp ? section('今天的花费', link('看花费', 'settings/cost'), h('div', { class: 'home-spend' },
         h('b', null, sp.priceKnown ? fmt.yuan(sp.yuan ?? 0) : '只记用量'),
         [sp.presetLabel, !sp.priceKnown ? `今天调用 ${sp.calls ?? 0} 次` : null,
           sp.paused ? '后台整理先停了' : typeof sp.daysLeft === 'number' ? `余额还够约 ${Math.max(0, Math.floor(sp.daysLeft))} 天` : null,
-          sp.priceKnown && !sp.calls ? '还没调用过后台模型' : null].filter(Boolean).join(' · '),
-        h('div', { class: 'go' }, link('看花费', 'settings/cost')))) : null);
+          sp.priceKnown && !sp.calls ? '还没调用过后台模型' : null].filter(Boolean).join(' · '))) : null);
+  }
+
+  /** 这一页现在的样子：外框、上次画的是什么、什么时候读的（D190：开着的页面自己跟上）。 */
+  let H = { wrap: null, key: null, at: 0, upd: null };
+  const keyOf = (d) => JSON.stringify({ ...d, now: 0 });
+  function paint(d) {
+    H.key = keyOf(d); H.at = Date.now();
+    if (d.pending) R.setPendingCount(d.pending.total);
+    const left = h('div', null, pendingSection(d), d.fresh ? freshSection(d) : recentSection(d));
+    // 重画时键盘焦点留在同一个位置的按钮上
+    const btns = () => [...H.wrap.querySelectorAll('button')];
+    const i = btns().indexOf(document.activeElement);
+    R.clear(H.wrap, hero(d), newsCard(d), h('div', { class: 'home-grid' }, left, side(d)));
+    if (i >= 0) btns()[i]?.focus({ preventScroll: true });
+  }
+  /** 重读一遍。manual：点了「刷新」，读不出来要说一声；自动的读不出来就留着原来的。 */
+  async function refresh(manual = false) {
+    const at = H;
+    if (!at.wrap?.isConnected || !at.key) return;
+    let d;
+    try { d = await R.api.get('home'); } catch (e) { if (manual === true) R.toast(R.errorText(e, 'read'), { tone: 'bad' }); return; }
+    if (H !== at) return;
+    if (keyOf(d) !== H.key) paint(d);
+    else { H.at = Date.now(); if (H.upd) H.upd.textContent = `更新于 ${fmt.clock(H.at)}`; }
+    if (manual === true) R.toast('已经是最新的了');
   }
 
   async function render(el) {
     const wrap = h('div', { class: 'wrap' }, R.loading('正在看她怎么样…'));
+    H = { wrap, key: null, at: 0, upd: null };
+    const at = H;
     R.clear(el, wrap);
     let d;
     try { d = await R.api.get('home'); } catch (e) {
       R.clear(wrap, R.errorBox(e, () => render(el), { title: '首页读不出来' }));
       return;
     }
-    if (d.pending) R.setPendingCount(d.pending.total);
-    const left = h('div', null, pendingSection(d), d.fresh ? freshSection(d) : recentSection(d));
-    R.clear(wrap, hero(d), h('div', { class: 'home-grid' }, left, side(d)));
+    if (H === at) paint(d);
   }
 
-  return { render };
+  return { render, refresh: () => refresh(false) };
 });

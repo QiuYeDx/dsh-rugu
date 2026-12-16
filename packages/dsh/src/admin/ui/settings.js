@@ -23,6 +23,28 @@ Rugu.settingsParts = function settingsParts(R) {
     EMBED_SHAPE: '返回的格式不对', BAD_URL: '地址不对', TimeoutError: '等太久没有响应', TypeError: '连不上这个地址', ECONNREFUSED: '连不上这个地址', ENOTFOUND: '找不到这个地址',
     STALLED: '下载卡住了，点一下再试', PULL_FAILED: '下载失败', PULL_INCOMPLETE: '下载没完成，点一下再试' };
   const embedErr = (c) => (c ? EMBED_ERR[c] ?? (/^HTTP_5/.test(c) ? `服务出错（${c.slice(5)}）` : `连不上（${c}）`) : '');
+  /**
+   * 草稿里和已保存的不一样的那几项（纯函数，D189）：没有就是 null。只认 orig 里有的键、字符串。
+   * @param {Record<string, string>|null} draft
+   * @param {Record<string, string>} orig
+   */
+  function draftChanges(draft, orig) {
+    const out = {};
+    for (const k of Object.keys(orig)) if (typeof draft?.[k] === 'string' && draft[k] !== orig[k]) out[k] = draft[k];
+    return Object.keys(out).length ? out : null;
+  }
+  /**
+   * 备份包按「同一次做的同一份」合并（纯函数，D190）：本机的在前、异地的副本跟着；导入的各算各的。顺序照原来的（新的在前）。
+   * @returns {any[][]}
+   */
+  function packGroups(packs) {
+    const by = new Map();
+    for (const b of packs ?? []) {
+      const key = b.location === 'imported' ? `i${b.id}` : `${b.kind}|${b.createdAt}`;
+      if (by.has(key)) by.get(key).push(b); else by.set(key, [b]);
+    }
+    return [...by.values()].map((g) => g.sort((a, z) => Number(a.location === 'offsite') - Number(z.location === 'offsite')));
+  }
   const toastWarn = (r) => { const w = (r?.warnings ?? []).filter(Boolean); if (w.length) R.toast(w.join('；'), { tone: 'bad' }); };
 
   // ════════════════════════════════════════════════════════════════════
@@ -261,25 +283,30 @@ Rugu.settingsParts = function settingsParts(R) {
             save({ mode: 'external', url: form.url.trim(), model: form.model.trim(), dim: Number(form.dim), sendDimensions: test?.ok ? test.sendDimensions !== false : true, ...(form.apiKey ? { apiKey: form.apiKey } : {}), ...(form.clearKey ? { clearKey: true } : {}) });
           } })));
     }
+    const optionBody = (k) => (k === 'ollama' ? tierRows() : k === 'external' ? externalForm()
+      : !o.wizard && d.mode !== 'none' ? h('div', { class: 'set-acts' }, btn('用这个', { size: 'sm', kind: 'primary', disabled: ro, onclick: () => save({ mode: 'none' }) })) : null);
     function draw() {
       const cards = h('div', { class: 'set-opts', role: 'radiogroup', 'aria-label': '想起来的方式' }, OPTS.map(([k, t, desc]) => {
         const b = h('button', { type: 'button', class: 'set-opt', role: 'radio', 'aria-checked': String(sel === k), disabled: ro && sel !== k },
           h('span', { class: 'radio', 'aria-hidden': 'true' }),
           h('span', { class: 'set-opt-t' }, h('b', null, t, k === 'ollama' && d.ollama?.reachable ? tag('推荐', 'gold') : null, d.mode === k && !o.wizard ? tag('在用', '') : null),
             h('span', { class: 'd' }, k === 'ollama' ? ollamaDesc() : desc)));
-        b.addEventListener('click', () => { sel = k; test = null; draw(); o.onPick?.(sel, d); });
-        return b;
+        b.addEventListener('click', () => { sel = k; test = null; draw(); box.querySelector('[role="radio"][aria-checked="true"]')?.focus({ preventScroll: true }); o.onPick?.(sel, d); });
+        if (sel !== k) return b;
+        // 细项（下载哪个模型、填地址）放在选中的那一张里（D190），不再排在三张后面
+        const inner = optionBody(k);
+        return inner ? h('div', { class: 'set-optw' }, b, h('div', { class: 'set-optb' }, inner)) : b;
       }));
       cards.addEventListener('keydown', (e) => {
+        // 细项里的输入框、按钮照常用方向键
+        if (e.target?.getAttribute?.('role') !== 'radio') return;
         if (!['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft'].includes(e.key)) return;
         e.preventDefault();
         const i = OPTS.findIndex(([k]) => k === sel);
         const j = (i + (e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : OPTS.length - 1)) % OPTS.length;
         sel = OPTS[j][0]; draw(); box.querySelector('[aria-checked="true"]')?.focus(); o.onPick?.(sel, d);
       });
-      const body = sel === 'ollama' ? tierRows() : sel === 'external' ? externalForm()
-        : !o.wizard && d.mode !== 'none' ? h('div', { class: 'set-acts' }, btn('用这个', { size: 'sm', kind: 'primary', disabled: ro, onclick: () => save({ mode: 'none' }) })) : null;
-      R.clear(box, cards, body ? h('div', { class: 'set-gap-s' }, body) : null);
+      R.clear(box, cards);
     }
     load();
     box.stop = () => clearTimeout(pollT);
@@ -367,7 +394,7 @@ Rugu.settingsParts = function settingsParts(R) {
     return out;
   }
 
-  return { llmBlock, embedBlock, bridgeBlock, defaultChoice, pairText, providerName, verdictText, embedErr, toastWarn };
+  return { llmBlock, embedBlock, bridgeBlock, defaultChoice, pairText, providerName, verdictText, embedErr, toastWarn, draftChanges, packGroups };
 };
 
 Rugu.define('settings', (R) => {
@@ -375,7 +402,7 @@ Rugu.define('settings', (R) => {
   const P = Rugu.settingsParts(R);
 
   const SUB_DESC = { basic: '她是谁、记不记、原话留多久。', models: '后台整理用的模型，和她怎么想起以前的事。', connect: '她从哪儿听到大家说话。', cost: '后台整理花的是你在 DSH 里那个服务商的余额，有上限。',
-    backup: '每天夜里自动备份；硬盘坏了也找得回来。', diag: '她没反应、记不住的时候，先来这里看。', about: '' };
+    backup: '每天夜里自动备份；硬盘坏了也找得回来。', records: '把她记得的事变成文字：改完再导回来，或者把以前的聊天变成她的记忆。', diag: '她没反应、记不住的时候，先来这里看。', about: '' };
   const RET = { '1y': '1 年', '2y': '2 年', '5y': '5 年', forever: '永久' };
   /** 用途的说法（设计说明第 7 节的对照表）。 */
   const USE = { glance: '听到时的快速判断', extract: '整理成记忆', sleep: '夜里整理', summary: '小结', appraise: '说话前的细看', review: '发出前的检查', rewrite: '读懂问题', perceive: '看图片和视频', test: '试一下（后台模型）' };
@@ -416,7 +443,7 @@ Rugu.define('settings', (R) => {
     if (R.route() !== route) return;
     if (head) { drawNav(head.dots); R.clear(headBox, topNotice(head)); }
     const ctx = { head, route, reload: () => render(el, R.route()), canWrite: head ? head.canWrite !== false : true, readOnly: !!head?.store?.readOnly };
-    const fn = { basic, models, connect, cost, backup, diag, about }[sub];
+    const fn = { basic, models, connect, cost, backup, records, diag, about }[sub];
     try { await fn(body, ctx); } catch (e) { if (R.route() === route) R.clear(body, R.errorBox(e, ctx.reload)); }
   }
   /** 设置页顶上的一条提示：还没套用的配置改动、配置文件读不了、记忆库只读。 */
@@ -428,8 +455,10 @@ Rugu.define('settings', (R) => {
     }
     if (hd.loadError) out.push(note('bad', `配置文件读不了（${hd.loadError}）：现在用的是默认设置，这里的设置都改不了。先修好配置文件（「关于 · 数据在哪儿」里有它的位置）。`));
     else if (hd.canWrite === false) out.push(note('warn', '这里只能看：宿主没给写配置的接口。'));
-    if (hd.store?.readOnly) out.push(note('bad', hd.store.newer ? '记忆库现在是只读的：数据的版本比插件新，可能是插件被换回了旧版本。装回新版本就好。备份、恢复这些先改不了。' : '记忆库现在是只读的：备份、恢复这些先改不了。', R.link('看诊断', 'settings/diag')));
-    else if (hd.store?.error) out.push(note('bad', '记忆库读不出来。', R.link('看诊断', 'settings/diag')));
+    // 已经在诊断页了就不再放「看诊断」
+    const toDiag = R.route()?.sub === 'diag' ? null : R.link('看诊断', 'settings/diag');
+    if (hd.store?.readOnly) out.push(note('bad', hd.store.newer ? '记忆库现在是只读的：数据的版本比插件新，可能是插件被换回了旧版本。装回新版本就好。备份、恢复这些先改不了。' : '记忆库现在是只读的：备份、恢复这些先改不了。', toDiag));
+    else if (hd.store?.error) out.push(note('bad', '记忆库读不出来。', toDiag));
     return out.length ? h('div', { class: 'set-notices' }, out) : null;
   }
   async function applyPending() {
@@ -473,15 +502,27 @@ Rugu.define('settings', (R) => {
     if (ro) box.querySelectorAll('.seg button').forEach((b) => { b.disabled = true; });
   }
 
+  // 「她是谁」没保存的改动（D189）：边打边留在这个标签页的 sessionStorage 里，切到别的页、关掉设置面板再回来都还在；保存或者「不要了」才清掉
+  const DRAFT_KEY = 'rugu:persona-draft';
+  const readDraft = () => { try { const d = JSON.parse(window.sessionStorage.getItem(DRAFT_KEY) ?? 'null'); return d && typeof d === 'object' ? d : null; } catch { return null; } };
+  const writeDraft = (d) => { try { if (d) window.sessionStorage.setItem(DRAFT_KEY, JSON.stringify(d)); else window.sessionStorage.removeItem(DRAFT_KEY); } catch { /* 存不了就只在这一页里留着 */ } };
+
   function whoSection(w, ro) {
-    const f = { principalLabel: w.principalLabel ?? '', selfNames: (w.selfNames ?? []).join('、'), presetName: w.presetName ?? '', personaPrefix: w.personaPrefix ?? '' };
-    const orig = { ...f };
+    const orig = { principalLabel: w.principalLabel ?? '', selfNames: (w.selfNames ?? []).join('、'), presetName: w.presetName ?? '', personaPrefix: w.personaPrefix ?? '' };
+    const kept = ro ? null : P.draftChanges(readDraft(), orig);
+    const f = { ...orig, ...kept };
+    const els = {};
     const save = btn('保存', { kind: 'primary', disabled: true });
+    const bar = h('div', { class: 'set-savebar' });
+    const keptBox = h('div', { class: 'set-kept' });
+    const dirty = () => P.draftChanges(f, orig);
+    const refresh = () => { const d = ro ? null : dirty(); save.disabled = !d; bar.classList.toggle('dirty', !!d); if (!d) R.clear(keptBox); if (!ro) writeDraft(d); };
     const field = (k, label, opts = {}) => {
       const el = opts.area ? h('textarea', { class: 'textarea', id: `set-${k}`, rows: 4, maxlength: String(w.prefixMax ?? 2000), disabled: ro, placeholder: opts.ph ?? '' }) : h('input', { class: 'input', id: `set-${k}`, disabled: ro, placeholder: opts.ph ?? '', maxlength: opts.max ? String(opts.max) : null });
       el.value = f[k];
+      els[k] = el;
       const counter = opts.area ? h('span', { class: 'set-count' }) : null;
-      const sync = () => { f[k] = el.value; save.disabled = ro || Object.keys(f).every((x) => f[x] === orig[x]); if (counter) counter.textContent = `${[...el.value.trim()].length} / ${w.prefixMax ?? 2000} 字`; };
+      const sync = () => { f[k] = el.value; refresh(); if (counter) counter.textContent = `${[...el.value.trim()].length} / ${w.prefixMax ?? 2000} 字`; };
       el.addEventListener('input', sync);
       sync();
       return h('div', { class: 'field' }, h('label', { for: `set-${k}` }, label), el, opts.hint || counter ? h('div', { class: 'fhint set-fhint' }, h('span', null, opts.hint ?? ''), counter) : null);
@@ -490,16 +531,27 @@ Rugu.define('settings', (R) => {
       const body = {};
       for (const k of Object.keys(f)) if (f[k] !== orig[k]) body[k] = k === 'selfNames' ? f[k] : f[k].trim();
       save.disabled = true;
-      try { const r = await R.api.act('persona.save', body); toastWarn(r); Object.assign(orig, f); ok('已保存，马上生效'); } catch (e) { fail(e); save.disabled = false; }
+      try { const r = await R.api.act('persona.save', body); toastWarn(r); Object.assign(orig, f); refresh(); ok('已保存，马上生效'); } catch (e) { fail(e); save.disabled = false; }
     });
+    // 没保存就去了别的页：说一声，草稿留着
+    stops.push(() => {
+      const r = R.route();
+      if (ro || !dirty() || (r?.dest === 'settings' && r.sub === 'basic')) return;
+      R.toast('「她是谁」改了还没保存，草稿留着', { undo: () => R.go('settings/basic'), undoLabel: '回去保存' });
+    });
+    if (kept) {
+      R.add(keptBox, note('info', '上次改了没保存的内容放回来了。点「保存」才生效。', btn('不要了', { size: 'sm', kind: 'ghost', onclick: () => {
+        for (const k of Object.keys(els)) { els[k].value = orig[k]; els[k].dispatchEvent(new Event('input')); }
+      } })));
+    }
     const preset = w.preset;
-    return section('她是谁', null,
+    return section('她是谁', null, keptBox,
       field('principalLabel', '她怎么称呼你', { ph: `默认「${w.principalDefault ?? '主人'}」`, max: 20 }),
       field('selfNames', '她的名字和昵称', { ph: '可以不填', hint: '在 QQ 里有人叫这些名字时，她知道是在叫她。多个用逗号或顿号隔开。' }),
       field('presetName', '她在 DSH「Agent 预设」里叫什么', { ph: `默认「${w.presetDefault ?? '人设聊天'}」`, max: 40, hint: '在 DSH 新建任务时，要在「Agent 预设」里选这个名字，才算在和她聊。' }),
       field('personaPrefix', '人设开头', { area: true, ph: '比如：我是她，是你的朋友。平时话不多，喜欢听大家聊天。空着就用 DSH 标准模式自带的开头。' }),
       h('p', { class: 'fhint set-after' }, '人设开头是 DSH 桌面里和她聊天时的开场设定：她对自己的认识，一两段就够。QQ 那边的人设写在 dsh-qq 桥接自己的预设里，两边要保持一致——改了这里，记得也去桥接里改。'),
-      h('div', { class: 'set-savebar' }, save, h('span', { class: 'fhint' }, '保存后马上生效：称呼和名字下一条消息起用；预设的名字和人设开头马上在 DSH 新建任务里更新，已经开着的对话不变，新建的对话用新的。')),
+      R.add(bar, save, h('span', { class: 'fhint' }, '保存后马上生效：称呼和名字下一条消息起用；预设的名字和人设开头马上在 DSH 新建任务里更新，已经开着的对话不变，新建的对话用新的。')),
       preset && (!preset.registered || preset.broken) ? h('div', { class: 'set-gap-s' }, note('warn', `「${w.presetName || w.presetDefault || '人设聊天'}」现在不在 DSH 新建任务的列表里，改了名字也看不到。到「诊断」看看为什么。`, R.link('看诊断', 'settings/diag'))) : null);
   }
 
@@ -666,6 +718,31 @@ Rugu.define('settings', (R) => {
     return h('a', { class: 'link', href, target: '_blank', rel: 'noopener noreferrer' }, label, icon('link', 14));
   }
 
+  /**
+   * 每天一根的小柱状图（D190）：下面一行字平时写最高的是哪天，点一根（或者移到上面）写那天的数；两头标日期。手机上也看得到。
+   * @param {{day: string, today?: boolean, calls?: number}[]} days @param {(x: any) => number} valueOf @param {(n: number) => string} show
+   */
+  function sparkline(days, valueOf, show) {
+    const md = (x) => { const [, m, dd] = String(x.day).split('-').map(Number); return m && dd ? `${m}/${dd}` : String(x.day); };
+    const max = Math.max(0.0001, ...days.map(valueOf));
+    const top = days.reduce((a, x) => (valueOf(x) > valueOf(a) ? x : a), days[0]);
+    const line = (x) => `${x.today ? '今天' : md(x)}　${show(valueOf(x))}${x.calls != null ? ` · 调用 ${x.calls} 次` : ''}`;
+    const rest = valueOf(top) > 0 ? `最高 ${line(top)}` : '这些天没有花费';
+    const cap = h('div', { class: 's set-sparkcap', role: 'status' }, rest);
+    let picked = null;
+    const say = (x) => { R.clear(cap, x ? line(x) : picked ? line(picked) : rest); };
+    const bars = days.map((x) => {
+      const b = h('button', { type: 'button', class: x.today ? 'today' : '', 'aria-label': line(x), 'aria-pressed': 'false',
+        onclick: () => { picked = picked === x ? null : x; bars.forEach((y, i) => y.setAttribute('aria-pressed', String(days[i] === picked))); say(null); } },
+      h('i', { style: { height: `${Math.max(4, (valueOf(x) / max) * 100)}%` } }));
+      b.addEventListener('mouseenter', () => say(x));
+      b.addEventListener('mouseleave', () => say(null));
+      return b;
+    });
+    return [h('div', { class: 'set-spark', role: 'group', 'aria-label': `最近 ${days.length} 天每天的后台花费` }, bars),
+      days.length > 1 ? h('div', { class: 'set-sparkx', 'aria-hidden': 'true' }, h('span', null, md(days[0])), h('span', null, days.at(-1).today ? '今天' : md(days.at(-1)))) : null, cap];
+  }
+
   // ════════════════════════════════════════════════════════════════════
   // 花费
   // ════════════════════════════════════════════════════════════════════
@@ -705,14 +782,13 @@ Rugu.define('settings', (R) => {
     const today = bud?.today ?? {};
     const recent = bud?.recent?.days ?? [];
     const last15 = recent.slice(-15);
-    const max = Math.max(0.0001, ...last15.map((x) => x.bgYuan ?? 0));
     const sum15 = last15.reduce((a, x) => a + (x.bgYuan ?? 0), 0);
     const daysLeft = bud?.balance?.known && typeof bud.balance.days === 'number' ? Math.max(0, Math.floor(bud.balance.days)) : bud?.balance?.days === 'inf' ? 'inf' : null;
     const figs = bud ? h('div', { class: 'set-figs' },
       h('div', { class: 'set-fig' }, h('div', { class: 'k' }, '今天'), h('div', { class: 'v' }, known ? money(today.bgYuan ?? 0) : `${today.calls ?? 0} 次`),
         h('div', { class: 's' }, known ? (today.mainYuan > 0 ? `她的聊天本身花了 ${money(today.mainYuan)}，后台相当于它的 ${fmt.pct(bud.ratioToMain)}` : today.calls ? `后台调用了 ${today.calls} 次` : '今天还没调用过') : '不知道这个模型的价目，只记用量')),
       h('div', { class: 'set-fig' }, h('div', { class: 'k' }, `最近 ${last15.length || 15} 天`), h('div', { class: 'v' }, known ? money(sum15) : `${last15.reduce((a, x) => a + (x.calls ?? 0), 0)} 次`),
-        h('div', { class: 'set-spark', role: 'img', 'aria-label': `最近 ${last15.length} 天每天的后台花费` }, last15.map((x) => h('i', { class: x.today ? 'today' : '', style: { height: `${Math.max(4, ((x.bgYuan ?? 0) / max) * 100)}%` }, title: `${x.day}：${money(x.bgYuan ?? 0)}` }))),
+        last15.length ? sparkline(last15, known ? (x) => x.bgYuan ?? 0 : (x) => x.calls ?? 0, known ? money : (n) => `${n} 次`) : null,
         h('div', { class: 's' }, bud.paused ? '余额快用完了，后台整理先停了' : daysLeft === 'inf' ? '余额还够很久' : daysLeft != null ? `余额还够约 ${daysLeft} 天` : ''))) : note('warn', R.errorText({ code: d.budget?.error }, 'read'));
     R.clear(box,
       section('档位', t.custom ? `现在是自定义（以「${PRESET[bc?.preset] ?? '平衡'}」为基础）` : null, cards, reserveLine,
@@ -854,13 +930,16 @@ Rugu.define('settings', (R) => {
     let filter = '';
     let showAll = false;
     const listBox = h('div', { class: 'set-packs' });
+    let newest = null;
     // 筛选：按种类；导入的单独一档（D180）
     const keyOf = (b) => (b.location === 'imported' ? 'imported' : b.kind);
     const keys = [...new Set(packs.map(keyOf))];
     const drawList = () => {
-      const xs = packs.filter((b) => !filter || keyOf(b) === filter);
+      const xs = P.packGroups(packs.filter((b) => !filter || keyOf(b) === filter));
       const shown = showAll ? xs : xs.slice(0, 8);
-      R.clear(listBox, xs.length ? list(shown.map((b) => packRow(b, ctx, ro))) : R.empty({ ic: 'archive', title: '还没有备份',
+      // 最近一份验证过的：换电脑、留底就用它，「下载」直接摆出来
+      newest = xs.find((g) => g[0].verifyStatus === 'ok' && g[0].location !== 'imported') ?? null;
+      R.clear(listBox, xs.length ? list(shown.map((g) => packRow(g, ctx, ro, g === newest))) : R.empty({ ic: 'archive', title: '还没有备份',
         text: '每天夜里 04:30 会自动备份一次。现在也可以手动备一份；别的电脑上的备份，点「导入备份包…」拿进来。' }),
         xs.length > 8 ? h('div', { class: 'set-acts' }, btn(showAll ? '只看最近 8 份' : `显示全部 ${xs.length} 份`, { size: 'sm', kind: 'ghost', onclick: () => { showAll = !showAll; drawList(); } })) : null);
     };
@@ -880,18 +959,29 @@ Rugu.define('settings', (R) => {
     }, '备份的种类') : null;
     R.clear(box,
       h('div', { class: 'set-status' }, h('div', { class: 'ftext' }, h('div', { class: 'ftitle' }, headLine), h('div', { class: 'fhint' }, hint)), h('div', { class: 'set-status-acts' }, importBtn, nowBtn)),
-      h('p', { class: 'fhint set-gap-s' }, '换电脑、出了问题要恢复，用的都是备份包：在下面的列表里「下载备份包」，到新电脑上点「导入备份包…」，再选「整体恢复」。'),
+      h('p', { class: 'fhint set-gap-s' }, '换电脑、出了问题要恢复，用的都是备份包：在下面的列表里点「下载」，到新电脑上点「导入备份包…」，再选「整体恢复」。'),
       o?.lowDisk ? h('div', { class: 'set-gap-s' }, note('bad', `备份所在的盘快满了${o.diskFreeGb != null ? `（还剩 ${o.diskFreeGb} GB）` : ''}：清一清，或者设一个异地目录。`)) : null,
-      failed.length ? h('div', { class: 'set-gap-s' }, note('warn', `有 ${failed.length} 份备份没通过验证（${failed.slice(0, 2).map((b) => `${fmt.day(b.createdAt)} 的${PACK_KIND[b.kind] ?? ''}`).join('、')}）。新的备份正常的话一般不用管；连着几天都这样再来看。`)) : null,
+      failed.length ? h('div', { class: 'set-gap-s' }, failedNote(d.trouble, failed)) : null,
       o?.gaps?.length ? h('div', { class: 'set-gap-s' }, note('warn', `恢复后有 ${o.gaps.length} 段经历补不回来。遇到相关的话题时，她会像人记不清一样说「好像有点印象」。`)) : null,
       ro ? h('div', { class: 'set-gap-s' }, note('info', '记忆库只读的时候，备份、导入、恢复都先做不了。')) : null,
       section('存在哪儿', null, whereBlock(d, o, ro, ctx)),
-      section('备份包', d.packs?.total ? `${d.packs.total} 份` : null, keySeg, h('div', { class: 'set-gap-s' }, listBox)),
-      section('记忆的文字版', null, textBlock(d, ro, ctx)),
+      section('备份包', packs.length ? `${P.packGroups(packs).length} 份` : null, keySeg, h('div', { class: 'set-gap-s' }, listBox)),
       h('div', { class: 'set-more set-folds' },
         more('加密和恢复码', encryptBlock(o, ro, ctx)),
-        more('恢复演练', drillBlock(d.drills)),
-        more('给人看的完整记录（不能用来恢复）', exportBlock(d, o, ro, dirs))));
+        more('恢复演练', drillBlock(d.drills))),
+      h('p', { class: 'fhint set-after' }, '想把记忆导出成文字、改一改再导回来，或者导入以前的聊天，在', R.link('导入导出', 'settings/records', { arrow: false }), '里。'));
+  }
+  // ════════════════════════════════════════════════════════════════════
+  // 导入导出（D190：原来挤在「备份」里的「记忆的文字版」和「给人看的完整记录」）
+  // ════════════════════════════════════════════════════════════════════
+  async function records(box, ctx) {
+    const d = await R.api.get('backups');
+    const ro = ctx.readOnly;
+    const o = d.overview && !d.overview.error ? d.overview : null;
+    R.clear(box, ro ? note('info', '记忆库只读的时候，导入、导出都先做不了。') : null,
+      section(null, null, textBlock(d, ro, ctx)),
+      h('div', { class: 'set-more set-folds' }, more('给人看的完整记录（不能用来恢复）', exportBlock(d, o, ro, d.dirs ?? null))),
+      h('p', { class: 'fhint set-after' }, '换电脑、出了问题要恢复，用的是备份，不是这里：', R.link('去备份', 'settings/backup', { arrow: false }), '。'));
   }
   const bytes = (n) => (n == null ? '—' : n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`);
   /** 页面开在别的设备上时，「在文件夹中显示」打开的是跑 DSH 的那台电脑上的窗口（D180）。 */
@@ -906,6 +996,16 @@ Rugu.define('settings', (R) => {
   function pathLine(label, p, where, { withReveal = false } = {}) {
     return h('div', { class: 'set-path set-path-acts' }, label ? h('span', { class: 'muted' }, label) : null, p ? mono(p) : h('span', { class: 'muted' }, '还没有定下来'),
       p ? h('span', { class: 'set-path-btns' }, withReveal ? revealBtn(where, { label: '', kind: 'ghost' }) : null, btn('', { size: 'sm', kind: 'ghost', ic: 'copy', title: '复制路径', onclick: () => copyText(p, '已复制路径') })) : null);
+  }
+  /** 没通过验证的备份：轻重和首页用同一个判断（views.js 的 backupTrouble，D189）。 */
+  function failedNote(trouble, all) {
+    // 本机和异地是同一份的两个副本，只数本机的
+    const local = all.filter((b) => b.location === 'local');
+    const failed = local.length ? local : all;
+    const which = `${failed.slice(0, 2).map((b) => `${fmt.day(b.createdAt)} 的${PACK_KIND[b.kind] ?? '包'}`).join('、')}${failed.length > 2 ? '等' : ''}`;
+    if (trouble === 'bad') return note('bad', `最近的备份都没通过验证（${which}）。看看备份所在的盘是不是满了、坏了，再点「立即备份」试一次。`);
+    if (trouble === 'warn') return note('warn', `最近一份没通过验证（${which}）。今晚会再备一份；不放心就现在点「立即备份」。`);
+    return note('info', `有 ${failed.length} 份以前的备份没通过验证（${which}），后来的备份是好的，不用管。`);
   }
   const KEEP = [['daily', '日包'], ['weekly', '周包'], ['monthly', '月包'], ['preOp', '操作前快照']];
   /** 「存在哪儿」：本机、异地两个位置，每天自动备份、各留几份（D180）。 */
@@ -959,11 +1059,14 @@ Rugu.define('settings', (R) => {
       body: [h('p', null, '超出的最旧的那几份会在夜里自动删掉（只删验证过的，没通过验证的留着给你看）。手动备份和导入的不算在里面，也不会自动删。'), h('div', { class: 'set-keep' }, rows)],
       actions: [btn('取消', { onclick: () => layer.close() }), save] });
   }
-  function packRow(b, ctx, ro) {
+  /** 一份备份一行（D190）：本机的和它的异地副本合成一行，操作都针对本机那份；异地那份的放在菜单下半截。primary：直接露出「下载」。 */
+  function packRow(group, ctx, ro, primary = false) {
+    const [b, ...copies] = group;
     const bad = b.verifyStatus === 'failed';
     const imported = b.location === 'imported';
     const st = bad ? status('验证没通过', 'bad') : b.verifyStatus === 'ok' ? status('验证过', 'ok') : status(b.encrypted && imported ? '要恢复码' : '待验证', 'dim');
-    const items = () => [
+    const badCopy = copies.some((c) => c.verifyStatus === 'failed');
+    const itemsOf = (b, bad) => [
       { label: '在文件夹中显示', ic: 'folder', onSelect: () => revealIt({ id: b.id }) },
       { label: '下载备份包（换电脑用）', ic: 'download', onSelect: async () => { try { await R.api.download({ id: b.id }); } catch (e) { fail(e); } } },
       { sep: true },
@@ -974,10 +1077,11 @@ Rugu.define('settings', (R) => {
       b.removable ? { sep: true } : null,
       b.removable ? { label: '删除这份…', ic: 'trash', danger: true, disabled: ro, onSelect: () => removePack(b, ctx) } : null,
     ].filter(Boolean);
-    const where = imported ? '导入的' : b.location === 'offsite' ? '异地' : '本机';
+    const items = () => [...itemsOf(b, bad), ...copies.flatMap((c) => [{ sep: true }, { header: `${c.location === 'offsite' ? '异地' : '另一处'}的那份` }, ...itemsOf(c, c.verifyStatus === 'failed').filter((x) => !x.sep)])];
+    const where = imported ? '导入的' : b.location === 'offsite' ? '只有异地的' : copies.length ? '本机和异地都有' : '只在本机';
     return row({ lead: h('span', { class: 'lead sm' }, icon(imported ? 'upload' : b.encrypted ? 'lock' : 'archive', 16)), title: `${PACK_KIND[b.kind] ?? b.kind} · ${fmt.when(b.createdAt)}`, strong: true,
-      cls: bad ? 'set-bad' : '', meta: metaLine(where, bytes(b.size), b.encrypted ? '加密' : null, b.reason ? PREOP[String(b.reason).replace(/-v\d+$/, '')] ?? null : null, bad ? '这份不能拿来恢复' : null),
-      trail: [st, R.moreButton(items, '这份备份的操作')] });
+      cls: `set-packrow${bad ? ' set-bad' : ''}`, meta: metaLine(where, bytes(b.size), b.encrypted ? '加密' : null, badCopy && !bad ? '异地那份没通过验证' : null, b.reason ? PREOP[String(b.reason).replace(/-v\d+$/, '')] ?? null : null, bad ? '这份不能拿来恢复' : null),
+      trail: [st, primary ? btn('下载', { size: 'sm', ic: 'download', title: '下载备份包（换电脑用）', onclick: async () => { try { await R.api.download({ id: b.id }); } catch (e) { fail(e); } } }) : null, R.moreButton(items, '这份备份的操作')] });
   }
   /** 验证一份包；加密的包本机没有钥匙时问恢复码再验（D180）。返回 {ok, code}。 */
   async function verify(b, ctx, code = '') {
@@ -1111,7 +1215,7 @@ Rugu.define('settings', (R) => {
     R.clear(stage, drop);
 
     async function upload(f) {
-      if (!/\.pmpack$/i.test(f.name)) { R.toast(/\.(jsonl|json|txt)$/i.test(f.name) ? '这是文字的记录，不是备份包：在「记忆的文字版」里用「导入记忆…」' : '要选 .pmpack 结尾的备份包文件', { tone: 'bad' }); return; }
+      if (!/\.pmpack$/i.test(f.name)) { R.toast(/\.(jsonl|json|txt)$/i.test(f.name) ? '这是文字的记录，不是备份包：到「导入导出」里用「导入记忆…」' : '要选 .pmpack 结尾的备份包文件', { tone: 'bad' }); return; }
       const ac = new AbortController();
       const bar = h('i');
       const pct = h('span', { class: 'muted' }, '准备上传…');
@@ -1305,7 +1409,7 @@ ${RECORD_EXAMPLE}
     const closeBtn = btn('关闭', { onclick: () => layer.close() });
     const layer = R.dialog({ title: '导入记忆',
       body: [h('p', null, '选一个一行一条的记录文件：「导出成能编辑的记录」改过的，或者让 AI 从以前的聊天里整理出来的。先看预览，确认以后才导入。'),
-        stage, h('p', { class: 'fhint' }, '格式不清楚？', h('a', { href: '#', onclick: (e) => { e.preventDefault(); formatDialog(); } }, '看格式说明'), '。备份包（.pmpack）不在这里导，用上面的「导入备份包…」。')],
+        stage, h('p', { class: 'fhint' }, '格式不清楚？', R.link('看格式说明', () => formatDialog(), { arrow: false }), '。备份包（.pmpack）不在这里导，到「备份」里点「导入备份包…」。')],
       actions: [closeBtn],
       onClose: () => {
         if (ctl) ctl.abort();
@@ -1565,6 +1669,7 @@ ${RECORD_EXAMPLE}
       h('p', { class: 'set-lede' }, '让 DSH 里的她像一个真实存在的人：在 QQ、DSH 桌面和别的入口听到的、说过的，都进同一份记忆，回话前像人一样自己想起来，再判断在这里能不能说。'),
       h('div', { class: 'set-acts' }, d.links?.issues ? h('a', { class: 'btn btn-secondary', href: d.links.issues, target: '_blank', rel: 'noopener noreferrer' }, icon('link', 16), '反馈问题') : null),
       h('p', { class: 'fhint' }, '检查更新：在 DSH 侧边栏的「插件」页里看有没有新版本、一键更新。'),
+      section(`${R.NEWS.v} 改了什么`, null, h('ul', { class: 'set-ul set-news' }, R.NEWS.items.map((t) => h('li', null, t))), R.link('升级、退回以前的版本要注意什么', 'help?open=upgrade')),
       section('数据在哪儿、会发给谁', null, h('div', { class: 'set-facts' },
         fact('archive', '记忆存在你自己的电脑上', '只有你能打开这个页面。', h('div', { class: 'set-paths' }, pathRow('数据目录', d.dataDir, 'data'), pathRow('配置文件', d.configFile, 'config'))),
         fact('cpu', '后台整理会把聊天片段发给模型的服务商', `为了把聊天整理成记忆，后台会把一段段聊天（包括群友说的话）发给你在「模型」里选的服务商（现在是 ${llmName}），花那个服务商的余额，有上限。`),

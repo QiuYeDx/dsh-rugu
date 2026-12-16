@@ -280,12 +280,19 @@ test('预览分步向导：wizardPreviewDraft 预置 ack，配合 wiz-step 场�
   assert.deepEqual(host.setup.draft(), { ack: true, step: 3 });
 });
 
-test('向导：检测不到 Ollama 时想起来的方式默认「先不用」（乙2）；草稿里记的优先；设置页照现在配的', () => {
+/** 在 node 里加载 base.js + settings.js（加载时只定义东西，不碰 DOM）。 */
+function loadSettingsCtx() {
   const ctx = { console, URLSearchParams, setTimeout, clearTimeout };
   ctx.window = ctx;
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(new URL('../../src/admin/ui/base.js', import.meta.url), 'utf8'), ctx);
   vm.runInContext(fs.readFileSync(new URL('../../src/admin/ui/settings.js', import.meta.url), 'utf8'), ctx);
+  return ctx;
+}
+const loadSettingsParts = () => { const ctx = loadSettingsCtx(); return ctx.Rugu.settingsParts(ctx.Rugu); };
+
+test('向导：检测不到 Ollama 时想起来的方式默认「先不用」（乙2）；草稿里记的优先；设置页照现在配的', () => {
+  const ctx = loadSettingsCtx();
   const P = ctx.Rugu.settingsParts(ctx.Rugu);
   const noOllama = { mode: 'ollama', ollama: { reachable: false } };
   const withOllama = { mode: 'ollama', ollama: { reachable: true } };
@@ -321,4 +328,39 @@ test('设置的每个视图都给得出来（正常、空、出错几种假数�
   const diag = (await setup({ scenario: 'qqgen1' }).view('setDiag')).body.data.checkup;
   assert.equal(diag.find((x) => x.key === 'qq').state, 'bad');
   assert.equal((await setup({ scenario: 'llmoff' }).view('setDiag')).body.data.checkup.find((x) => x.key === 'llm').state, 'dim');
+});
+
+test('「她是谁」的草稿（D189）：只留和已保存的不一样的几项；改回原样、没有草稿、坏的草稿都算没有', () => {
+  const parts = loadSettingsParts();
+  const orig = { principalLabel: '主人', selfNames: '云云', personaPrefix: '' };
+  const d = (x) => { const r = parts.draftChanges(x, orig); return r && JSON.parse(JSON.stringify(r)); };
+  assert.deepEqual(d({ ...orig, personaPrefix: '我是云云' }), { personaPrefix: '我是云云' });
+  assert.deepEqual(d({ selfNames: '' }), { selfNames: '' }, '清空也是改动');
+  assert.equal(d({ ...orig }), null);
+  assert.equal(d(null), null);
+  assert.equal(d({ personaPrefix: 5, other: 'x' }), null, '不认识的键、不是文字的不要');
+});
+
+test('设置的提醒点（D189）：自检有没通过的项，「诊断」亮点；坏过一份但后来有好的，「备份」不亮', async () => {
+  const dots = async (patch, scenario) => {
+    const s = setup(scenario ? { scenario } : {});
+    patch?.(s);
+    return (await s.view('setHead')).body.data.dots;
+  };
+  const st0 = setup().host.status;
+  assert.equal(typeof st0, 'function');
+  const withFails = (n) => (s) => { const f = s.host.status; s.host.status = async () => ({ ...(await f()), selfCheck: { at: 1, level: n ? 'fail' : 'ok', fails: n, warns: 0 } }); };
+  assert.equal((await dots(withFails(0))).diag, false);
+  assert.equal((await dots(withFails(1))).diag, true);
+  assert.equal((await dots()).backup, false);
+  const bad = (s) => { const o = s.pm.admin.backup.overview; s.pm.admin.backup.overview = () => ({ ...o(), failed: 3, failedSinceOk: 2 }); };
+  assert.equal((await dots(bad)).backup, true);
+});
+
+test('备份按份合并（D190）：本机的和异地副本算一份、本机在前；不同时间、不同种类、导入的各算各的', () => {
+  const { packGroups } = loadSettingsParts();
+  const b = (id, kind, createdAt, location) => ({ id, kind, createdAt, location });
+  const g = packGroups([b(2, 'daily', 9, 'offsite'), b(1, 'daily', 9, 'local'), b(3, 'weekly', 9, 'local'), b(4, 'daily', 8, 'local'), b(5, 'daily', 9, 'imported'), b(6, 'daily', 9, 'imported')]);
+  assert.deepEqual(JSON.parse(JSON.stringify(g)).map((x) => x.map((y) => y.id)), [[1, 2], [3], [4], [5], [6]]);
+  assert.equal(packGroups(null).length, 0);
 });

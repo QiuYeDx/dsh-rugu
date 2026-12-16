@@ -126,7 +126,7 @@ svg.i { flex: none; display: block; fill: none; stroke: currentColor; stroke-wid
 
 /* ── 顶部：品牌 + 主导航 ───────────────────────────────────────────────── */
 .top { position: sticky; top: 0; z-index: 30; padding: 8px 12px 0; background: transparent; border: 0; pointer-events: none; }
-.top-in { pointer-events: auto; max-width: 1080px; margin: 0 auto; padding: 0 20px 0 24px; display: flex; align-items: center; gap: 24px; height: 56px;
+.top-in { pointer-events: auto; max-width: 1080px; margin: 0 auto; padding: 0 20px 0 19px; display: flex; align-items: center; gap: 24px; height: 56px;
   border-radius: var(--radius-xl); border: 1px solid transparent; background: transparent; box-shadow: none;
   transition: background var(--duration-fast), border-color var(--duration-fast), box-shadow var(--duration-fast), backdrop-filter var(--duration-fast); }
 .top.scrolled .top-in { background: var(--material); border-color: color-mix(in oklab, var(--border) 72%, transparent);
@@ -156,7 +156,8 @@ svg.i { flex: none; display: block; fill: none; stroke: currentColor; stroke-wid
 .ph .seg { margin-top: 20px; }
 .sec { margin-top: 48px; }
 .sec:first-child, .ph + .sec { margin-top: 0; }
-.narrow { max-width: 760px; }
+/* 以前有几段只有 760 宽，切分段时右边缘会跳（D190）：都用整宽，长文字各自限制行长 */
+.narrow { max-width: none; }
 .sh { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
 .sh h2 { font-size: 17px; line-height: 24px; font-weight: 600; letter-spacing: 0.01em; }
 .sh .aside { font-size: 13px; color: var(--muted-foreground); }
@@ -220,7 +221,7 @@ svg.i { flex: none; display: block; fill: none; stroke: currentColor; stroke-wid
 @media (hover: hover) and (pointer: fine) { .snav button:hover { color: var(--foreground); background: var(--hover); } }
 .snav button[aria-current="true"] { background: var(--secondary); color: var(--foreground); }
 .snav button .dotw { margin-left: auto; width: 6px; height: 6px; border-radius: 50%; background: var(--warning); }
-.scontent { max-width: 680px; min-width: 0; }
+.scontent { min-width: 0; }
 .scontent .ph { margin-bottom: 32px; }
 
 /* ── 列表行（全页唯一一种） ──────────────────────────────────────────── */
@@ -285,8 +286,13 @@ svg.i { flex: none; display: block; fill: none; stroke: currentColor; stroke-wid
 .input:hover, .textarea:hover { border-color: color-mix(in oklab, var(--foreground) 20%, transparent); }
 .input:focus-visible, .textarea:focus-visible { outline: 2px solid var(--ring); outline-offset: 0; border-color: transparent; }
 .input::placeholder, .textarea::placeholder { color: var(--muted-foreground); }
+/* 系统的下拉画成页面自己的样子；箭头用两段渐变拼（不引外部资源，颜色跟着主题走） */
+select.input { appearance: none; -webkit-appearance: none; padding-right: 34px; cursor: pointer; text-overflow: ellipsis; background-repeat: no-repeat;
+  background-image: linear-gradient(45deg, transparent 50%, var(--muted-foreground) 50%, var(--muted-foreground) 72%, transparent 72%), linear-gradient(-45deg, transparent 50%, var(--muted-foreground) 50%, var(--muted-foreground) 72%, transparent 72%);
+  background-size: 6px 6px; background-position: right 18px center, right 13px center; }
+select.input option { background: var(--popover); color: var(--foreground); }
 .field + .field { margin-top: 20px; }
-.field label { display: block; font-size: 14px; font-weight: 500; margin-bottom: 6px; }
+.field label:not(.cbox) { display: block; font-size: 14px; font-weight: 500; margin-bottom: 6px; }
 .field .fhint { margin: 6px 0 0; }
 .search { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px; border-radius: var(--radius-md); background: var(--secondary); color: var(--muted-foreground); }
 .search input { flex: 1; min-width: 0; border: 0; background: none; outline: none; font-size: 14px; color: var(--foreground); }
@@ -310,6 +316,7 @@ svg.i { flex: none; display: block; fill: none; stroke: currentColor; stroke-wid
 @media (hover: hover) and (pointer: fine) { .chip:hover { border-color: color-mix(in oklab, var(--foreground) 20%, transparent); } }
 .chip.on { background: var(--blue-soft); border-color: transparent; color: var(--blue); }
 .chip.on svg { color: var(--blue); }
+mark.hit-word { background: var(--gold-soft); color: inherit; border-radius: 3px; box-shadow: 0 0 0 1px var(--gold-soft); }
 .toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
 .toolbar .search { flex: 1 1 280px; max-width: 360px; }
 .toolbar .chips { display: flex; gap: 8px; }

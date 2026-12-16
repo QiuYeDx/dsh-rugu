@@ -139,7 +139,13 @@ test('homeHealth：每行一句人话和去处；嵌入没开、熔断、可疑�
   assert.equal(row({ spaces: [{ status: 'suspect' }] }, 'embedding').state, 'bad');
   assert.equal(row({}, 'backup').text, '正常');
   assert.equal(row({ backup: { last: null } }, 'backup').text, '今晚第一次');
-  assert.equal(row({ backup: { ...base.backup, failed: 2 } }, 'backup').text, '2 份没通过验证');
+  // 坏了一份备份的轻重（D189）：以前坏过、后来有好的 → 正常；只坏了最近一份 → 要留意；连着坏、一份好的都没有 → 红
+  const bk = (x) => { const r = row({ backup: { ...base.backup, ...x } }, 'backup'); return [r.state, r.text]; };
+  assert.deepEqual(bk({ failed: 2, failedSinceOk: 0 }), ['ok', '正常']);
+  assert.deepEqual(bk({ failed: 1, failedSinceOk: 1 }), ['warn', '最近一份没通过']);
+  assert.deepEqual(bk({ failed: 5, failedSinceOk: 3 }), ['bad', '最近 3 份都没通过']);
+  assert.deepEqual(bk({ failed: 1, failedSinceOk: 1, lastOk: null }), ['bad', '最近 1 份都没通过']);
+  assert.deepEqual(bk({ failed: 2 }), ['bad', '最近 2 份都没通过'], '老核心不给 failedSinceOk：按原来的算');
   assert.equal(row({ backup: { ...base.backup, offsite: { configured: false } } }, 'backup').text, '只在这块盘上');
   assert.equal(row({ llm: { state: 'off' } }, 'llm').state, 'dim');
   assert.equal(row({ llm: { state: 'ok', catchUp: 3 } }, 'llm').text, '正常 · 在补 3 段');

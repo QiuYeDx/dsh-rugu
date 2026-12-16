@@ -289,7 +289,7 @@ export function createWebAdapter(deps) {
     id: ADAPTER_ID,
     protocol: 2,
     /** 管理页上的入口名（D111）。 */
-    displayName: 'DSH 网页',
+    displayName: 'DSH 桌面',
     describeSetting(id) {
       const d = describe(id);
       if (!d) throw new Error('网页适配器：不认识这个场合');

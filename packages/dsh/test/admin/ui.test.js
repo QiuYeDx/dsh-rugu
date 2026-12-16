@@ -268,3 +268,32 @@ test('截断的地方都给得出全文（D177）：列表行、人物卡的印�
   assert.equal((dream.match(/clamp: false/g) ?? []).length, 1, '只有性格变化那行（自己画了前后对照）不 clamp');
   assert.match(mem, /cutNote/, '结尾是省略号的记忆要说清楚是存的时候就被截短的');
 });
+
+test('标出搜到的字（D190）：不分大小写、几个词一起、没有命中整段一片；拼回去和原文一样', () => {
+  const { R } = loadBase();
+  const hit = (t, q) => plain(R.hitParts(t, q));
+  assert.deepEqual(hit('阿明下个月搬家，搬家很累', '搬家'), [['阿明下个月', false], ['搬家', true], ['，', false], ['搬家', true], ['很累', false]]);
+  assert.deepEqual(hit('用 Read_File 时', 'read_file'), [['用 ', false], ['Read_File', true], [' 时', false]]);
+  assert.deepEqual(hit('小刚和阿明', '阿明 小刚'), [['小刚', true], ['和', false], ['阿明', true]]);
+  assert.deepEqual(hit('没有', '搬家'), [['没有', false]]);
+  assert.deepEqual(hit('', '搬家'), []);
+  assert.deepEqual(hit('a.b', '.'), [['a', false], ['.', true], ['b', false]], '当普通文字找，不当正则');
+  for (const [t, q] of [['阿明下个月搬家', '搬 家'], ['İstanbul', 'i']]) assert.equal(hit(t, q).map(([x]) => x).join(''), t);
+});
+
+test('「这一版改了什么」（D190）：写的就是现在这个小版本；只对升级上来的、没看过的提一次；存不了就不提', () => {
+  const pkg = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+  const store = new Map();
+  const { R } = loadBase({ localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) } });
+  assert.equal(R.NEWS.v, pkg.version.split('.').slice(0, 2).join('.'), '改了小版本要换 base.js 里 NEWS 的内容');
+  assert.ok(R.NEWS.items.length >= 3);
+  assert.equal(R.newsDue(pkg.version, false), true);
+  assert.equal(R.newsDue('9.9.9', false), false);
+  assert.equal(R.newsDue(null, false), false);
+  R.newsSeen();
+  assert.equal(R.newsDue(pkg.version, false), false);
+  store.clear();
+  assert.equal(R.newsDue(pkg.version, true), false, '刚装好的不提');
+  assert.equal(R.newsDue(pkg.version, false), false, '之后也不提');
+  assert.equal(loadBase().R.newsDue(pkg.version, false), false, '没有 localStorage');
+});

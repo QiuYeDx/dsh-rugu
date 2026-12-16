@@ -207,6 +207,10 @@ function quiet(core, name, fn) {
     } catch { /* 日志也失败就算了 */ }
   }
 }
+/** 主人在页面上写的文字：要是字符串（太长、空的由实现说清楚为什么，不当成参数错）。 */
+function needText(where, text) {
+  if (typeof text !== 'string') throw new ContractError(where, [{ path: 'text', message: '应为字符串' }]);
+}
 function writable(core) {
   if (core.readOnly) throw new ReadOnlyError(`数据库是只读的（${core.store?.readOnlyReason ?? 'read-only'}）`);
 }
@@ -515,6 +519,37 @@ function buildApi(core, { startup, files }) {
       /** 【D122】夜里对照原话的改正：主人撤销一次（旧版本按确认过恢复）。 */
       checks: {
         revert: (id) => { writable(core); return core.mods.consolidate.revertCheck(core, id, { by: 'owner', at: at() }); },
+      },
+      /**
+       * 【D191】主人在管理页上直接改记忆。都返回 {ok, ref?, reason?}：改不了时说清楚为什么，不抛错（参数不对才抛 ContractError）。
+       */
+      memory: {
+        /** 改一条事实的文字：写新的一版、旧的留着。 */
+        revise: (ref, text) => { writable(core); needText('admin.memory.revise', text); return core.mods.encode.ownerRevise(core, ref, text, { at: at() }); },
+        /** 「这条没错」。 */
+        confirm: (ref) => { writable(core); return core.mods.encode.ownerConfirm(core, ref, { at: at() }); },
+        /** 换回自己的某个旧版本；o.undo：撤销刚才在页面上改的。 */
+        useVersion: (ref, from, o) => { writable(core); return core.mods.encode.ownerUseVersion(core, ref, from, { at: at(), undo: o?.undo === true }); },
+        /** 直接告诉她一件事。 */
+        note: (n) => {
+          writable(core);
+          needText('admin.memory.note', n?.text);
+          if (n.about != null && (!Number.isSafeInteger(n.about) || n.about <= 0)) throw new ContractError('admin.memory.note', [{ path: 'about', message: '应为实体 id' }]);
+          if (n.restriction != null && !['none', 'soft', 'strict'].includes(n.restriction)) throw new ContractError('admin.memory.note', [{ path: 'restriction', message: '应为 none / soft / strict' }]);
+          return core.mods.encode.ownerNote(core, { text: n.text, about: n.about ?? null, restriction: n.restriction ?? 'none' }, { at: at() });
+        },
+      },
+      /** 【D191】主人在管理页上管人物：定名字、说两个是同一个人、说一个档案不是这个人。 */
+      person: {
+        rename: (id, name) => {
+          writable(core);
+          if (typeof name !== 'string' || !name.trim() || [...name.trim()].length > LIMITS.settingNameMax) {
+            throw new ContractError('admin.person.rename', [{ path: 'name', message: `应为不超过 ${LIMITS.settingNameMax} 个字的名字` }]);
+          }
+          return core.mods.entities.ownerRename(core, id, name.trim(), { at: at() });
+        },
+        merge: (a, b) => { writable(core); return core.mods.entities.ownerMerge(core, a, b, { at: at() }); },
+        split: (id, member) => { writable(core); return core.mods.entities.ownerSplit(core, id, member, { at: at() }); },
       },
       /** 【D124】她的经验：主人确认一条（验证过）；忘掉、隐藏、彻底删除照普通的记忆走（forget / hide / purge）。 */
       lessons: {

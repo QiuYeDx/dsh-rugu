@@ -25,6 +25,7 @@ import * as ls from './lessons.js';
 import * as st from './stalled.js';
 import * as sp from './support.js';
 import * as tr from './trial.js';
+import * as ow from './owner.js';
 
 /**
  * 一个待提炼的段（切分的产物）。
@@ -317,6 +318,46 @@ export function markChanged(core, assertionId, ctx) { wr.markChanged(core, asser
  * @returns {number|null}
  */
 export function applyCorrection(core, assertionId, correction, ctx) { return wr.applyCorrection(core, assertionId, correction, ctx); }
+
+/**
+ * 【D191】主人在管理页上改一条事实（含经验）：写新的一版、旧的留着，算确认过；原来隐藏着的照样隐藏；用到旧说法的印象排着重写。
+ * 做不了时 ok=false，reason：not-a-fact（经历、打算改不了）/ not-found / changed-since（不是现在这一版）/ forgotten / empty / too-long / same。
+ * @param {import('../core-types.js').CoreContext} core
+ * @param {string} ref
+ * @param {string} text
+ * @param {{at?: number}} [ctx]
+ * @returns {{ok: boolean, ref?: string, was?: string, reason?: string}}
+ */
+export function ownerRevise(core, ref, text, ctx) { return ow.ownerRevise(core, ref, text, ctx); }
+
+/**
+ * 【D191】主人在管理页上说「这条没错」：算确认过（把握至少 0.9、去掉「变了」），记一条没有原话的来源；经验算验证过。
+ * @param {import('../core-types.js').CoreContext} core
+ * @param {string} ref
+ * @param {{at?: number}} [ctx]
+ * @returns {{ok: boolean, ref?: string, reason?: string}}
+ */
+export function ownerConfirm(core, ref, ctx) { return ow.ownerConfirm(core, ref, ctx); }
+
+/**
+ * 【D191】换回这条事实自己的某个旧版本（照它写出新的一版）。undo：撤销刚才在页面上改的，确定程度照那一版原样，不算确认过。
+ * @param {import('../core-types.js').CoreContext} core
+ * @param {string} ref   现在这一版
+ * @param {string} from  要换回的那一版
+ * @param {{at?: number, undo?: boolean}} [ctx]
+ * @returns {{ok: boolean, ref?: string, was?: string, reason?: string}}
+ */
+export function ownerUseVersion(core, ref, from, ctx) { return ow.ownerUseVersion(core, ref, from, ctx); }
+
+/**
+ * 【D191】主人在管理页上直接告诉她一件事：记成关于 about（不给 = 主人自己）的一条事实，常驻、确认过；只有主人和她知道。
+ * 一字不差已经记着的当成又确认了一次（known=true）；可能和已有的对不上时照常排进对账。
+ * @param {import('../core-types.js').CoreContext} core
+ * @param {{text: string, about?: number|null, restriction?: 'none'|'soft'|'strict'}} note
+ * @param {{at?: number}} [ctx]
+ * @returns {{ok: boolean, ref?: string, known?: boolean, reason?: string}}
+ */
+export function ownerNote(core, note, ctx) { return ow.ownerNote(core, note, ctx); }
 
 /**
  * 计划状态变化（§5.5）：写 plan_status_history；done / cancelled / missed 时把指向它的意图转 obsolete（transitionIntention）并开始抑制。

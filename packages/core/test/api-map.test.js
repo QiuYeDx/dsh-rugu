@@ -86,6 +86,14 @@ export const API_MAP = [
   ['lessons.toolOutcome', [{ tool: 't', ok: true }], 'encode.lessonToolOutcome'],
   ['admin.lessons.confirm', [1], 'encode.confirmLesson'],
   ['admin.lessons.stats', [], 'encode.lessonStats'],
+  // D191：主人在管理页上直接改记忆、管人物
+  ['admin.memory.revise', ['a1', 'x'], 'encode.ownerRevise'],
+  ['admin.memory.confirm', ['a1'], 'encode.ownerConfirm'],
+  ['admin.memory.useVersion', ['a2', 'a1'], 'encode.ownerUseVersion'],
+  ['admin.memory.note', [{ text: 'x' }], 'encode.ownerNote'],
+  ['admin.person.rename', [1, '新名字'], 'entities.ownerRename'],
+  ['admin.person.merge', [1, 2], 'entities.ownerMerge'],
+  ['admin.person.split', [1, 2], 'entities.ownerSplit'],
   // D126：「有记忆 / 没记忆」评测的结果
   ['admin.evalResult.get', [], 'admin.evalResult'],
   ['admin.evalResult.set', [{ cases: [] }], 'admin.setEvalResult'],

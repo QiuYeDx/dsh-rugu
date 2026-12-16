@@ -4,6 +4,11 @@
 /* ── 列表 ──────────────────────────────────────────────────────────────── */
 .mem-toolbar { margin-bottom: 4px; }
 .mem-toolbar.spaced { margin-bottom: 16px; }
+/* 记忆列表的工具条往下滚也在（D190）：顶栏下面，底色和页面一样 */
+.mem-toolbar.stick { position: sticky; top: 64px; z-index: 20; margin: -8px -12px 4px; padding: 8px 12px; background: var(--pm-page, var(--background)); }
+.mem-found { flex: 1 1 100%; display: flex; align-items: center; gap: 12px; font-size: 13px; line-height: 18px; color: var(--muted-foreground); }
+.mem-found:empty, .mem-fresh:empty { display: none; }
+.mem-fresh { display: flex; justify-content: center; margin: 12px 0 4px; }
 .mem-toolbar .search input:disabled { cursor: not-allowed; }
 .mem-ro { margin: 12px 0 4px; }
 .mem-dayhead { display: flex; align-items: baseline; gap: 8px; margin: 28px 0 4px; font-size: 13px; line-height: 18px; font-weight: 600; color: var(--foreground); }
@@ -27,7 +32,8 @@
   padding: 8px 8px 8px 16px; border-radius: var(--radius-xl); background: var(--material); -webkit-backdrop-filter: blur(20px) saturate(180%); backdrop-filter: blur(20px) saturate(180%);
   border: 1px solid var(--border); box-shadow: var(--shadow-glass); font-size: 14px; white-space: nowrap; animation: mem-up var(--duration-base) var(--ease-out-quint); }
 .mem-bulk .n { font-weight: 500; font-variant-numeric: tabular-nums; }
-.mem-bulk .acts { display: flex; gap: 6px; }
+.mem-bulk .acts { display: flex; align-items: center; gap: 6px; }
+.mem-bulk .gap { width: 1px; height: 20px; margin: 0 4px; background: var(--border); }
 @keyframes mem-up { from { opacity: 0; transform: translate(-50%, 8px); } }
 
 /* ── 详情面板 ─────────────────────────────────────────────────────────── */
@@ -44,6 +50,21 @@
 .mem-src.cur .q { font-weight: 500; }
 .mem-src-go { margin-top: 6px; font-size: 14px; }
 .mem-src > .mem-src-go { margin-top: 4px; }
+/* 直接改（D191） */
+.mem-edit { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: 16px; }
+.mem-revise { flex: 1 1 100%; }
+.mem-revise .textarea { width: 100%; min-height: 96px; }
+.mem-revise-acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.mem-hint { margin-top: 6px; font-size: 13px; line-height: 18px; }
+.mem-vers { display: flex; flex-wrap: wrap; gap: 4px 20px; }
+.mem-pick { margin-top: 12px; max-height: min(320px, 42vh); overflow: auto; display: flex; flex-direction: column; gap: 2px; }
+.mem-pickrow { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-radius: 10px; cursor: pointer; color: var(--foreground); }
+.mem-pickrow:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.mem-pickrow[aria-checked="true"] { background: var(--blue-soft); }
+@media (hover: hover) and (pointer: fine) { .mem-pickrow:not([aria-checked="true"]):hover { background: var(--hover); } }
+.mem-pickrow .t { min-width: 0; }
+.mem-pickrow b { display: block; font-size: 14px; line-height: 20px; font-weight: 500; overflow-wrap: anywhere; }
+.mem-pickrow small { display: block; font-size: 12px; line-height: 17px; color: var(--muted-foreground); }
 .mem-chips { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 14px; }
 .mem-sfoot { flex: 1; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
 .mem-sfoot .sp { flex: 1; }
@@ -211,11 +232,18 @@ html.pm-sm-maxed { overflow: hidden; }
 .mem-diff .del > span:last-child { text-decoration: line-through; text-decoration-color: color-mix(in oklab, var(--muted-foreground) 60%, transparent); }
 .mem-diff .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .mem-grow .meta { margin-top: 8px; }
-.mem-ev { margin-top: 4px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 13px; line-height: 18px; position: relative; z-index: 1; }
+.mem-ev { margin-top: 6px; font-size: 13px; line-height: 18px; position: relative; z-index: 1; }
+.mem-evs { margin: 8px -12px 0; }
 .mem-more-sec { margin-top: 40px; }
 
 /* ── 日记、做梦（D175） ─────────────────────────────────────────────────── */
-.mem-diary .ttl { white-space: pre-wrap; overflow-wrap: anywhere; }
+.mem-diary .ttl { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 16px; line-height: 28px; max-width: 46em; }
+/* 日记一天一段地读（D190）：日期大一点，行距松一点，同一天的几篇之间只留白 */
+.mem-dayhead.mem-diaryday { margin: 40px 0 8px; font-size: 17px; line-height: 26px; }
+.mem-list > .mem-diaryday:first-child { margin-top: 4px; }
+.mem-diaryday span { font-size: 14px; }
+.mem-diaries { display: flex; flex-direction: column; gap: 8px; margin: 0 -12px; }
+.mem-diaries .row::before, .mem-diaries .row { border-top: 0; }
 .mem-dhead { display: flex; gap: 16px; align-items: flex-start; padding: 16px 20px; margin: 12px 0 8px; }
 .mem-dhead .orb { flex: none; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; background: var(--secondary); color: var(--muted-foreground); }
 .mem-dhead .main { min-width: 0; }
@@ -240,6 +268,7 @@ html.pm-sm-maxed { overflow: hidden; }
   .mem-skybar .end { margin-left: 0; justify-content: flex-start; flex: 1 1 100%; }
   .mem-skysearch { flex: 1 1 160px; width: auto; }
 }
+@media (max-width: 640px) { .mem-toolbar.stick { position: static; } }
 @media (max-width: 560px) {
   .mem-bulk { left: 16px; right: 16px; transform: none; justify-content: space-between; padding-left: 12px; animation: none; }
   .mem-bulk .acts { gap: 4px; }

@@ -389,3 +389,13 @@ test('D118：成长块那一条（growth-v<N>）带着那一版：变化、写�
   assert.equal(byId.get(p).growth, null, '提议还没成为一版');
   assert.equal(byId.get(g1).forwardedBy, null);
 }));
+
+test('listReview 的 decided（D190）：主人批准过、驳回过的，最近处理的在前；过期的、别处回答了的不算', withCore('adm-rv-decided', (core) => {
+  const add = (after) => core.mods.admin.enqueueReview(core, { kind: 'growth', payload: { change: { op: 'add', after } }, reason: 'growth-proposal' });
+  const [a, b, c, d] = ['一', '二', '三', '四'].map(add);
+  const set = (id, status, at) => core.store.run('UPDATE review_queue SET status = ?, decided_at = ?, decided_by = ? WHERE id = ?', status, at, 'owner', id);
+  set(a, 'approved', 200); set(b, 'rejected', 300); set(c, 'expired', 400);
+  assert.deepEqual(core.mods.admin.listReview(core, { status: 'decided' }).map((x) => x.id), [b, a]);
+  assert.deepEqual(core.mods.admin.list(core, { view: 'review', status: 'decided', limit: 1 }).items.map((x) => x.id), [b]);
+  assert.deepEqual(core.mods.admin.listReview(core, { status: 'pending' }).map((x) => x.id), [d]);
+}));

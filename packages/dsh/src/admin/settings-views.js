@@ -3,7 +3,7 @@
 // 几个纯函数单独导出给测试：costCeiling（花费档位的「上限」）、recentAverage（最近 7 天平均）、checkupItems（诊断页顶上的「自查」）、
 // diagSummary（「复制诊断信息」）。
 // views.js 和这个文件互相引用：这里用到的都只在函数里调（不在模块加载时取值），ESM 的循环引用没有问题。
-import { budgetSummary, budgetConfigView, llmHealthRow, adapterTitle, RETENTION_ORDER } from './views.js';
+import { backupTrouble, budgetSummary, budgetConfigView, llmHealthRow, adapterTitle, RETENTION_ORDER } from './views.js';
 import { DEFAULT_PRESET_NAME, presetNameOf } from '../preset/index.js';
 import { pluginVersion } from '../host/llm-setup.js';
 import { HOST_DEFAULTS } from '../host/config.js';
@@ -258,18 +258,21 @@ export function createSettingsViews(d) {
   /** 设置页顶上的提示（还没套用的配置改动、配置文件读不了、只读）和小导航上的提醒点。 */
   async function head() {
     const cfg = config();
-    const [st, backup, hs] = await Promise.all([
+    const [st, backup, hs, status] = await Promise.all([
       pm ? part(() => pm.status()) : null,
       pm ? part(() => pm.admin.backup.overview()) : null,
       part(async () => (hostOf('llmSetup') ? llmHealthRow(await hostOf('llmSetup').status()) : null)),
+      // 上次自检的摘要在宿主状态里，不为一个提醒点重跑一遍自检
+      part(() => d.hostStatus()),
     ]);
+    const checkFails = status && !status.error ? num(status.selfCheck?.fails) ?? 0 : 0;
     const store = st && !st.error ? { readOnly: !!st.readOnly, newer: st.readOnlyReason === 'newer-schema' || (num(st.schemaVersion) ?? 0) > (num(st.codeSchemaVersion) ?? Infinity) } : st?.error ? { error: st.error } : null;
     return {
       pendingRisky: cfg.pendingRisky, loadError: cfg.loadError, canWrite: canWrite() && !cfg.loadError, store,
       dots: {
-        backup: !!(backup && !backup.error && (backup.failed > 0 || backup.lowDisk || (backup.lastDrill && !backup.lastDrill.ok))),
+        backup: !!(backup && !backup.error && (backupTrouble(backup) || backup.lowDisk || (backup.lastDrill && !backup.lastDrill.ok))),
         models: !!(hs && !hs.error && (hs.state === 'down' || hs.state === 'flaky')),
-        diag: !!(store?.readOnly || store?.error),
+        diag: !!(store?.readOnly || store?.error || checkFails > 0),
       },
     };
   }

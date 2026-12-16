@@ -156,10 +156,10 @@ test('QQ 适配器：描述里带平台上的群名、改名后下一次描述�
   assert.ok(!pn.label.includes('编的'), '自检里没有群名');
 });
 
-test('DSH 网页场合：一句说法（不当名字认）；入口名 DSH 网页；没有认领证据时说清楚为什么还没有会话记在这里', () => {
+test('DSH 网页场合：一句说法（不当名字认）；入口名 DSH 桌面；没有认领证据时说清楚为什么还没有会话记在这里', () => {
   const mk = (config) => createWebAdapter({ salt: mkSalt(), config, log: fakeLog(), now: () => Date.UTC(2026, 10, 4, 9, 0, 0) });
   const bare = mk({ excludeCwdPrefixes: ['X:/bridge/state'] });
-  assert.equal(bare.displayName, 'DSH 网页');
+  assert.equal(bare.displayName, 'DSH 桌面');
   const d = bare.describeSetting(bare.ownerSettingId);
   assert.deepEqual([d.label, d.labelKind], ['和主人的 DSH 聊天', 'description']);
   assert.ok(validateSettingDescriptor(d).ok);
