@@ -213,12 +213,14 @@ export async function impressionsBatch(core, entityIds, ctx) {
     if (!r.ok) return r;
     return { ok: true, lines: parseJsonLines(r.text).lines };
   };
+  const unwritten = new Set();   // 有能写的事实、模型却没写这一层，而这一层现在也没有印象的人
   const apply = (layer, lines) => {
     for (const ent of ents) {
       const list = ent.ev[layer];
       if (!list.length) continue;
       const o = lines.find((l) => l.type === 'impression' && l.entity === ent.tag && typeof l.text === 'string' && l.text.trim());
       if (o) write(ent, layer, fromModel(o.text, p.impressions.maxChars), list);
+      else if (!core.store.get('SELECT 1 AS ok FROM entity_impressions WHERE entity_id = ? AND layer = ? AND is_current = 1', ent.id, layer)) unwritten.add(ent.id);
     }
   };
 
@@ -243,6 +245,8 @@ export async function impressionsBatch(core, entityIds, ctx) {
   // 没写成的不记：留在名单上，下次再来
   if (!skipped) {
     retireEmpty();
+    // 名单上的人，印象停用了、模型这次又漏了他：不能就这么空着（D187），留在名单上夜里再试，试够了几次才算了
+    for (const id of retryLater(core, [...unwritten].filter((x) => !failed.has(x)), marks)) failed.add(id);
     noteAttempts(core, ents.map((e) => e.id).filter((id) => !failed.has(id)), at);
     clearQueue(core, entityIds.filter((id) => !failed.has(id)), marks);
   }
@@ -288,7 +292,7 @@ function noteAttempts(core, ids, at) {
 }
 
 // ── 要重写的（D184） ─────────────────────────────────────────────────────
-/** meta：实体 id → {n, at, soon}。n 每记一次加一：写印象的中间又记了一次的，写完不划掉。 */
+/** meta：实体 id → {n, at, soon, tries?}。n 每记一次加一：写印象的中间又记了一次的，写完不划掉。tries：模型漏写过他几次。 */
 const QUEUE_KEY = 'sleep.impressions.queue';
 export const JOB_IMPRESSIONS = 'consolidate.impressions';
 /** 等一会儿再写：主人多半连着隐藏几条，合成一次。 */
@@ -310,6 +314,24 @@ function clearQueue(core, ids, seen) {
     for (const id of ids) if (sameMark(q[id], seen[id])) { delete q[id]; changed = true; }
     if (changed) setMetaJson(core.store, QUEUE_KEY, q);
   } catch (e) { warn(core, 'impressions.queue', { error: errCode(e) }); }
+}
+
+/** 模型漏写了名单上的一个人，最多试几次（连第一次）。 */
+const OMIT_TRIES = 3;
+
+/** 模型漏写的人里，哪些留在名单上再试一次。 */
+function retryLater(core, ids, seen) {
+  const out = [];
+  const q = readQueue(core);
+  for (const id of ids) {
+    if (!sameMark(q[id], seen[id])) continue;   // 不在名单上的照旧；中间又记了一次的本来就不划掉
+    const tries = (q[id].tries ?? 0) + 1;
+    if (tries >= OMIT_TRIES) continue;
+    q[id].tries = tries;
+    out.push(id);
+  }
+  if (out.length) setMetaJson(core.store, QUEUE_KEY, q);
+  return out;
 }
 
 /** 能有印象的实体（她自己和场合没有印象）。 */

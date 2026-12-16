@@ -31,7 +31,7 @@ async function run(seed, onFailure, where) {
     await w.core.mods.discretion.glancesIdle(w.core);
     const pid = w.perceptOf(said).id;
     w.core.store.run("INSERT INTO rules(kind, target_json, value_json, created_by, at) VALUES ('disclosure', ?, ?, 'owner', ?)",
-      JSON.stringify({ settingKey: w.keyOf(where) }), JSON.stringify('share_vague'), w.core.now());
+      JSON.stringify({ settingKey: w.keyOf('oneOnOne') }), JSON.stringify({ restriction: 'soft' }), w.core.now());
     w.clock.advance(3 * MINUTE);
     w.say(where, 'principal', '大家晚上好', { addressed: 'ambient', attention: 'attended' });
     const ask = w.say(where, 'friend', '@她 你主人最近工作上怎么样', { addressed: 'mentions-her', attention: 'attended' });

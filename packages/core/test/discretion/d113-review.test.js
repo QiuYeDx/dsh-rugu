@@ -101,7 +101,7 @@ test('named-deny：「别告诉阿明」——阿明从没在这个群出现过�
     assert.deepEqual(items, []);
     assert.ok(W.logs().some((l) => l.memory_id === p1 && l.reason === 'omit:named-deny'));
     // 主人的 B4 封顶先命中（规则名是 B4）也一样认得出 named-deny（看事实，不看规则名）
-    W.ownerRule({ entity: ming }, 'share_vague');
+    W.ownerRule({ entityId: ming }, 'share_vague');
     const adm = W.D.admitWorking(W.core, [{ ref: `p${p1}` }], W.target(g2.key, { trigger: pal }));
     assert.deepEqual(adm.excluded.map((x) => x.rule), ['named-deny']);
   } finally { await W.cleanup(); }

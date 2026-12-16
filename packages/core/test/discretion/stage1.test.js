@@ -307,7 +307,7 @@ test('B4：主人的披露规则（按实体 / 信息类型 / 场合属性）', 
     assert.equal(W.D.stage1(W.core, a, W.target(game.key)).rule, 'B4');
     const b = W.assertion({ text: '阿明养了只猫', subjects: [ming], sources: [{ speaker: ming, perceivedIn: mingDm.key }] });
     W.D.writeNorm(W.core, b, { sensitivity: 0.1, involvesOthers: true, originExposure: { exposureRank: 0, persistenceRank: 1, settingKey: mingDm.key } });
-    W.ownerRule({ entity: ming, settingAttrs: { minExposureRank: 1 } }, 'aware_private');
+    W.ownerRule({ entityId: ming, settingAttrs: { minExposureRank: 1 } }, 'aware_private');
     const r = W.D.stage1(W.core, b, W.target(game.key));
     assert.equal(r.decision, 'cap');
     assert.equal(r.cap, 'aware_private');

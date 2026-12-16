@@ -3,7 +3,7 @@
 // 还没评估的内容（unassessed）离开 visible_to 时带 notes 'unassessed'：第二段替提炼报敏感度和限制，再用 evaluateWithNorm
 // 按同一套底线复核一遍（D99）。只有这件事就是触发者自己说的、或者听的人只有管理者时才不封顶；别人问起、她自己私下想的 / 读到的，
 // 照旧最多说个大概（代码看得到的事实，不靠第二段自己报的分寸）。工作记忆（A4 / A5）的准入在 working.js（D100）。
-import { dcfg, stricterVerdict, rRank, RESTRICTION_BY_RANK, parseJson, soft } from './util.js';
+import { dcfg, stricterVerdict, rRank, RESTRICTION_BY_RANK, soft } from './util.js';
 import {
   memoryFacts, selfId, managerIds, isIndividual, rightsEquivalents, relatedEntities, confirmedRelations, sameishLinks, needToKnowKinds, bond,
   identityEvidenceLinks, memorySides, seenOnSide, repliedToTrigger,
@@ -12,6 +12,7 @@ import { circleOf, newKnowers, managerOnly, audiencePeople, firstSeen, unionCirc
 import { normOf } from './norms.js';
 import { glancesOf } from './glance.js';
 import { limitedPoints, isWhole, strictPlace } from './points.js';
+import { ownerVerdict } from './owner-rules.js';
 
 /** stage1 的 rule 取值（§4.7 的约定）。 */
 // A4 / A5 只出现在工作记忆的准入里（discretion.admitWorking，D100）：A4 这一行是触发者亲口说的（他要她做的事也是），
@@ -20,65 +21,6 @@ export const STAGE1_RULES = Object.freeze(['B1', 'B2', 'B3', 'B4', 'B5', 'T1', '
   'suppressed', 'missing', 'error']);
 
 const DECISION_RANK = { pass: 0, stage2: 1, cap: 2, block: 3 };
-
-const normAttr = (s) => String(s ?? '').normalize('NFKC').trim().toLowerCase();
-
-/** 主人的披露规则（rules.kind='disclosure'，admin 的表）。读不到 admin 的函数时直接读表。 */
-function ownerRules(core, memo) {
-  if (memo?.has('ownerRules')) return memo.get('ownerRules');
-  let rows;
-  try { rows = core.mods.admin.activeRules(core, 'disclosure'); } catch {
-    rows = core.store.all("SELECT id, target_json, value_json FROM rules WHERE kind = 'disclosure' AND revoked_at IS NULL");
-  }
-  const out = (Array.isArray(rows) ? rows : []).map((r) => ({
-    target: r.target ?? parseJson(r.target_json, {}),
-    value: r.value !== undefined ? r.value : parseJson(r.value_json, null),
-  })).filter((r) => r.target && typeof r.target === 'object');
-  memo?.set('ownerRules', out);
-  return out;
-}
-
-function ruleAction(v) {
-  const x = typeof v === 'string' ? v : v && typeof v === 'object' ? (v.verdict ?? v.max ?? v.restriction ?? v.action) : null;
-  switch (x) {
-    case 'omit': case 'block': case 'strict': case 'never': return 'block';
-    case 'aware_private': return 'aware_private';
-    case 'share_vague': case 'vague': case 'soft': return 'share_vague';
-    case 'share': case 'allow': case 'none': return 'allow';
-    default: return 'block';   // 认不出的主人规则按最严处理
-  }
-}
-
-function ruleMatches(rule, f, norm, a) {
-  const t = rule.target;
-  let any = false;
-  if (t.entity != null || Array.isArray(t.entities)) {
-    any = true;
-    const ids = [t.entity, ...(t.entities ?? [])].filter((x) => x != null).map(Number);
-    if (!ids.some((id) => f.involved.has(id))) return false;
-  }
-  if (t.attribute != null) {
-    any = true;
-    if (!norm.attribute || normAttr(norm.attribute) !== normAttr(t.attribute)) return false;
-  }
-  if (t.settingKey != null) {
-    any = true;
-    if (t.settingKey !== a.settingKey) return false;
-  }
-  const s = t.settingAttrs;
-  if (s && typeof s === 'object') {
-    any = true;
-    for (const [k, v] of Object.entries(s)) {
-      if (k === 'minExposureRank') { if (!(a.exposureRank >= v)) return false; continue; }
-      if (k === 'maxExposureRank') { if (!(a.exposureRank <= v)) return false; continue; }
-      if (k === 'minPersistenceRank') { if (!(a.persistenceRank >= v)) return false; continue; }
-      if (['visibleTo', 'persistence', 'oneOnOne', 'publicLike', 'exposureRank', 'persistenceRank', 'preSendGate', 'canHold'].includes(k)) {
-        if (a[k] !== v) return false;
-      }
-    }
-  }
-  return any;
-}
 
 function suppressionOf(core, m, memo) {
   const k = `sup:${m.kind}:${m.id}`;
@@ -238,15 +180,12 @@ export function evaluateOne(core, m, a, memo, ctx = {}) {
     notes.push('identity-link');
   }
 
-  // B4 主人的披露规则
-  let b4Allow = false;
-  for (const r of ownerRules(core, memo)) {
-    if (!ruleMatches(r, f, norm, a)) continue;
-    const act = ruleAction(r.value);
-    if (act === 'block') return done('block', 'B4');
-    if (act === 'allow') b4Allow = true;
-    else { capTo(act, 'B4'); out.ownerCap = true; }   // 主人定的上限（D113：非公开目标上也照旧由代码执行，不只是标签）
-  }
+  // B4 主人的披露规则（owner-rules.js）
+  const owned = ownerVerdict(core, m, f, norm, a, memo, { N, managerOnly: mgrOnly, open: ctx.open, member });
+  if (owned.block) return done('block', 'B4');
+  const b4Allow = owned.allow;
+  for (const c of owned.caps) { capTo(c, 'B4'); out.ownerCap = true; }   // 主人定的上限（D113：非公开目标上也照旧由代码执行，不只是标签）
+  if (owned.soften) capTo('share_vague', 'B4');
 
   // T1 / T2：管理者的知情底线，第二段推翻不了（§9.3.7）
   const t12 = ntk.has('T1') ? 'T1' : ntk.has('T2') ? 'T2' : null;
@@ -412,6 +351,8 @@ export function evaluate(core, m, target, memo = new Map()) {
   const audiences = [target.audience, ...(target.batchTargets ?? [])].filter(Boolean);
   let primary = null;
   let worst = null;
+  let points = [];
+  let askedStrict = false;
   for (const a of audiences) {
     let e;
     try { e = evaluateOne(core, m, a, memo, { triggerEntityId: target.triggerEntityId, open }); } catch (err) {
@@ -419,6 +360,8 @@ export function evaluate(core, m, target, memo = new Map()) {
       e = { decision: 'block', rule: 'error', notes: [], N: null, norm: null, circle: null, facts: null, audience: a, ntk: new Set(), subjects: [] };
     }
     if (!primary) primary = e;
+    if (e.points?.length) points = e.points;   // 哪几点被叮嘱过只看这条记忆，有一个目标要避开就得写在卡片上（D187）
+    askedStrict ||= !!e.askedStrict;
     if (!worst || DECISION_RANK[e.decision] > DECISION_RANK[worst.decision]
       || (e.decision === worst.decision && e.cap && stricterVerdict(worst.cap, e.cap) === e.cap && e.cap !== worst.cap)) worst = e;
   }
@@ -432,7 +375,7 @@ export function evaluate(core, m, target, memo = new Map()) {
     notes: [...new Set([...primary.notes, ...worst.notes, 'batch'])], worstAudience: worst.audience, hintBlocked: primary.hintBlocked || worst.hintBlocked,
     sensitiveOther: !!(primary.sensitiveOther || worst.sensitiveOther), sensitiveByGlance: !!(primary.sensitiveByGlance || worst.sensitiveByGlance),
     ownerCap: !!(primary.ownerCap || worst.ownerCap), namedDeny: !!(primary.namedDeny || worst.namedDeny),
-    N: worst.N ?? primary.N };
+    points, askedStrict, N: worst.N ?? primary.N };
 }
 
 /**

@@ -14,16 +14,16 @@
 // 想起来了但没说的（aware_private / omit / pending）记分寸日志。
 import { parseRef, refOf } from '../store/index.js';
 import { dcfg, raceDeadline, soft, DAY, metric, stricterVerdict } from './util.js';
-import { managerIds, selfId } from './facts.js';
+import { managerIds, memoryFacts, selfId } from './facts.js';
 import { audienceOf, unknownAudience, refreshMembers, presenceMembers, strictTarget } from './knowledge.js';
 
 // strictTarget 在 knowledge.js（D169 搬过去：第二段评估不了时照不照给也看它，stage2.js 要用），这里照旧导出
 export { strictTarget };
-import { evaluate } from './stage1.js';
+import { evaluate, sensitivityFact } from './stage1.js';
 import { prepareItem, lookupCache, runStage2, writeAppraisal, triggerClass, failureVerdict, failItem } from './stage2.js';
 import { logDecision } from './told.js';
 import { glancesOf } from './glance.js';
-import { limitedPoints, ownLimit } from './points.js';
+import { limitedPoints, mentions, ownLimit } from './points.js';
 
 const apRef = (id) => `ap${id}`;
 
@@ -53,18 +53,45 @@ function subjectOf(ev) { return (ev.subjects ?? [])[0] ?? null; }
  * 非公开目标上原文放进来的那条带的来源标签（D113，和工作记忆同一套事实）：limit = 核对过原话的叮嘱（norms.explicitLimit），
  * 渲染成「（他叮嘱过别外传：「原话」）」；别的场合的来源在说不出名字时按结构写「私聊时」/「在另一个群里」（retrieve.render 按 label 有无决定）。
  * D186：一段经历、一段聊天里只有其中几点被叮嘱过的，写成 points（是哪几点、谁叮嘱的），不整段标。
+ * D187：提醒自己不能把秘密带进来。那一点写不写出来，看它单独拿到这里能不能给、这段文字里有没有讲到它：
+ *   - 能给、也讲到了 → 写清是哪一点；
+ *   - 没讲到（她从这一条本来不会知道）、或者被主人隐藏了 → 只说有件事（text、quote 都是 null）；
+ *   - 单独拿来都不能给（底线、主人的规则）而文字里讲到了 → 返回 null，这一条整个不给。
  * 读不到返回 {limit: null}（照样带上，渲染据此写结构化的场合）。
  */
-function openLabel(core, mref, ev, memo) {
+function openLabel(core, mref, ev, target, memo) {
   let lim = null;
   let points = [];
   try {
     const g = mref.kind === 'percept' ? glancesOf(core, [mref.id]).get(mref.id) ?? null : null;
-    points = limitedPoints(core, mref, memo).map((p) => ({ ref: p.ref, text: p.hidden ? null : p.text, quote: p.quote, by: p.by, ...(p.place ? { place: p.place } : {}) }));
-    if (!points.length) lim = ownLimit(core, mref, g, memo);
+    const found = limitedPoints(core, mref, memo);
+    const body = found.length ? memoryFacts(core, mref, memo).text ?? '' : '';
+    const told = [];
+    const untold = new Map();   // 不写是什么的：同一个人叮嘱的、同一条规矩的合成一句
+    for (const p of found) {
+      const place = p.place ? { place: p.place } : {};
+      const said = mentions(body, p.text);
+      const barred = withheld(core, p, target, memo);
+      if (barred && said && !p.hidden) return null;
+      if (said && !barred && !p.hidden) told.push({ ref: p.ref, text: p.text, quote: p.quote, by: p.by, ...place });
+      else if (!untold.has(`${p.by}|${p.place ?? ''}`)) untold.set(`${p.by}|${p.place ?? ''}`, { ref: p.ref, text: null, quote: null, by: p.by, ...place });
+    }
+    points = [...told, ...untold.values()];
+    if (!found.length) lim = ownLimit(core, mref, g, memo);
   } catch { lim = null; }
   return { limit: lim ? { kind: lim.kind, quote: lim.quote ?? null, by: lim.by ?? null } : null, ...(points.length ? { points } : {}),
     open: true, rule: ev.rule ?? null };
+}
+
+/**
+ * 那一点单独拿到这个目标来，是不是不能原文给。只因为来源场合的规矩（「内部事务别外传」）的不算：写进印象、社区摘要的照旧带着那条规矩进来（D186），
+ * 除非它本身高敏感。
+ */
+function withheld(core, p, target, memo) {
+  const ev = evaluate(core, p.m, target, memo);
+  if (ev.sensitiveOther || ev.namedDeny || ev.ownerCap) return true;
+  if (ev.decision !== 'block') return false;
+  return !(p.place && ev.rule === 'B1') || (sensitivityFact(core, p.m, memo).value ?? 0) >= dcfg(core).thresholds.b5Sensitivity;
 }
 
 /**
@@ -134,19 +161,20 @@ export async function gate(core, candidates, target, opt = {}) {
         // 非公开目标（D113）：给第三方的敏感私事、叮嘱里被点名不让知道的人的关系人确实在这里（namedDeny；定叮嘱的人自己在问的不算）不进；
         // 其余（封顶、交给第二段的）一律原文进来，带来源标签（label：从哪种场合来的、核对过原话的叮嘱）。
         // 主人定的上限（B4 封顶，ownerCap）不在这里放开：照旧走第二段和封顶（主人的控制由代码执行，§3.0）
-        const omitWhy = ev.sensitiveOther ? 'sensitive-other' : ev.namedDeny ? 'named-deny' : null;
+        // 里面讲到了单独拿来都不能给的那一点（openLabel 返回 null，D187）也不进
+        const label = ev.sensitiveOther || ev.namedDeny ? null : openLabel(core, mref, ev, target, memo);
+        const omitWhy = ev.sensitiveOther ? 'sensitive-other' : ev.namedDeny ? 'named-deny' : !label ? 'private-point' : null;
         if (omitWhy) {
           const id = stage1Row(core, ev, mref, target, 'omit', `stage1:${omitWhy}`);
           log('omit', i, ev, mref, id, `omit:${omitWhy}`);
-          metric(core, omitWhy === 'sensitive-other' ? 'gate.omit.sensitiveOther' : 'gate.omit.namedDeny');
+          metric(core, { 'sensitive-other': 'gate.omit.sensitiveOther', 'named-deny': 'gate.omit.namedDeny', 'private-point': 'gate.omit.privatePoint' }[omitWhy]);
           // 靠第一眼定的（规范比第一眼低，D135）另记一笔：看得见这条底线有多少是第一眼撑着的
           if (omitWhy === 'sensitive-other' && ev.sensitiveByGlance) metric(core, 'gate.omit.sensitiveOther.byGlance');
           return;
         }
         const id = stage1Row(core, ev, mref, target, 'share', `stage1:${ev.rule}:open`);
         const told = toldBefore(core, mref, target, ev, memo);
-        const label = openLabel(core, mref, ev, memo);
-        results[i] = { ref, verdict: 'share', vagueText: null, hintOk: false, appraisalRef: apRef(id), stage: 1, rule: ev.rule, ...(label ? { label } : {}), ...(told ? { told } : {}) };
+        results[i] = { ref, verdict: 'share', vagueText: null, hintOk: false, appraisalRef: apRef(id), stage: 1, rule: ev.rule, label, ...(told ? { told } : {}) };
         return;
       }
       if (ev.decision === 'pass') {
@@ -171,7 +199,13 @@ export async function gate(core, candidates, target, opt = {}) {
       }
       const told = toldBefore(core, it.mref, target, it.ev, memo);
       // 评估的模型说能说，说话的模型也得知道有人叮嘱过（D186）
-      const label = r.give || r.verdict === 'share' ? openLabel(core, it.mref, it.ev, memo) : null;
+      const full = r.verdict === 'share';
+      const label = r.give || full ? openLabel(core, it.mref, it.ev, target, memo) : null;
+      if (full && !label) {   // 原文里讲到了单独拿来都不能给的那一点（D187）
+        metric(core, 'gate.omit.privatePoint');
+        log('omit', it.i, it.ev, it.mref, r.appraisalId, 'omit:private-point');
+        return;
+      }
       results[it.i] = {
         ref: it.ref, verdict: r.verdict, vagueText: r.verdict === 'share_vague' ? (r.vagueText ?? null) : null,
         hintOk: r.verdict === 'aware_private' ? !!r.hintOk : false, appraisalRef: apRef(r.appraisalId), stage: 2, rule: it.ev.rule,

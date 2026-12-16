@@ -193,7 +193,7 @@ export function markNeedToKnowRead(core, id) { review.markNeedToKnowRead(core, i
 // ── 规则 ──────────────────────────────────────────────────────────────────
 
 /**
- * 加一条规则。do_not_remember 的目标：场合键 / 实体 / 记忆引用；disclosure：{entity | attribute | settingAttrs} + 限制；
+ * 加一条规则。do_not_remember 的目标：场合键 / 实体 / 记忆引用；disclosure：{entityId | attribute | settingKey | settingAttrs} + 限制、名单（discretion/owner-rules.js）；
  * mode：{settingKey} + 'off'|'live'。只能来自管理页（created_by='owner'）或经授权的工具（「别记这里」）。
  * @param {import('../core-types.js').CoreContext} core
  * @param {{kind: 'do_not_remember'|'disclosure'|'mode', target: object, value?: unknown, createdBy: string, note?: string, at: number}} rule

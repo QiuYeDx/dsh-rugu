@@ -91,10 +91,10 @@ export function normalizeRule(rule) {
   return { kind: rule.kind, target, value, createdBy: rule.createdBy, at: rule.at, note };
 }
 
-/** 规则改了：常驻区标脏（规则指向一个场合时只标那个场合；其余全部，§10.4 只标脏不换文本）。 */
-function rulesChanged(core, target) {
+/** 规则改了：常驻区标脏（「别记」、模式指向一个场合时只标那个场合；披露规则里的场合是从哪儿听来的，管的是别处，全部标，§10.4 只标脏不换文本）。 */
+function rulesChanged(core, target, kind) {
   invalidateRules(core);
-  residentDirty(core, typeof target?.settingKey === 'string' ? target.settingKey : null);
+  residentDirty(core, kind !== 'disclosure' && typeof target?.settingKey === 'string' ? target.settingKey : null);
 }
 
 /** 加一条规则（写一行；在调用方的事务里调用也行）。按场合的模式：同一个场合的旧模式规则一并撤销（最新的为准）。 */
@@ -112,7 +112,7 @@ export function addRule(core, rule) {
       r.kind, JSON.stringify(r.target), r.value == null ? null : JSON.stringify(r.value), r.createdBy, r.at, r.note);
     return Number(res.lastInsertRowid);
   });
-  rulesChanged(core, r.target);
+  rulesChanged(core, r.target, r.kind);
   core.log.info('admin.rule-added', { id, kind: r.kind });
   return id;
 }
@@ -120,12 +120,12 @@ export function addRule(core, rule) {
 export function revokeRule(core, id, ctx) {
   if (!isPosInt(id)) throw bad('revokeRule', 'id', '应为正整数');
   const at = Number.isFinite(ctx?.at) ? ctx.at : core.now();
-  const row = core.store.get('SELECT target_json FROM rules WHERE id = ? AND revoked_at IS NULL', id);
+  const row = core.store.get('SELECT kind, target_json FROM rules WHERE id = ? AND revoked_at IS NULL', id);
   const n = core.store.run('UPDATE rules SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL', at, id).changes;
   if (!n) { invalidateRules(core); return; }
   let target = null;
   try { target = JSON.parse(row?.target_json ?? 'null'); } catch { target = null; }
-  rulesChanged(core, target);
+  rulesChanged(core, target, row?.kind);
   core.log.info('admin.rule-revoked', { id });
 }
 

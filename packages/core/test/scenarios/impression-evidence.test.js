@@ -159,10 +159,23 @@ test('模型不可用、模型没写这个人：旧的都不会留着；失败�
   o.model = 'omit';
   await o.jobs();
   assert.deepEqual(o.now(), {});
+  assert.equal((await o.jobs()).ran, 0, '不一分钟一次地反复问');
+  await o.night();
+  await o.night();
   const n = o.calls.length;
-  assert.equal((await o.jobs()).ran, 0);
   assert.equal((await o.night()).skipped, 'nothing-new');
-  assert.equal(o.calls.length, n, '问过了，不反复问');
+  assert.equal(o.calls.length, n, '一共问过三次还是不写，就不再问了');
+
+  const b = await world(t, 'omit-once');
+  b.hide('唢呐');
+  b.model = 'omit';
+  await b.jobs();
+  b.model = 'ok';
+  await b.night();
+  assert.equal(b.now().shared, '印象标记，两只猫', '漏写一次不会一直空着（D187）');
+  const m = b.calls.length;
+  assert.equal((await b.night()).skipped, 'nothing-new');
+  assert.equal(b.calls.length, m, '写好了就从名单上划掉');
 });
 
 test('写印象的中间又隐藏了一条：这次的不写，接着重来', async (t) => {

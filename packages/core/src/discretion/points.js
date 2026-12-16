@@ -42,7 +42,9 @@ function placeLimit(core, m, memo) {
 }
 
 /** 这段记忆是用哪些消息、哪些事实来的。 */
-function sourcesOf(core, m, memo) {
+export function sourcesOf(core, m, memo) {
+  const key = `pointSources:${m.kind}:${m.id}`;
+  if (memo?.has(key)) return memo.get(key);
   const percepts = new Set();
   const facts = new Set();
   const addEpisodes = (ids) => {
@@ -64,13 +66,15 @@ function sourcesOf(core, m, memo) {
   } else if (m.kind === 'storyline' || m.kind === 'community') {
     addRefs(soft(core, 'consolidate.topicEvidence', () => core.mods.consolidate.topicEvidence(core, m), []) ?? []);
   } else for (const id of (memoryFacts(core, m, memo).perceptIds ?? []).slice(0, PERCEPTS_MAX)) percepts.add(id);
-  return { percepts: [...percepts], facts: [...facts] };
+  const out = { percepts: [...percepts], facts: [...facts] };
+  memo?.set(key, out);
+  return out;
 }
 
 /**
  * 这段记忆里有人叮嘱过别外传的那几点。单独的一件事、一句话返回 []（它自己的叮嘱看 ownLimit）。
  * 事实优先；没有提炼成事实的才用原话；原话整句就是那句叮嘱（「这事别外传」）的不算一点。
- * hidden：这一点被主人隐藏了（提醒里不写它是什么，只说有件事）；
+ * hidden：这一点被主人隐藏了（提醒里不写它是什么，只说有件事；别的情形见 gate.openLabel，D187）；
  * place：不是谁叮嘱的，是来源场合的规矩（「内部事务别外传」）。
  * @returns {{m: {kind: 'assertion'|'percept', id: number}, ref: string, text: string, kind: 'soft'|'strict', quote: string|null, by: number|null, deny: number[], allow: number[]|null, hidden?: boolean, place?: string}[]}
  */
@@ -125,4 +129,27 @@ function findPoints(core, m, memo) {
     add(x, clip(p.text, 120), lim, normOf(core, x, memo));
   }
   return out;
+}
+
+// 比对时不算数的字：代词、虚词、到处都有的字
+const COMMON = /[他她它我你您们的了在是和有说这那就也都还很不一个去来要会没过着到给把被跟吗呢吧啊呀]/gu;
+const pairsOf = (s) => {
+  const out = new Set();
+  for (const run of plainQuote(s).replace(COMMON, ' ').split(' ')) {
+    const cs = [...run];
+    for (let i = 0; i + 1 < cs.length; i++) out.add(cs[i] + cs[i + 1]);
+  }
+  return out;
+};
+
+/**
+ * 这段记忆的文字里有没有讲到那一点（D187）。只看字面，宁可多算：有一对挨着的字一样就算讲到了；那一点短得凑不出一对的也算。
+ * 换了说法、认不出来的算没讲到——提醒里照样说「有件事」，只是不写是什么。
+ */
+export function mentions(body, point) {
+  const want = pairsOf(point);
+  if (!want.size) return true;
+  const have = pairsOf(body);
+  for (const x of want) if (have.has(x)) return true;
+  return false;
 }

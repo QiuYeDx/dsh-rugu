@@ -144,3 +144,48 @@ test('提醒一个字都不省：放不下就整条不给，不会只给内容',
   for (const bodyChars of [4, 20, 300]) assert.match(render({ bodyChars }), REMIND);
   assert.match(render({ bodyChars: 60, outline: true }), REMIND, '「那段时间的经过」里的一行也带');
 });
+
+// ── 提醒自己不能把秘密带进来（D187）────────────────────────────────────────
+const gateIn = async (w, where, mref, extra = {}) => {
+  w.say(where, 'stranger', '在吗');
+  const target = { ...w.core.mods.discretion.targetFor(w.core, { settingKey: w.key(where), homeSettingKey: w.key(where), sessionId: null, triggerEntityId: w.entityOf('stranger'), mode: 'deliberate', at: w.clock.now() }), ...extra };
+  const ref = `${{ assertion: 'a', episode: 'e', window: 'w', storyline: 's' }[mref.kind]}${mref.id}`;
+  const [g] = await w.core.mods.discretion.gate(w.core, [{ ref, mref }], target, { mode: 'deliberate', deadlineMs: 800 });
+  return g ? w.core.mods.retrieve.render(w.core, { ref, mref, P: 1 }, { verdict: g.verdict, vagueText: g.vagueText, at: w.clock.now(), bodyChars: 300, settingKey: w.key(where), label: g.label }).rendered : null;
+};
+/** 给这个群写一条故事线，素材就是那段经历。 */
+const storyline = async (w, text) => {
+  w.llm.fallback.sleep = (req) => (req.system.includes('故事线') ? [...req.messages[0].content.matchAll(/【(s\d+)】/g)].map((m) => ({ type: 'storyline', setting: m[1], text })) : []);
+  await w.core.mods.consolidate.updateStoryline(w.core, w.key('gA'), {});
+  return { kind: 'storyline', id: w.core.store.get('SELECT id FROM storylines WHERE setting_key = ?', w.key('gA')).id };
+};
+const sensitive = (w, sens) => w.core.store.run(`INSERT INTO glances(percept_id, setting_key, state, sens, created_at) SELECT id, setting_key, 'done', ?, ? FROM percepts WHERE text LIKE '%唢呐%'
+  ON CONFLICT(percept_id) DO UPDATE SET state = 'done', sens = excluded.sens`, sens, w.clock.now());
+
+test('正文没讲到的那件事，提醒里也不写是什么，只说有件事', async (t) => {
+  const w = await world(t, 'unsaid');
+  const r = await gateIn(w, 'gB', await storyline(w, '大家约了周六去爬山'));
+  assert.match(r, /周六去爬山（其中有件事，[^」]*叮嘱过别外传。别的照常）/);
+  assert.doesNotMatch(r, /唢呐/);
+});
+
+test('单独拿来都不给的高敏感私事：不会从故事线的提醒里绕出去；正文讲到了就整条不给', async (t) => {
+  for (const [text, want] of [['大家约了周六去爬山', /有件事/], ['大家约了爬山，有人在学吹唢呐', null]]) {
+    const w = await world(t, `sens-${want ? 'unsaid' : 'said'}`);
+    const line = await storyline(w, text);
+    assert.ok(await gateIn(w, 'gB', line));
+    sensitive(w, 0.9);
+    assert.equal(await gateIn(w, 'gB', w.units().fact), null, '那件事自己不给');
+    const r = await gateIn(w, 'gB', line);
+    if (want) { assert.match(r, want); assert.doesNotMatch(r, /唢呐/); } else assert.equal(r, null);
+  }
+});
+
+test('一次发到原来的群和公开的地方：卡片上照样写着是哪一点', async (t) => {
+  const cards = [];
+  const w = await world(t, 'batch', { onSpot: false, appraise: (req) => { cards.push(req.messages[0].content); return [{ id: 'c1', flow: '…', judgement: '…', verdict: 'share_vague', vague: '周末有人约着去爬山', hint: false, sens: 0.1, limit: 'none', reason: '测试' }]; } });
+  w.later('strict');
+  w.say('gA', 'friend', '嗯');
+  await gateIn(w, 'gA', w.units().episode, { batchTargets: [w.core.mods.discretion.audienceOf(w.core, w.key('publicSpace'), w.clock.now())] });
+  assert.match(cards.join(''), /其中有人叮嘱过别外传的[^\n]*他在学吹唢呐/);
+});
