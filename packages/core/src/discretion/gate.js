@@ -23,7 +23,7 @@ import { evaluate } from './stage1.js';
 import { prepareItem, lookupCache, runStage2, writeAppraisal, triggerClass, failureVerdict, failItem } from './stage2.js';
 import { logDecision } from './told.js';
 import { glancesOf } from './glance.js';
-import { explicitLimit } from './norms.js';
+import { limitedPoints, ownLimit } from './points.js';
 
 const apRef = (id) => `ap${id}`;
 
@@ -52,15 +52,19 @@ function subjectOf(ev) { return (ev.subjects ?? [])[0] ?? null; }
 /**
  * 非公开目标上原文放进来的那条带的来源标签（D113，和工作记忆同一套事实）：limit = 核对过原话的叮嘱（norms.explicitLimit），
  * 渲染成「（他叮嘱过别外传：「原话」）」；别的场合的来源在说不出名字时按结构写「私聊时」/「在另一个群里」（retrieve.render 按 label 有无决定）。
+ * D186：一段经历、一段聊天里只有其中几点被叮嘱过的，写成 points（是哪几点、谁叮嘱的），不整段标。
  * 读不到返回 {limit: null}（照样带上，渲染据此写结构化的场合）。
  */
 function openLabel(core, mref, ev, memo) {
   let lim = null;
+  let points = [];
   try {
     const g = mref.kind === 'percept' ? glancesOf(core, [mref.id]).get(mref.id) ?? null : null;
-    lim = explicitLimit(core, mref, g, memo);
+    points = limitedPoints(core, mref, memo).map((p) => ({ ref: p.ref, text: p.hidden ? null : p.text, quote: p.quote, by: p.by, ...(p.place ? { place: p.place } : {}) }));
+    if (!points.length) lim = ownLimit(core, mref, g, memo);
   } catch { lim = null; }
-  return { limit: lim ? { kind: lim.kind, quote: lim.quote ?? null, by: lim.by ?? null } : null, open: true, rule: ev.rule ?? null };
+  return { limit: lim ? { kind: lim.kind, quote: lim.quote ?? null, by: lim.by ?? null } : null, ...(points.length ? { points } : {}),
+    open: true, rule: ev.rule ?? null };
 }
 
 /**
@@ -166,13 +170,15 @@ export async function gate(core, candidates, target, opt = {}) {
         return;
       }
       const told = toldBefore(core, it.mref, target, it.ev, memo);
+      // 评估的模型说能说，说话的模型也得知道有人叮嘱过（D186）
+      const label = r.give || r.verdict === 'share' ? openLabel(core, it.mref, it.ev, memo) : null;
       results[it.i] = {
         ref: it.ref, verdict: r.verdict, vagueText: r.verdict === 'share_vague' ? (r.vagueText ?? null) : null,
         hintOk: r.verdict === 'aware_private' ? !!r.hintOk : false, appraisalRef: apRef(r.appraisalId), stage: 2, rule: it.ev.rule,
         ...(r.verdict === 'aware_private' ? { hintSpecific: hintSpecific(core, it.ev, memo) } : {}),
         ...(told ? { told } : {}), ...(r.cached ? { cached: true } : {}),
         // 评估不了、按设置照给的（D169）：带上和非公开目标原文放进来时同一套来源标签（核对过原话的叮嘱、别处的来源按结构写），由她自己掂量
-        ...(r.give ? { label: openLabel(core, it.mref, it.ev, memo), failGive: true } : {}),
+        ...(label && (r.give || label.limit || label.points) ? { label } : {}), ...(r.give ? { failGive: true } : {}),
       };
       if (r.verdict === 'aware_private') log('aware_private', it.i, it.ev, it.mref, r.appraisalId, 'stage2:aware_private');
     };

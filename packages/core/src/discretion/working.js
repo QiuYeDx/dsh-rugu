@@ -2,11 +2,12 @@
 // D113「功能优先」：知道的事带着来源标签进来，说不说、说多少由她回话时看着标签自己掂量；代码只挡少数几种底线，不分说出口的档位。
 // 只跑第一段（同步、零 LLM、不调第二段、不等第一眼）：
 //   - 整批不进：没有触发者、目标是 publicLike（B2 的场合）、说出去就是最终的渠道（preSendGate:false）而对方不是管理者、批量提示词；
-//   - 逐条不进（excluded，discretion_log 记 wm-excluded:<rule>）：第一段 block（隐藏 / 忘掉 / 撤回 / missing / error、B1 strict 和叮嘱里
+//   - 逐条不进（excluded，discretion_log 记 wm-excluded:<rule>）：第一段 block（隐藏 / 忘掉 / 撤回 / missing / error、叮嘱里
 //     被点名的人在场、B3、B4 block、B5），叮嘱里被点名的人的关系人确实在这里（named-deny；「可能在」不算，定叮嘱的人自己在问的不算），
 //     以及给第三方的敏感私事（sensitive-other：敏感度 ≥ b5Sensitivity——还没提炼的用第一眼的 sens——、不是他自己的事、
 //     听的不只是管理者、这里有人当时没听到而且不在同一场合）。
-//     例外（B1 豁免，D106，原样）：触发者自己的一句（A4）因为 B1 被挡，而这句话跟眼前的事有关（第一眼的 asks，卡片上只有他和她；他还开着的
+//     严格叮嘱过别外传的（ev.askedStrict）：跟眼前无关的不主动冒出来（规则记 B1）——普通回想照样想得起（D186）。
+//     例外（B1 豁免，D106，原样）：触发者自己的一句（A4），而这句话跟眼前的事有关（第一眼的 asks，卡片上只有他和她；他还开着的
 //     意图的来源行；在叮嘱他前面一句要她照着做的话（applies）；或者他就在这里提起了它）、限制是他自己的话定的（第一眼核对过原话，
 //     或者 restricted_by 是他）、这里也没有被点名不许知道的人——这时她照样记得（「我说个数你乘3」「别告诉他们规则哈」），带着叮嘱进来。
 //   - 其余一律进来：第一段放行的、封顶的（B1 soft / relation / 可能在场、B4 封顶（标签「主人定过」）、还没评估、敏感 < 0.7、晚到的成员、她自己的猜测……）都给原文，
@@ -30,6 +31,7 @@ import { writeAppraisal, triggerClass } from './stage2.js';
 import { logDecision } from './told.js';
 import { glancesOf, glanceState, glanceLimited, ensureGlances } from './glance.js';
 import { explicitLimit } from './norms.js';
+import { ownLimit } from './points.js';
 
 const TRIGGER_KINDS = new Set(['utterance', 'action']);
 const SELF_KINDS = new Set(['self-utterance', 'self-action']);
@@ -216,14 +218,16 @@ export function admitWorking(core, refs, target) {
       }
       let rule;
       let limit = null;
-      if (ev.decision === 'block') {
-        // B1 豁免（D106）：他自己的一句、要她做点什么、限制是他自己定的、这里没有被点名不许知道的人
-        if (ev.rule === 'B1' && w?.rule === 'A4' && b1Exempt(core, ev, g, r, trigEq, a, memo, glances, onTopicMin)) {
+      if (ev.decision === 'block' || ev.askedStrict) {
+        // 严格叮嘱过的（D106）：他自己的一句、跟眼前的事有关、限制是他自己定的、这里没有被点名不许知道的人 → 带着叮嘱在心里；
+        // 跟眼前无关的不主动冒出来（他提起来、有人问起时普通回想照样想得起，带着提醒，D186）
+        const b1 = ev.decision === 'block' ? ev.rule === 'B1' : ev.askedStrict;
+        if (b1 && w?.rule === 'A4' && b1Exempt(core, ev, g, r, trigEq, a, memo, glances, onTopicMin)) {
           rule = 'A4';
           const n = ev.norm ?? {};
           limit = explicitLimit(core, m, g, memo) ?? { kind: 'strict', quote: n.restrictionQuote ?? null, by: n.restrictedBy ?? w.tellerId ?? null, deny: n.deny ?? [] };
         } else {
-          exclude(r, ev.rule ?? 'error', ev, { subject: (ev.subjects ?? [])[0] ?? null });
+          exclude(r, ev.decision === 'block' ? ev.rule ?? 'error' : 'B1', ev, { subject: (ev.subjects ?? [])[0] ?? null });
           continue;
         }
       } else if (ev.sensitiveOther || ev.namedDeny) {
@@ -234,7 +238,7 @@ export function admitWorking(core, refs, target) {
         continue;
       } else {
         rule = w?.rule ?? ev.rule;
-        limit = explicitLimit(core, m, g, memo);
+        limit = ownLimit(core, m, g, memo);
       }
       const n = ev.norm ?? {};
       const f = ev.facts ?? memoryFacts(core, m, memo);

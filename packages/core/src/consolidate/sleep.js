@@ -25,8 +25,9 @@ import { selfId, suppressedSet } from './memory.js';
 import { timeMaintenanceImpl, followUpUnknownPlans } from './time.js';
 import { generalizeStep } from './generalize.js';
 import { reflectStep } from './reflect.js';
-import { impressionsBatch, entitiesNeedingImpressions, maybeSamePairs } from './impressions.js';
+import { impressionsBatch, entitiesNeedingImpressions, maybeSamePairs, queueImpressionsImpl, unsupportedImpressions } from './impressions.js';
 import { storylineBatch, settingsNeedingStoryline } from './storyline.js';
+import { refreshTopicsImpl } from './topics.js';
 import { rebuildCommunities } from './communities.js';
 import { selfStep } from './self.js';
 import { correctStep } from './correct.js';
@@ -482,12 +483,20 @@ async function runSleep(core, at, signal) {
     // 白天有人刚有了名字（入群时只有账号，后来带着名片说话了），提炼按名字另立的那份档案今晚就和他挂上 same，不用等下次启动
     let ghosts;
     try { ghosts = core.mods.entities.repairMentionGhosts(core); } catch (e) { ghosts = { skipped: `error:${errCode(e)}` }; }
+    // 再（D184，纯代码）：查一遍全部现在的印象——白天漏掉的、以前版本留下来的，证据变了的当场处理，不等轮到这个人，也不占模型次数
+    let refreshed;
+    try {
+      refreshed = core.mods.entities.refreshImpressions(core, { rewrite: 'night', at });
+      const bare = unsupportedImpressions(core);
+      if (bare.length) queueImpressionsImpl(core, bare);
+      refreshed = { ...refreshed, unsupported: bare.length };
+    } catch (e) { refreshed = { skipped: `error:${errCode(e)}` }; }
     const ids = entitiesNeedingImpressions(core).slice(0, p.impressions.perCall);
     const pairs = maybeSamePairs(core, { limit: p.impressions.maybeSamePerCall, at });
-    if (!ids.length && !pairs.length) return { skipped: 'nothing-new', detail: { ghosts } };
-    if (run.calls >= run.max) return { skipped: 'llm-cap', detail: { ghosts } };
+    if (!ids.length && !pairs.length) return { skipped: 'nothing-new', detail: { ghosts, refreshed } };
+    if (run.calls >= run.max) return { skipped: 'llm-cap', detail: { ghosts, refreshed } };
     const r = wrap(await impressionsBatch(core, ids, { run, signal, at, pairs }));
-    return { ...r, detail: { ...(r.detail ?? {}), ghosts } };
+    return { ...r, detail: { ...(r.detail ?? {}), ghosts, refreshed } };
   });
   await step(6, 'time', async () => {
     const t = timeMaintenanceImpl(core, at);
@@ -500,6 +509,8 @@ async function runSleep(core, at, signal) {
   await step(7, 'settings', async () => {
     const detail = {};
     const errors = [];
+    // 先（D185，纯代码）：查一遍全部故事线和社区摘要，白天漏掉的、以前版本留下来的当场处理，不等轮到它、也不看这晚模型行不行
+    try { detail.refreshed = refreshTopicsImpl(core, { rewrite: 'night', at }); } catch (e) { errors.push(`refresh:${errCode(e)}`); }
     try {
       const keys = settingsNeedingStoryline(core);
       const s = keys.length ? await storylineBatch(core, keys, { run, signal, at, learnRules: true }) : { updated: [], rules: 0, skipped: 'nothing-new' };

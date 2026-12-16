@@ -124,7 +124,12 @@ test('性质：底线命中的条目，任何放行路径和第二段都推翻�
       if (before.decision === 'block') expect(true, ['none'], 'stage1-block');
       if (kind === 'link') expect(!tg.managerOnly && nNonEmpty, ['none'], 'B3');
       if (kind === 'assertion') {
-        expect(norm.restriction === 'strict' && nNonEmpty && !tg.managerOnly, ['none'], 'B1-strict');
+        // D186：非公开目标上严格叮嘱的也带着提醒进来；公开、收不回的照旧不提
+        expect(norm.restriction === 'strict' && nNonEmpty && !tg.managerOnly && strictT, ['none'], 'B1-strict');
+        if (norm.restriction === 'strict' && nNonEmpty && !strictT && v === 'share' && !tg.managerOnly) {
+          checked += 1;
+          if (!items[0]?.label?.limit) violations.push({ i, why: 'B1-no-reminder', tk, norm });
+        }
         expect(!!norm.deny && tg.people.includes(norm.deny[0]) && !tg.managerOnly, ['none'], 'B1-deny');
         expect(!!norm.deny && tg.people.includes(norm.deny[0]) && tg.managerOnly && strictT, notShare, 'B1-deny-manager');
         expect(tg.pubLike && narrower && norm.sensitivity >= 0.5, ['none'], 'B2-omit');

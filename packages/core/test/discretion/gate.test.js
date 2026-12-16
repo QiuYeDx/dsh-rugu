@@ -50,8 +50,10 @@ test('第一段放行和拦下都写判定记录；返回的 appraisalRef 指向
     const ownFact = W.assertion({ text: '主人说今晚加班', subjects: [owner], sources: [{ speaker: owner, perceivedIn: dm.key }] });
     W.D.writeNorm(W.core, ownFact, { sensitivity: 0.2 });
     W.D.recordKnowledge(W.core, ownFact, [{ whoKind: 'entity', whoRef: String(owner), since: W.now(), basis: 'subject' }]);
-    const secret = W.assertion({ text: '阿明说别告诉别人', subjects: [ming], sources: [{ speaker: ming, perceivedIn: mingDm.key }] });
-    W.D.writeNorm(W.core, secret, { restriction: 'strict', sensitivity: 0.5 });
+    const secret = W.assertion({ text: '阿明说别告诉小李', subjects: [ming], sources: [{ speaker: ming, perceivedIn: mingDm.key }] });
+    const li = W.person('小李');
+    W.presence(club.key, [W.me, li], W.now(), 'recent-speakers');
+    W.D.writeNorm(W.core, secret, { restriction: 'strict', deny: [li], sensitivity: 0.5 });
     let items = await W.gate([ownFact], W.target(dm.key));
     assert.equal(items.length, 1);
     assert.equal(items[0].verdict, 'share');
@@ -343,7 +345,9 @@ test('第二段的对外入口：底线命中的不送去评估；一次调用�
   const { W, club, ming, mingDm, facts } = await scene('g-stage2', { llm, texts, config: { discretion: { stage2: { perSettingPerHour: 3, onFailure: 'omit' } } } });
   try {
     const secret = W.assertion({ text: '阿明说千万别外传', subjects: [ming], sources: [{ speaker: ming, perceivedIn: mingDm.key }] });
-    W.D.writeNorm(W.core, secret, { restriction: 'strict', sensitivity: 0.6 });
+    const li = W.person('小李');
+    W.presence(club.key, [W.me, li], W.now(), 'recent-speakers');
+    W.D.writeNorm(W.core, secret, { restriction: 'strict', deny: [li], sensitivity: 0.6 });
     const out = await W.D.stage2(W.core, [secret, ...facts], W.target(club.key), { deadlineMs: 3000 });
     assert.equal(out.get(W.ref(secret)).verdict, 'omit');
     assert.equal(llm.callsFor('appraise').length, 2, '9 条分两次');

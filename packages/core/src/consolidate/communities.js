@@ -4,10 +4,12 @@
 //   - 划分：确定性的标签传播（按 id 顺序、平局取小的标签），≥ minMembers 个成员才算一个社区，太大的按图里的度截到 maxMembers。
 //   - 成员没变、之后也没有新的事实：保留原来的摘要，不花 LLM。变了的一次调用批量写标签和摘要；被取代的旧社区 is_current=0，
 //     删掉它的嵌入（旧主题摘要不再和新的抢召回位置），行和规范都留着。
+//   - 用到的事实记在 evidence_json（D185）：之后其中有被隐藏的，topics.js 当场停用。
 //   - 社区是带规范的记忆单元（owner_kind='community'），规范经 discretion.inheritNorm 从用到的事实继承（复述类）。
 import { params } from './params.js';
 import { DATA_ONLY, DAY, callLlm, canCall, chunksOf, errCode, forPrompt, fromModel, metric, parseJsonLines, safeJson, warn } from './util.js';
 import { entityLabeler, selfId, strictestNorm, suppressedSet } from './memory.js';
+import { communityTainted } from './topics.js';
 
 const PROMPT_VER = 'communities-v1';
 const SYSTEM = [
@@ -75,14 +77,6 @@ export function partition(core, { since, rounds, minMembers, maxMembers }) {
     .map((g) => (g.length > maxMembers ? [...g].sort((x, y) => degree(y) - degree(x) || x - y).slice(0, maxMembers) : g).sort((x, y) => x - y));
 }
 
-/** 社区写好之后，成员的事实有没有被隐藏、忘掉的（有就重写或退休，摘要里不能还留着）。 */
-function suppressedAfter(core, members, t) {
-  const ids = members.filter((x) => Number.isInteger(x));
-  if (!ids.length || !Number.isFinite(t)) return false;
-  return !!core.store.get(`SELECT 1 AS ok FROM suppressions x JOIN assertion_entities ae ON x.owner_kind = 'assertion' AND x.owner_id = ae.assertion_id
-      WHERE ae.role IN ('subject','object') AND ae.entity_id IN (${ids.map(() => '?').join(',')}) AND x.at > ? LIMIT 1`, ...ids, t);
-}
-
 const overlap = (a, b) => {
   const sa = new Set(a);
   const inter = b.filter((x) => sa.has(x)).length;
@@ -98,9 +92,9 @@ export async function rebuildCommunities(core, ctx) {
   const at = ctx.at;
   const since = at - p.communities.windowDays * DAY;
   const parts = partition(core, { since, rounds: p.communities.rounds, minMembers: p.communities.minMembers, maxMembers: p.communities.maxMembers });
-  const current = core.store.all('SELECT id, members_json, built_at FROM communities WHERE is_current = 1')
+  const current = core.store.all('SELECT * FROM communities WHERE is_current = 1')
     .map((c) => ({ ...c, members: safeJson(c.members_json, []) }))
-    .map((c) => ({ ...c, dirty: suppressedAfter(core, c.members, c.built_at) }));
+    .map((c) => ({ ...c, dirty: communityTainted(core, c) }));
   const label = entityLabeler(core);
   const todo = [];
   let kept = 0;
@@ -113,8 +107,8 @@ export async function rebuildCommunities(core, ctx) {
     const usable = facts.filter((f) => !hidden.has(`a${f.id}`)).slice(0, p.communities.factsPerCommunity);
     if (!usable.length) continue;
     const same = current.find((c) => c.members.length === members.length && overlap(c.members, members) === 1);
-    // 成员没变、也没有新事实、写好之后也没有事实被隐藏：保留原来的摘要
-    if (same && !same.dirty && !usable.some((f) => f.recorded_at > same.built_at)) { kept += 1; same.keep = true; continue; }
+    // 成员没变、也没有新事实、写好之后也没有事实被隐藏或恢复：保留原来的摘要
+    if (same && !same.dirty && !same.stale && !usable.some((f) => f.recorded_at > same.built_at)) { kept += 1; same.keep = true; continue; }
     todo.push({ members, facts: usable, label: `c${todo.length + 1}` });
   }
   // 成员一个都不再活跃的旧社区：退休
@@ -147,12 +141,14 @@ export async function rebuildCommunities(core, ctx) {
         }
         const top = [...settings.entries()].sort((a, b) => b[1] - a[1])[0];
         const settingKey = top && top[1] / c.facts.length >= p.communities.dominantShare ? top[0] : null;
+        // 等模型的时候又有事实被隐藏了：这一段里可能就有它，不写，下一晚重来
+        if (suppressedSet(core, c.facts.map((f) => `a${f.id}`)).size) { metric(core, 'communities.changed'); continue; }
         const replaced = current.filter((x) => !x.keep && overlap(x.members, c.members) >= 0.5).map((x) => x.id);
         try {
           core.store.tx((db) => {
             for (const id of replaced) db.run('UPDATE communities SET is_current = 0 WHERE id = ?', id);
-            const id = Number(db.run('INSERT INTO communities(setting_key, label, summary, members_json, built_at, is_current) VALUES (?, ?, ?, ?, ?, 1)',
-              settingKey, lab, summary, JSON.stringify(c.members), at).lastInsertRowid);
+            const id = Number(db.run('INSERT INTO communities(setting_key, label, summary, members_json, built_at, is_current, evidence_json) VALUES (?, ?, ?, ?, ?, 1, ?)',
+              settingKey, lab, summary, JSON.stringify(c.members), at, JSON.stringify(c.facts.map((f) => `a${f.id}`))).lastInsertRowid);
             const ref = { kind: /** @type {const} */ ('community'), id };
             const evidence = c.facts.map((f) => ({ kind: /** @type {const} */ ('assertion'), id: f.id }));
             core.mods.discretion.writeNorm(core, ref, strictestNorm(core, c.facts.map((f) => `a${f.id}`)));

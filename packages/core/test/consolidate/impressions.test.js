@@ -87,7 +87,7 @@ test('哪些实体要重建：事实在上次生成之后变过的；她自己�
   } finally { await w.cleanup(); }
 });
 
-test('证据全被隐藏：写一个空版本，旧的印象文字不再当成现在的', async () => {
+test('证据全被隐藏：这一层停用，没有现在的版本，历史留着；看过了就不再每晚重复（D184）', async () => {
   const llm = new FakeLLM({ fallback: { sleep: reply((req, text) => [...text.matchAll(/【(P\d+)】/g)].map((m) => ({ type: 'impression', entity: m[1], text: '印象' }))) } });
   const w = await world({ llm });
   try {
@@ -97,8 +97,10 @@ test('证据全被隐藏：写一个空版本，旧的印象文字不再当成�
     w.hidden.add(x.priv.ref);
     const r = await impressionsBatch(core, [x.ming], { run: newRun(2), at: T0 + 2 * DAY });
     assert.equal(r.cleared, 1);
-    const cur = core.store.get("SELECT text FROM entity_impressions WHERE entity_id = ? AND layer = 'private' AND is_current = 1", x.ming);
-    assert.equal(cur.text, '');
+    const rows = core.store.all("SELECT text, is_current FROM entity_impressions WHERE entity_id = ? AND layer = 'private'", x.ming);
+    assert.deepEqual(rows.map((y) => ({ ...y })), [{ text: '印象', is_current: 0 }]);
+    assert.equal(core.store.get("SELECT COUNT(*) AS n FROM entity_impressions WHERE entity_id = ? AND layer = 'shared' AND is_current = 1", x.ming).n, 1, '另一层不受影响');
+    assert.ok(!entitiesNeedingImpressions(core).includes(x.ming));
   } finally { await w.cleanup(); }
 });
 

@@ -164,6 +164,8 @@ export async function createPersonaMemory(opt) {
     await step('self', () => ({ self: core.mods.entities.ensureSelf(core), principal: core.mods.entities.ensurePrincipal(core) }));
     await step('ghosts', () => core.mods.entities.repairMentionGhosts(core));   // D108、D160：撤掉提及造出来的「假人」、重复档案挂到有账号的人身上（幂等）
     await step('tombstones', () => core.mods.admin.reapplyTombstones(core));
+    await step('impressions', () => core.mods.entities.refreshImpressions(core));   // D184：以前留下来的、用到了被隐藏内容的印象当场换掉（不调模型）
+    await step('topics', () => core.mods.consolidate.refreshTopics(core));   // D185：故事线、社区摘要同样
     if (opt.startWorker !== false) {
       await step('worker', () => core.mods.worker.start(core));   // 线程起来之前先清扫向量缓存（§12.8）
       await step('space', () => core.mods.worker.ensureSpace(core));

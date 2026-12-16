@@ -41,6 +41,7 @@ const PHRASES = {
     relation: (a, r) => `${a}的${r}`, sep: '，',
     inPrivate: '私聊时', inOtherGroup: '在另一个群里',
     limitTag: (s, q) => (q ? `（${s}叮嘱过别外传：「${q}」）` : `（${s}叮嘱过别外传）`),
+    pointsTag: (list, more) => `（其中${list.map((p) => `${p.text ? `「${p.text}」` : '有件事'}，${p.place ? `那里的规矩是「${p.place}」` : `${p.by}叮嘱过别外传${p.quote ? `：「${p.quote}」` : ''}`}`).join('；')}${more ? `；还有${more}件也是` : ''}。别的照常）`,
   },
   en: {
     you: 'you', someone: 'someone', here: 'here', inPlace: (l) => `in "${l}"`, inDescribed: (l) => `in ${l}`,
@@ -67,8 +68,11 @@ const PHRASES = {
     relation: (a, r) => `${a}'s ${r}`, sep: ', ',
     inPrivate: 'in a private chat', inOtherGroup: 'in another group',
     limitTag: (s, q) => (q ? ` (${s} asked you not to pass it on: "${q}")` : ` (${s} asked you not to pass it on)`),
+    pointsTag: (list, more) => ` (only this part is private: ${list.map((p) => `${p.text ? `"${p.text}"` : 'one thing'} - ${p.place ? `the rule there: "${p.place}"` : `${p.by} asked you not to pass it on${p.quote ? `: "${p.quote}"` : ''}`}`).join('; ')}${more ? `; and ${more} more` : ''}. The rest is fine)`,
   },
 };
+/** 一条后面最多写出几点被叮嘱的（D186），多的只写「还有 n 件」。 */
+const POINTS_SHOWN = 3;
 export function phrasesFor(core) {
   const loc = String(core.ports.selfProfile?.locale ?? 'zh').toLowerCase().split(/[-_]/)[0];
   return PHRASES[loc] ?? PHRASES.zh;
@@ -102,7 +106,7 @@ function whenOf(core, ms, at, style, tzOffsetMin) {
  * @param {import('../core-types.js').ScoredCandidate & {fok?: boolean, occurrence?: object, meta?: object}} c
  * @param {{verdict: 'share'|'share_vague', vagueText?: string|null, at: number, itemChars: number, settingKey?: string|null,
  *          previous?: {candidate: object, verdict: 'share'|'share_vague', vagueText?: string|null}|null,
- *          label?: {limit?: {quote: string|null, by: number|null}|null}|null}} opt
+ *          label?: {limit?: {quote: string|null, by: number|null}|null, points?: {text: string|null, quote: string|null, by: number|null, place?: string}[]}|null}} opt
  *        label（D113）：关口①在非公开目标上原文放进来的条目带的来源标签——说不出名字的别处来源按结构写，核对过原话的叮嘱写在后面
  *        timeStyle【补】（D148）：时间的写法，'full'（缺省：几个小时以内带「多久以前」）/ 'day'（不带「多久以前」：常驻区这种会冻结一段时间的文字用）
  *        excerpt【补】（D155）：几句线索（回忆这条路才给）；正文放不下时截和它们最对得上的那一段（focusOn），不是从头截
@@ -119,7 +123,8 @@ export function render(core, c, opt) {
     // D165：bodyChars = 正文的上限（来源说法、附注另算）；没给时照旧 itemChars 管整条
     const bodyChars = Number.isFinite(opt?.bodyChars) && opt.bodyChars > 0 ? Math.floor(opt.bodyChars) : null;
     const max = bodyChars ?? (Number.isFinite(opt?.itemChars) && opt.itemChars > 0 ? opt.itemChars : core.config.get().recall.involuntary.itemChars);
-    const fitX = (prefix, content, suffix) => (bodyChars ? fitBody(prefix, content, suffix, bodyChars) : { text: fit(prefix, content, suffix, max), clipped: false });
+    // reserve：后面还要接的提醒（D186）占的字数
+    const fitX = (prefix, content, suffix, reserve = 0) => (bodyChars ? fitBody(prefix, content, suffix, bodyChars) : { text: fit(prefix, content, suffix, max - reserve), clipped: false });
     const target = opt?.settingKey ?? null;
     const san = (t) => safe(core, 'sanitize', () => core.mods.intake.sanitizeForPrompt(core, String(t ?? '')), String(t ?? '').replace(/\s+/g, ' '));
     // 只有「能说」「说个大概」两种结论才有文字；别的（aware_private / omit / pending / 没给）一律不给内容（fail closed，§9.3.4）
@@ -189,6 +194,16 @@ export function render(core, c, opt) {
       return { rendered: clip(`（${src}${L.fok}）`, max), provenance: src, confidence: round2(sure) };
     }
 
+    // D186：一段经历里只有其中一点被叮嘱过的，说清是哪一点，别的照常
+    const by = (id) => (id != null ? who(id) : L.someone);
+    // 新旧两版合成一句时，只有旧的那版被叮嘱过的，提醒也要带上
+    const label = opt?.label?.points?.length || opt?.label?.limit ? opt.label : opt?.previous?.label ?? null;
+    const pts = Array.isArray(label?.points) ? label.points : [];
+    const reminder = pts.length ? L.pointsTag(pts.slice(0, POINTS_SHOWN).map((p) => ({ text: p.text ? clip(san(p.text), 24) : '', by: by(p.by), quote: p.quote ? clip(san(p.quote), 20) : '', place: p.place ? clip(san(p.place), 20) : '' })), Math.max(0, pts.length - POINTS_SHOWN))
+      : label?.limit ? L.limitTag(by(label.limit.by), label.limit.quote ? clip(san(label.limit.quote), 40) : '') : '';
+    // 提醒一个字都不截、也不省：放不下就整条不给，不能只给内容
+    if (reminder && !bodyChars && max - charLen(reminder) < 12) return none;
+
     // ── 那段时间的经过（D156）：时间（不带「多久以前」）· 在哪儿 · 这段经历的一句话（上下文头去掉开头的日期，空的用「标题：第一句」）──
     if (opt?.outline) {
       const line = san(m.kind === 'episode' ? outlineText(core, m.row) : contentOf(core, m, { L, who }));
@@ -196,8 +211,8 @@ export function render(core, c, opt) {
       const when = m.time != null ? whenOf(core, m.time, at, 'day', tzOffsetMin) : '';
       const head = [when, prov.whereText].filter(Boolean).join(' · ');
       const hedgeO = sure < x.render.hedgeAbove ? L.maybe : '';
-      const f = fitX(head ? `${head} · ${hedgeO}` : hedgeO, line, '');
-      return { rendered: f.text, provenance: prov.text, confidence: round2(sure), ...(f.clipped ? { clipped: true } : {}) };
+      const f = fitX(head ? `${head} · ${hedgeO}` : hedgeO, line, '', charLen(reminder));
+      return { rendered: `${f.text}${reminder}`, provenance: prov.text, confidence: round2(sure), ...(f.clipped ? { clipped: true } : {}) };
     }
 
     // ── 内容 ──
@@ -210,8 +225,6 @@ export function render(core, c, opt) {
     }
     let notes = notesOf(core, m, c, { L, at, previous: !!opt?.previous, tzOffsetMin, timeStyle });
     // 核对过原话的叮嘱（D113：非公开目标上原文放进来的条目带着它，和工作记忆同一个标签；说不说由她看着标签判断，外发守护只挡原样复述）
-    const lim = opt?.label?.limit;
-    if (lim) notes = `${L.limitTag(lim.by != null ? who(lim.by) : L.someone, lim.quote ? clip(san(lim.quote), 40) : '')}${notes}`;
     let hedge = '';
     let faint = '';
     if (sure < x.render.hedgeAbove) { hedge = L.maybe; faint = L.faint; } else if (sure <= x.render.sureAbove || maybeSame) hedge = L.maybe;
@@ -222,12 +235,13 @@ export function render(core, c, opt) {
     if (Array.isArray(opt?.excerpt) && opt.excerpt.length) {
       if (bodyChars) { const c2 = focusOn(core, content, bodyChars, opt.excerpt); focused = c2 !== content; content = c2; }
       else {
-        const room = max - charLen(prefix) - charLen(`${notes}${faint}`);
-        content = focusOn(core, content, room >= 4 ? room : max - charLen(prefix), opt.excerpt);
+        const left = max - charLen(reminder) - charLen(prefix);
+        const room = left - charLen(`${notes}${faint}`);
+        content = focusOn(core, content, room >= 4 ? room : left, opt.excerpt);
       }
     }
-    const f = fitX(prefix, content, `${notes}${faint}`);
-    return { rendered: f.text, provenance: prov.text, confidence: round2(sure), ...(f.clipped || focused ? { clipped: true } : {}) };
+    const f = fitX(prefix, content, `${notes}${faint}`, charLen(reminder));
+    return { rendered: `${f.text}${reminder}`, provenance: prov.text, confidence: round2(sure), ...(f.clipped || focused ? { clipped: true } : {}) };
   } catch (e) {
     safe(core, 'render', () => { throw e; }, null);
     return none;

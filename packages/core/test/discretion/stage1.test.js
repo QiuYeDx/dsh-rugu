@@ -150,7 +150,7 @@ test('A3：公开来源、本人说自己的事、不敏感 → 放行；陌生�
   } finally { await W.cleanup(); }
 });
 
-test('B1 strict：「这事别告诉别人」→ 任何新知情者都不提，也不进第二段（S10 的第一段）', async () => {
+test('B1 strict：「这事别告诉别人」→ 非公开的地方带着提醒进来（D186），公开的地方任何新知情者都不提，也不进第二段（S10 的第一段）', async () => {
   const { W, ming, mingDm, game } = await base('s1-b1-strict');
   try {
     const p = W.percept({ settingKey: mingDm.key, actor: ming, text: '我要换工作了，这事别告诉别人', visibleTo: 'participants', presenceSetId: null });
@@ -158,8 +158,10 @@ test('B1 strict：「这事别告诉别人」→ 任何新知情者都不提，�
     W.D.writeNorm(W.core, a, { restriction: 'strict', allow: [], restrictionQuote: '这事别告诉别人', sensitivity: 0.5, involvesOthers: true });
     W.D.recordKnowledge(W.core, a, [{ whoKind: 'entity', whoRef: String(ming), since: W.now(), basis: 'subject' }]);
     const r = W.D.stage1(W.core, a, W.target(game.key));
-    assert.equal(r.decision, 'block');
-    assert.equal(r.rule, 'B1');
+    assert.deepEqual([r.decision, r.rule], ['cap', 'B1']);
+    const pub = W.setting('公开评论区', 'public');
+    const out = W.D.stage1(W.core, a, W.target(pub.key));
+    assert.deepEqual([out.decision, out.rule], ['block', 'B1']);
     // 再对阿明本人说：N 为空，不违反
     const back = W.D.stage1(W.core, a, W.target(mingDm.key));
     assert.equal(back.decision, 'pass');

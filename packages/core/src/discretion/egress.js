@@ -20,7 +20,8 @@ import { audienceOf, unknownAudience, audiencePeople, managerOnly, circleOf, new
 import { evaluate, sensitivityFact } from './stage1.js';
 import { features, overlapScore, coverage, idfFor, cosine } from './match.js';
 import { logDecision } from './told.js';
-import { normOf, explicitLimit } from './norms.js';
+import { normOf, plainQuote } from './norms.js';
+import { limitedPoints, ownLimit } from './points.js';
 import { glancesOf } from './glance.js';
 
 export const REVIEW_PROMPT_VERSION = 'review-3';
@@ -340,12 +341,12 @@ function answeredPeople(core, q, memo) {
  * 非公开目标的外发守护（D113 §3.6）。只认「几乎原样」的复述：
  *   - 目标受众只有管理者 → speak；
  *   - 候选 = 这个会话本周期账本（新注入的在前）里先筛、再按 guardScan 封顶的
- *       G1 叮嘱：explicitLimit 不为空（被回答的只有叮嘱的人 → 跳过；只有点名名单的，这里没有被点名的人 / 关系人、人也看得全 → 跳过），
+ *       G1 叮嘱：有叮嘱（points.ownLimit；一段经历里只有几点被叮嘱的，按那几点各算一条，D186）（被回答的只有叮嘱的人 → 跳过；只有点名名单的，这里没有被点名的人 / 关系人、人也看得全 → 跳过），
  *       G2 转述：感知（账本里的原文窗口按它的成员感知逐条看，D135）、来源是一对一、说话人是真实的个人且不是她、区分性词 ≥ relayMinTerms，
  *       而且不是平常话——敏感度（规范的和第一眼的取大，stage1.sensitivityFact）≥ notTellerShareMaxSensitivity，或者这一轮带污点
  *      （被回答的只有说话人 → 跳过），
  *     去掉目标受众本来就都知道的（目标 ⊆ 原受众）。候选为空 → 立刻 speak（不查 IDF、不取向量）；
- *   - 命中：草稿和条目原话共有 ≥ minOverlap 个区分性词，并且覆盖率 ≥ told.fullCoverage，或者（一次 embedQuery，≤ vectorWaitMs）
+ *   - 命中：叮嘱过的那件事一字不差地在草稿里（D186）；或者草稿和条目原话共有 ≥ minOverlap 个区分性词，并且覆盖率 ≥ told.fullCoverage，或者（一次 embedQuery，≤ vectorWaitMs）
  *     余弦 ≥ vectorSim；向量拿不到只看覆盖率。命中 → reconsider，回给她一句事实。
  * 返回 {verdict, reflection?, reasons, ref?}。出错由调用方按 fail open 处理。q.trace（可选数组）：每个候选比对的结果
  * （ref、kind、shared、coverage）推进去，复现脚本和管理页的模拟用，不含原文。
@@ -401,7 +402,14 @@ export async function guardUtterance(core, q) {
     if (!f?.exists || !f.text) continue;
     const p = f.percept ?? null;
     const g = m.kind === 'percept' ? glances.get(m.id) ?? null : null;
-    const lim = explicitLimit(core, m, g, memo);
+    // 一段经历、一段聊天里只有其中几点被叮嘱过的（D186）：守的是那几点，比对的是那几点的文字，聊这段经历别的部分不拦
+    const points = limitedPoints(core, m, memo);
+    for (const pt of points) {
+      if (cands.length >= scan) break;
+      if (!pt.quote && pt.deny.length && !incomplete && !denyReaches(core, pt.deny, people, me, memo)) continue;
+      add(pt.m, memoryFacts(core, pt.m, memo).percept ?? null, 'secret', pt.by, pt.text);
+    }
+    const lim = points.length ? null : ownLimit(core, m, g, memo);
     if (lim) {
       // 只点了名不让谁知道的（名单，没有原话）：只有这里有被点名的人（或他的关系人）、或者这里的人看不全时才算往外说
       if (lim.source === 'list' && (lim.deny ?? []).length && !incomplete && !denyReaches(core, lim.deny, people, me, memo)) continue;
@@ -428,8 +436,12 @@ export async function guardUtterance(core, q) {
   const full = cfg.told?.fullCoverage ?? 0.6;
   const near = [];
   let hit = null;
+  const said = plainQuote(q.text);
   for (const c of cands) {
     const cf = features(core, c.text, { idf, memo });
+    // 叮嘱过的那件事一字不差地说了出来（开头的称呼不算，D186）：短短一句凑不够区分性词，也是原样说出去
+    const bare = plainQuote(c.kind === 'secret' ? [...cf.names].reduce((t, n) => t.replaceAll(n, ''), c.text.normalize('NFKC').toLowerCase()) : '').replace(/^[他她它我你您]+/u, '');
+    if ([...bare].length >= 4 && said.includes(bare)) { hit = c; break; }
     if (c.kind === 'relay' && cf.distinct.size < relayMin) continue;
     let shared = 0;
     for (const x of uf.distinct) if (cf.distinct.has(x)) shared += 1;

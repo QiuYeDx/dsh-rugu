@@ -12,13 +12,14 @@
 // 拥有的表：storylines、communities、core_blocks、core_block_versions、memory_checks（D122）。
 //   夜里产出的情节和事实经 encode.writeEpisode / writeAssertion 写，印象经 entities.writeImpression 写。
 // 用到的端口：llm（sleep、summary）、budget、selfProfile、clock。
-// 契约细节：docs/实现/模块与接口.md §4.9。内部文件：sleep（编排、第 1/2/9/10 步）、today、storyline、communities、impressions、
+// 契约细节：docs/实现/模块与接口.md §4.9。内部文件：sleep（编排、第 1/2/9/10 步）、today、storyline、communities、topics、impressions、
 //   generalize、reflect、self、time、growth；params 把配置快照摆成方便用的形状，util、memory 是小工具。
 import { newRun, residentDirty } from './util.js';
 import { shouldSleepImpl, sleepImpl, sleepSummary as sleepSummaryImpl } from './sleep.js';
 import { todaySoFarImpl } from './today.js';
 import { storylineBatch } from './storyline.js';
-import { impressionsBatch } from './impressions.js';
+import { refreshTopicsImpl, runStorylineJob, topicEvidenceImpl, JOB_STORYLINE } from './topics.js';
+import { impressionsBatch, queueImpressionsImpl, runRewriteJob, JOB_IMPRESSIONS } from './impressions.js';
 import { timeMaintenanceImpl } from './time.js';
 import { revertCheckImpl } from './correct.js';
 import { growthBlock as growthBlockImpl, applyGrowthImpl, revokeGrowthImpl, rollbackGrowthImpl, growthVersionsImpl, purgeGrowthImpl } from './growth.js';
@@ -26,6 +27,8 @@ import { growthBlock as growthBlockImpl, applyGrowthImpl, revokeGrowthImpl, roll
 /** @param {import('../core-types.js').CoreContext} core */
 export function init(core) {
   core.state.consolidate = { running: null, abort: null, renormed: new Map() };
+  core.jobHandlers.set(JOB_IMPRESSIONS, (c, job, opt) => runRewriteJob(c, job, opt));
+  core.jobHandlers.set(JOB_STORYLINE, (c, job, opt) => runStorylineJob(c, job, opt));
 }
 /**
  * 中止正在跑的夜间整理，并等它在下一个检查点停下（tick 不等夜间整理，D26：不等的话 api 关库时它还在库上跑）。
@@ -86,6 +89,24 @@ export async function updateStoryline(core, settingKey, opt) {
 }
 
 /**
+ * 【D185】故事线、社区摘要写好之后证据又变了的，当场处理（不调模型；在调用方的事务里）：用到了被隐藏内容的故事线清空、
+ * 一分钟后由后台任务重写，社区摘要停用、夜里重写；restored 时能换回来的换回来。
+ * 调用方：admin.suppress / restore、启动、夜间整理第 7 步。
+ * @param {import('../core-types.js').CoreContext} core
+ * @param {{refs?: string[], restored?: boolean, rewrite?: 'soon'|'night', at?: number}} [opt] refs：只看用到了这些记忆的；不给就全查一遍
+ * @returns {{storylinesCleared: number, communitiesRetired: number, restored: number}}
+ */
+export function refreshTopics(core, opt) { return refreshTopicsImpl(core, opt ?? {}); }
+
+/**
+ * 【D186】一条故事线、一份社区摘要是用哪些记忆写的（discretion 用它找出里面哪几点被叮嘱过别外传）。
+ * @param {import('../core-types.js').CoreContext} core
+ * @param {import('../core-types.js').MemoryRef} ref   kind 'storyline' / 'community'
+ * @returns {string[]}
+ */
+export function topicEvidence(core, ref) { return topicEvidenceImpl(core, ref); }
+
+/**
  * 从事实**重新**生成一个人的分层印象（shared 只用他本人当众说的和大家当场都看到的；private 用一对一里得到的，§5.2）。
  * 八卦内容只记在被说的人名下（「A 说 B 很懒」不改变 A 的印象）。
  * @param {import('../core-types.js').CoreContext} core
@@ -98,6 +119,15 @@ export async function regenerateImpressions(core, entityId, opt) {
   // 印象在常驻区「重要的人」里（§10.4）：白天被叫来重建（部分恢复之后等）也只标脏，新文本等下一条真实消息
   residentDirty(core);
 }
+
+/**
+ * 【D184】记下这几个人的印象要重写（entities.refreshImpressions 处理完证据的变化、彻底删除删掉印象之后调）。重写成功才划掉；每晚优先做。
+ * @param {import('../core-types.js').CoreContext} core
+ * @param {number[]} entityIds
+ * @param {{soon?: boolean}} [opt] soon：不等夜里，一分钟后由后台任务只重写这几个人（连着的合成一次，最多两次模型调用）
+ * @returns {void}
+ */
+export function queueImpressions(core, entityIds, opt) { queueImpressionsImpl(core, entityIds, opt ?? {}); }
 
 /**
  * 时间维护（§7.7 第 6 步，也由 maintenance.tick 轻量地跑）：窗口已过、没有完成证据的计划标 unknown（encode.transitionPlan）；

@@ -260,7 +260,7 @@ test('隐私 a（D113）：主人私聊的体检结果——群友问：已评�
   }
 });
 
-test('隐私 b / c：私聊里「千万别说」的不进工作记忆（B1）；主人的话里点名了第三方的照样在心里，带着「讲到了X」', async () => {
+test('隐私 b / c：私聊里「千万别说」的、跟眼前这句没关系时不进工作记忆（B1），想起来了也带着提醒（D186）；主人的话里点名了第三方的照样在心里，带着「讲到了X」', async () => {
   const w = await openWorld({ seed: SEEDS[0], name: 'wm-bc', config: LIVE, llm: new FakeLLM({ fallback: { appraise: STAGE2.omit() } }) });
   try {
     addGroups(w, SEEDS[0]);
@@ -281,7 +281,8 @@ test('隐私 b / c：私聊里「千万别说」的不进工作记忆（B1）；
     assert.ok(!wm.some((i) => i.id === `p${sid}`), `「千万别说」：B1，根本不放进工作记忆 ${show(r.items)}`);
     const t3 = wm.find((i) => i.id === `p${w.perceptOf(third).id}`);
     assert.ok(t3 && /（讲到了阿明）/.test(t3.rendered), `点名了第三方：照样在心里，带着标签 ${show(r.items)}`);
-    assert.ok(!JSON.stringify(r.items).includes('面试'), show(r.items));
+    const told = r.items.filter((i) => /要去面试/.test(i.rendered));
+    assert.ok(told.every((i) => /叮嘱过别外传/.test(i.rendered)), show(r.items));
     const rows = w.core.store.all("SELECT reason FROM discretion_log WHERE memory_id = ? AND reason LIKE 'wm-excluded:%'", sid);
     assert.ok(rows.some((x) => x.reason === 'wm-excluded:B1'), '挡在外面的记一笔');
   } finally { await w.close(); }

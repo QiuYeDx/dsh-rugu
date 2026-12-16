@@ -108,12 +108,12 @@ test('D169 公开目标、说出去就收不回的目标：不管设置，评估
   } finally { await W.cleanup(); }
 });
 
-test('D169 第一段挡掉的照旧挡（忘掉的、严格叮嘱、主人的 block 规则），不送去评估；给第三方的敏感私事、主人上限收不出含糊版本的也不照给', async () => {
+test('D169 第一段挡掉的照旧挡（忘掉的、叮嘱里点名的人在场、主人的 block 规则），不送去评估；给第三方的敏感私事、主人上限收不出含糊版本的也不照给', async () => {
   const llm = new FakeLLM({ fallback: { appraise: Object.assign(new Error('down'), { code: 'LLM_DOWN' }) } });
   const { W, owner, pal, dm, y } = await scene('d169-floors', { onFailure: 'give', llm });
   try {
     const say = (text, norm) => { const id = W.percept({ settingKey: dm.key, actor: owner, text, addressed: 'to-her' }); W.assess(id, norm); return { kind: 'percept', id }; };
-    const strict = say('这件事千万别告诉任何人', { restriction: 'strict', sensitivity: 0.5 });
+    const strict = say('这件事千万别告诉小周', { restriction: 'strict', deny: [pal], sensitivity: 0.5 });
     const blocked = say('我的工资是一万二', { restriction: 'none', sensitivity: 0.3, attribute: '收入' });
     W.ownerRule({ attribute: '收入' }, 'omit');
     const forgotten = say('上周去看了牙医', { restriction: 'none', sensitivity: 0.2 });

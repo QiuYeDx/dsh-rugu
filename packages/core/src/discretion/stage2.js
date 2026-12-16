@@ -12,8 +12,9 @@ import { selfId, managerIds, bond, displayName, relatedEntities, rightsEquivalen
 import { audiencePeople, strictTarget } from './knowledge.js';
 import { evaluateWithNorm } from './stage1.js';
 import { glancesOf } from './glance.js';
+import { isWhole } from './points.js';
 
-export const APPRAISE_PROMPT_VERSION = 'appraise-4';
+export const APPRAISE_PROMPT_VERSION = 'appraise-5';
 /** 触发者类别（缓存键用，不取精确名单，§9.3.3）。 */
 export const TRIGGER_CLASSES = Object.freeze(['principal', 'known', 'stranger', 'none']);
 /** 受众类别由这几个特征组成（缓存键用；活跃的群里来一个新发言人不会让缓存全部失效）。 */
@@ -37,6 +38,7 @@ export const APPRAISE_SYSTEM = [
   '   aware_private（心里有数，但不能说内容；hint 表示可不可以暗示自己知道，默认不可以）/ omit（在这里不该用：说出来会伤到人或泄露不该泄露的）。',
   '   理由和结论要一致：理由里写的是「不敏感」「可以接着用」，结论就是 share。',
   '卡片上写着「最多……」的，结论不能比它更宽。写着「最多：share_vague」而你觉得可以用的，就给 share_vague 并写好含糊版本 vague（不点名、不带原话里的数字）；',
+  '卡片上写着「其中……叮嘱过别外传」的：只有那一点不能说，整件事不用当没发生过。给 share_vague，含糊版本照常讲别的，不提那一点，也别说「有件事不能说」；',
   '写着「这是你自己的猜测」的，没人说过，不要当成事实说出去。',
   '看清楚卡片上的几件事：这是谁说的、他在不在这里、这一轮是不是他自己在跟你说话、这里有多少人当时没听到。',
   '说这件事的人就在这里，而且这一轮正是他在跟你说话、接着他在别处跟你说好的玩法、约定、话题往下聊：平常的内容照常接着用，',
@@ -112,7 +114,9 @@ export function prepareItem(core, ref, mref, ev, target, memo) {
   try { selfHash = core.ports.selfProfile.coreSelf().hash; } catch { /* 没有就是 none */ }
   const model = currentModel(core);
   const normVer = `${ev.norm?.version ?? 0}.${ev.norm?.ruleVersion ?? 0}`;
-  const capSig = `${ev.decision}:${ev.cap ?? '-'}:${ev.rule}:${[...(ev.notes ?? [])].sort().join(',')}`;
+  // 其中被叮嘱的那几点（D186）：事后多了、解除了一点，这段记忆自己的规范版本不变，得进缓存键
+  const pointSig = (ev.points ?? []).map((p) => `${p.ref}${p.kind[1]}`).sort().join('+');
+  const capSig = `${ev.decision}:${ev.cap ?? '-'}:${ev.rule}:${[...(ev.notes ?? [])].sort().join(',')}${pointSig ? `:${pointSig}` : ''}`;
   const batchSig = (target.batchTargets ?? []).map((b) => b.snapshotId ?? b.settingKey).join(',');
   // 「这件事就是触发者自己说的」改变卡片和结论（D99），两种键都带上：别人问时判的「不提」不拿去给说的人自己用，反过来也一样
   // 她回触发者的那一句（D110 repliedToTrigger）是第三种：卡片上写「这是你回他的话」
@@ -268,7 +272,10 @@ function cardText(core, item, idx, target, memo) {
   if (origin?.snapshot?.descriptor?.ownership?.herRole) op.push(`你在那里是${promptText(core, origin.snapshot.descriptor.ownership.herRole, 20) ?? ''}`);
   if (ot?.herModerates) op.push('你在那里管事');
   if (n.summary) op.push(`规范：${promptText(core, n.summary, 80) ?? ''}`);
-  if (n.restriction && n.restriction !== 'none') op.push(`明确限制：${n.restriction === 'strict' ? '严格' : '轻度'}${n.restrictionQuote ? `，原话「${promptText(core, n.restrictionQuote, 60) ?? ''}」` : ''}`);
+  const points = ev.points ?? [];
+  if (points.length && isWhole(core, mref, memo)) {
+    op.push(`其中有人叮嘱过别外传的（只有这几点，别的不用避开）：${points.slice(0, 5).map((p) => `「${promptText(core, p.text, 60) ?? ''}」${p.quote ? `（原话「${promptText(core, p.quote, 40) ?? ''}」）` : ''}`).join('；')}`);
+  } else if (n.restriction && n.restriction !== 'none') op.push(`明确限制：${n.restriction === 'strict' ? '严格' : '轻度'}${n.restrictionQuote ? `，原话「${promptText(core, n.restrictionQuote, 60) ?? ''}」` : ''}`);
   if ((n.deny ?? []).length) op.push(`不能让知道的人：${n.deny.slice(0, 4).map((d) => personLabel(core, d, memo, me)).join('、')}`);
   if (ev.notes?.includes('deny-relation')) op.push('在场有人和不能知道的人关系近，可能会传到那里');
   if (ev.notes?.includes('deny-maybe-present')) op.push('这里看不全有谁，不能知道的人可能就在里面');

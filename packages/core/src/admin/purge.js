@@ -383,6 +383,7 @@ function executePlan(core, db, plan, { at, batch, live = false }) {
   let scrubbed = { growthLines: 0, growthVersions: 0, reviews: 0 };
   const perceptIds = live ? plan.units.map(parseRef).filter((m) => m?.kind === 'percept').map((m) => m.id) : [];
   let windowsDone = !perceptIds.length;
+  if (live) rewriteImpressions(core, plan.units);
   const prevSecure = Number(db.pragma('secure_delete'));
   try { db.exec('PRAGMA secure_delete = ON'); } catch { /* 不支持就算了 */ }
   // 解开的备份副本（旧版本做的包）上表还没开 secure-delete：先开，删掉的词元才不会留在索引页里等以后合并
@@ -446,6 +447,16 @@ function executePlan(core, db, plan, { at, batch, live = false }) {
     try { db.exec(`PRAGMA secure_delete = ${SECURE[prevSecure] ?? 'FAST'}`); } catch { /* 尽力 */ }
   }
   return { deleted, tombstones: written, scrubbed };
+}
+
+/** 含被删内容的印象要跟着删：先记下是谁的，删完尽快从剩下的事实重写（D184）。记不下来不挡删除。 */
+function rewriteImpressions(core, units) {
+  const ids = units.map(parseRef).filter((m) => m?.kind === 'impression').map((m) => m.id);
+  if (!ids.length) return;
+  try {
+    const people = core.store.all('SELECT DISTINCT entity_id AS id FROM entity_impressions WHERE is_current = 1 AND id IN (SELECT value FROM json_each(?))', JSON.stringify(ids)).map((r) => r.id);
+    core.mods.consolidate.queueImpressions(core, people, { soon: true });
+  } catch (e) { core.log.warn('admin.purge-impressions-deferred', { error: e?.code ?? e?.name ?? 'Error' }); }
 }
 
 /** 注入过这些记忆的会话（注入日志里只有 id，没有正文）。 */

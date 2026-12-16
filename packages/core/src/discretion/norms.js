@@ -269,7 +269,7 @@ function reportSecrecy(core, m, newDeny, oldDeny, by, perceptId) {
  * @param {import('../core-types.js').CoreContext} core
  * @param {import('../core-types.js').MemoryRef} m
  * @param {import('../core-types.js').NormInput & {restrictedBy?: number|null, derivation?: 'quote'|'inference'|null, relaxK?: number|null,
- *         authorizedRelax?: boolean, historyKind?: string, by?: number|null}} input
+ *         authorizedRelax?: boolean, historyKind?: string, by?: number|null, fromPercept?: number|null}} input
  * @returns {number}
  */
 export function writeNorm(core, m, input = {}) {
@@ -304,10 +304,10 @@ export function writeNorm(core, m, input = {}) {
     const relaxK = Number.isSafeInteger(input.relaxK) && input.relaxK > 0 ? input.relaxK : null;
     const version = (old?.version ?? 0) + 1;
     if (old) {
-      history.push({ kind: input.historyKind ?? 'write', v: old.version, at: now, reason: clip(input.reason ?? '', 80) || undefined, by: input.by ?? undefined,
+      history.push({ kind: input.historyKind ?? 'write', v: old.version, at: now, reason: clip(input.reason ?? '', 80) || undefined, by: input.by ?? undefined, p: input.fromPercept ?? undefined,
         restriction, deny: deny ?? undefined, sensitivity: sensitivity ?? undefined, prev: { restriction: old.restriction, sensitivity: old.sensitivity } });
     } else if (input.historyKind && input.historyKind !== 'write') {
-      history.push({ kind: input.historyKind, v: 0, at: now, reason: clip(input.reason ?? '', 80) || undefined, by: input.by ?? undefined, restriction, deny: deny ?? undefined, sensitivity: sensitivity ?? undefined });
+      history.push({ kind: input.historyKind, v: 0, at: now, reason: clip(input.reason ?? '', 80) || undefined, by: input.by ?? undefined, p: input.fromPercept ?? undefined, restriction, deny: deny ?? undefined, sensitivity: sensitivity ?? undefined });
     }
     db.run(`INSERT INTO flow_norms(owner_kind, owner_id, version, origin_exposure_json, setting_rule_ref, setting_rule_version, restriction,
               allow_json, deny_json, restriction_quote, restricted_by, attribute, sensitivity, involves_others, identity_link, derivation, relax_k,
@@ -392,10 +392,11 @@ export function inheritNorm(core, m, evidence, ctx = {}) {
     }
     const derivation = ctx.derivation === 'inference' ? 'inference' : 'quote';
     writeNorm(core, m, { ...input, derivation, relaxK: subjects.size || null, reason: 'inherit', historyKind: 'inherit' });
-    // 谁知道：替换以前推出来的（她说出去的、听说的留着）
+    // 谁知道：替换以前推出来的（她说出去的、听说的留着）。先算好再删：它自己也可以是证据（故事线接着旧的写），
+    // 先删的话它那份是空的，交集就成了「只有她自己知道」（D185，原来从第二版起都是这样）
+    const inter = derivation === 'inference' || !ev.length ? null : intersectCircles(ev.map((e) => circleOf(core, e, memo)));
     db.run("DELETE FROM known_by WHERE owner_kind = ? AND owner_id = ? AND basis IN ('presence','setting','subject','public')", m.kind, m.id);
-    if (derivation === 'inference' || !ev.length) return;   // 推断类：只有她自己
-    const inter = intersectCircles(ev.map((e) => circleOf(core, e, memo)));
+    if (!inter) return;   // 推断类：只有她自己
     const at = ctx.at ?? core.now();
     const rows = [];
     for (const e of inter.entities) if (e !== me) rows.push({ whoKind: 'entity', whoRef: String(e), since: at, basis: 'presence' });
@@ -471,6 +472,7 @@ export function applyNormUpdate(core, update, ctx = {}) {
         ...toInput(base), restriction, deny, allow, sensitivity: sens,
         restrictionQuote: update.quote ?? base.restrictionQuote, restrictedBy: base.restrictedBy ?? speaker,
         attribute: change.attribute ?? base.attribute, reason: 'norm_update', historyKind: 'tighten', by: speaker,
+        fromPercept: Number.isSafeInteger(ctx.perceptId) ? ctx.perceptId : null,
       });
       return { applied: true, queued: false };
     }
@@ -715,7 +717,7 @@ export function settingRules(core, settingKey) {
 // ── 核对过原话的叮嘱（D113）────────────────────────────────────────────────
 
 /** 比对叮嘱原话用的规范化：NFKC、小写、去掉空白和标点（「别外传哈！」和「别外传哈」算同一句）。 */
-function plainQuote(s) {
+export function plainQuote(s) {
   return String(s ?? '').normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
 }
 
@@ -726,14 +728,15 @@ function plainQuote(s) {
  *   (b) 规范的 restriction 不是 none、restriction_quote 不空，而且这句原话（规范化以后）出现在这条记忆某一条来源感知的原文里，
  *       那条感知的说话人不是她；
  *   (c) 有 deny / allow 名单，而且 restricted_by 不是她自己；
- *   (d) 规范的历史里有管理者收紧过的记录（管理页、审核通过的收紧）。
+ *   (d) 规范的历史里有管理者收紧过的记录（管理页、审核通过的收紧）；
+ *   (e) 事后才叮嘱的（D186）：规范历史里记着是哪句话收紧的，restriction_quote 真在那句话里，说那句的不是她。
  * 没有原话的 soft（提炼、撤回、提炼失败时按 soft 记下的）不算：不出标签、外发守护也不认。她自己话里的「别外传」不算任何人的叮嘱。
  * 第一段（stage1）照旧按自己的方式读规范，不看这里。
  * @param {import('../core-types.js').CoreContext} core
  * @param {import('../core-types.js').MemoryRef} m
  * @param {object|null} [g]  这一行的第一眼（glancesOf 的一项；不是感知或没有就不给）
  * @param {Map} [memo]
- * @returns {{kind: 'soft'|'strict', quote: string|null, by: number|null, deny: number[], source: 'glance'|'quote'|'list'|'manager'}|null}  source：认的是 (a)–(d) 哪一种
+ * @returns {{kind: 'soft'|'strict', quote: string|null, by: number|null, deny: number[], source: 'glance'|'quote'|'list'|'manager'|'later'}|null}  source：认的是 (a)–(e) 哪一种
  */
 export function explicitLimit(core, m, g = null, memo = new Map()) {
   const k = `xlimit:${m?.kind}:${m?.id}:${g?.state ?? ''}`;
@@ -780,6 +783,14 @@ function readExplicitLimit(core, m, g, memo) {
   const byMgr = (Array.isArray(hist) ? hist : []).filter((h) => h?.kind === 'tighten' && h.by != null && mgr.has(h.by));
   if (byMgr.length && (rRank(n.restriction) > 0 || deny.length || n.allow)) {
     return { kind: rRank(n.restriction) >= 2 || deny.length ? 'strict' : 'soft', quote: n.restrictionQuote ? clip(n.restrictionQuote, 80) : null, by: byMgr.at(-1).by, deny, source: 'manager' };
+  }
+  // (e) 事后才叮嘱的（D186）：「刚才说的那事别外传」不在这条记忆的来源原话里，在收紧它的那一句里
+  const later = rRank(n.restriction) > 0 && n.restrictionQuote && Array.isArray(hist) ? hist.findLast((h) => h?.kind === 'tighten' && Number.isSafeInteger(h.p)) : null;
+  if (later) {
+    const s = core.store.get('SELECT actor_self, actor_entity_id, text FROM percepts WHERE id = ?', later.p);
+    if (s && !s.actor_self && s.text != null && plainQuote(n.restrictionQuote) && plainQuote(s.text).includes(plainQuote(n.restrictionQuote))) {
+      return { kind: n.restriction === 'strict' ? 'strict' : 'soft', quote: clip(n.restrictionQuote, 80), by: later.by ?? s.actor_entity_id ?? null, deny, source: 'later' };
+    }
   }
   return null;
 }

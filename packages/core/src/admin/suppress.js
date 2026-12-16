@@ -9,7 +9,8 @@
 //     级联来的行 by='system'、reason='cascade:<来源引用>'，来源恢复时一起恢复（还有别的直接隐藏会带给它的，改记那一条）。
 //     隐藏之后才写出来的派生内容（小结、日记、窗口、提炼的事实）：写的模块调 inheritSuppression，tick 也会扫一遍（sweepInherited）。
 //     来源被彻底删除之后：窗口重新渲染过、不再含删掉的消息就放开；还复述着删掉内容的留着隐藏，改记 'purged:<来源引用>'（settleCascades）。
-//     故事线、社区、印象由 consolidate 自己重建（D45）。
+//     汇总出来的当场处理：印象（D184，entities.refreshImpressions）退回干净的旧版或停用，尽快重写；故事线清空、尽快重写，
+//     社区摘要停用、夜里重写（D185，consolidate.refreshTopics）；恢复时能换回来的当场换回来。
 //   - 墓碑：被彻底删除的东西永远算「访问不到」（suppressedRefs 一并返回）。墓碑按时间生效（D42）：删掉最新的一行之后，
 //     下一条新记忆会拿到同一个 id，它是新的记忆，不受那块墓碑影响。
 import { ContractError } from '../contract/errors.js';
@@ -147,18 +148,28 @@ export function inheritedFrom(core, t) {
   return null;
 }
 
-/** 把派生内容一起对别人隐藏（已经有隐藏状态的不动）。在调用方的事务里调用。 */
+/** 把派生内容一起对别人隐藏（已经有隐藏状态的不动）。在调用方的事务里调用。返回这次跟着隐藏的引用。 */
 function hideDerived(core, m, at) {
   const db = core.store;
   const src = refOf(/** @type {any} */ (m.kind), m.id);
-  let n = 0;
+  const out = [];
   for (const r of cascadeTargets(core, m)) {
     const t = parseRef(r);
     if (!t || isTombstoned(db, t.kind, r) || !unitExists(db, t)) continue;
-    n += Number(db.run(`INSERT INTO suppressions(owner_kind, owner_id, state, by, reason, at) VALUES (?, ?, 'hidden', 'system', ?, ?)
-                        ON CONFLICT(owner_kind, owner_id) DO NOTHING`, t.kind, t.id, cascadeReason(src), at).changes);
+    if (db.run(`INSERT INTO suppressions(owner_kind, owner_id, state, by, reason, at) VALUES (?, ?, 'hidden', 'system', ?, ?)
+                ON CONFLICT(owner_kind, owner_id) DO NOTHING`, t.kind, t.id, cascadeReason(src), at).changes) out.push(r);
   }
-  return n;
+  return out;
+}
+
+/** 用到了这些记忆的印象（D184）、故事线和社区摘要（D185）当场处理。处理不了不挡主人的操作：启动时和夜里会再查一遍。 */
+function refreshDerived(core, refs, opt) {
+  try { core.mods.entities.refreshImpressions(core, { ...opt, refs }); } catch (e) {
+    core.log.warn('admin.impressions-deferred', { error: e?.code ?? e?.name ?? 'Error' });
+  }
+  try { core.mods.consolidate.refreshTopics(core, { ...opt, refs }); } catch (e) {
+    core.log.warn('admin.topics-deferred', { error: e?.code ?? e?.name ?? 'Error' });
+  }
 }
 
 // ── 隐藏、忘掉、恢复 ──────────────────────────────────────────────────────
@@ -194,7 +205,9 @@ export function suppress(core, ref, s) {
                 restore_until = excluded.restore_until, rule_id = excluded.rule_id`,
       m.kind, m.id, s.state, by, reason, at, until, ruleId);
     }
-    cascaded = hideDerived(core, m, at);
+    const derived = hideDerived(core, m, at);
+    cascaded = derived.length;
+    refreshDerived(core, [ref, ...derived], { at });
   });
   invalidateRules(core);
   residentDirty(core);
@@ -213,6 +226,7 @@ export function restore(core, ref, ctx) {
   const at = Number.isFinite(ctx?.at) ? ctx.at : core.now();
   let changed = 0;
   core.store.tx((db) => {
+    const shown = [ref];
     const row = db.get('SELECT state, restore_until, rule_id FROM suppressions WHERE owner_kind = ? AND owner_id = ?', m.kind, m.id);
     if (!row) return;
     if (row.state === 'forgotten' && row.restore_until != null && at > row.restore_until) {
@@ -224,8 +238,9 @@ export function restore(core, ref, ctx) {
     for (const c of db.all('SELECT owner_kind AS k, owner_id AS id FROM suppressions WHERE reason = ? ORDER BY owner_kind, owner_id', cascadeReason(ref))) {
       const other = inheritedFrom(core, { kind: c.k, id: c.id });
       if (other) db.run('UPDATE suppressions SET reason = ? WHERE owner_kind = ? AND owner_id = ?', cascadeReason(other), c.k, c.id);
-      else { db.run('DELETE FROM suppressions WHERE owner_kind = ? AND owner_id = ?', c.k, c.id); changed += 1; }
+      else { db.run('DELETE FROM suppressions WHERE owner_kind = ? AND owner_id = ?', c.k, c.id); changed += 1; shown.push(refOf(c.k, c.id)); }
     }
+    refreshDerived(core, shown, { at, restored: true });
   });
   if (!changed) return;
   invalidateRules(core);

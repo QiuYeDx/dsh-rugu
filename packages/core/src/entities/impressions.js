@@ -3,6 +3,8 @@
 //   - 每次都从事实**重新**生成（consolidate），这里只负责存：旧版本 is_current=0，新版本继承证据里最严的规范、登记嵌入文本；
 //   - impressionSources 给重新生成挑证据：只看「主体是他」的事实（「A 说 B 很懒」只进 B 的听说，A 的印象不因这句话的内容改变），
 //     shared 只用他本人当众说的和大家当场都看到的，其余进 private；「本人」按权利层认，不按信念层认。
+//   - 写好之后证据又变了（refreshImpressions，D184，纯代码、当场做）：证据被隐藏的退回最近一个干净的旧版，没有就停用（retire，
+//     is_current 全是 0，历史版本都留着）；之后由 consolidate 重写。后来有人叮嘱别外传的不用处理：哪一点别外传每次现算（D186）。
 import { refOf, parseRef } from '../store/index.js';
 import { getEntity, bump, warn, errName } from './records.js';
 import { sameGroup } from './links.js';
@@ -55,16 +57,132 @@ export function writeImpression(core, entityId, layer, imp) {
       bump(core, 'entities.embed.error');
       warn(core, 'entities.embed.error', { ref: refOf('impression', id), error: errName(err) });
     }
-    if (cur) {
-      // 旧版本只留作历史，不再参与回想：提交后删掉它的嵌入
-      const old = { kind: /** @type {'impression'} */ ('impression'), id: cur.id };
-      core.store.afterCommit(() => {
-        try { core.mods.worker.dropEmbeddings(core, [old]); } catch (err) { bump(core, 'entities.embed.dropError'); warn(core, 'entities.embed.dropError', { error: errName(err) }); }
-      });
-    }
+    if (cur) dropEmbedding(core, cur.id);   // 旧版本只留作历史，不再参与回想
     bump(core, `entities.impression.${layer}`);
     return id;
   });
+}
+
+/** 旧版本不再参与回想：提交后删掉它的嵌入。 */
+function dropEmbedding(core, id) {
+  core.store.afterCommit(() => {
+    try { core.mods.worker.dropEmbeddings(core, [{ kind: /** @type {'impression'} */ ('impression'), id }]); } catch (err) { bump(core, 'entities.embed.dropError'); warn(core, 'entities.embed.dropError', { error: errName(err) }); }
+  });
+}
+
+const evidenceOf = (row) => {
+  try { const v = JSON.parse(row.evidence_ids_json ?? '[]'); return Array.isArray(v) ? v.filter((r) => parseRef(r) !== null) : []; } catch { return []; }
+};
+
+/**
+ * 停用一层印象（D184）：没有现在的版本了，历史版本都留着。见 index.js 的 retireImpression()。
+ * @returns {boolean} 原来有没有现在的版本
+ */
+export function retireImpression(core, entityId, layer) {
+  if (!LAYERS.has(layer)) throw new TypeError('entities.retireImpression：layer 应为 shared / private');
+  return core.store.tx(() => {
+    const cur = core.store.get('SELECT id FROM entity_impressions WHERE entity_id = ? AND layer = ? AND is_current = 1', entityId, layer);
+    if (!cur) return false;
+    core.store.run('UPDATE entity_impressions SET is_current = 0 WHERE id = ?', cur.id);
+    dropEmbedding(core, cur.id);
+    bump(core, 'entities.impression.retired');
+    return true;
+  });
+}
+
+/** 让一个旧版本重新成为现在的印象：规范按证据现在的重新继承，嵌入重新登记。继承不了就整个回滚。 */
+function promote(core, row, at) {
+  const ref = { kind: /** @type {'impression'} */ ('impression'), id: row.id };
+  const cur = core.store.get('SELECT id FROM entity_impressions WHERE entity_id = ? AND layer = ? AND is_current = 1', row.entity_id, row.layer);
+  if (cur) {
+    core.store.run('UPDATE entity_impressions SET is_current = 0 WHERE id = ?', cur.id);
+    dropEmbedding(core, cur.id);
+  }
+  core.store.run('UPDATE entity_impressions SET is_current = 1 WHERE id = ?', row.id);
+  core.mods.discretion.inheritNorm(core, ref, evidenceOf(row).map(parseRef), { derivation: row.derivation, at });
+  try { core.mods.worker.enqueueEmbed(core, ref, chunks(core, getEntity(core, row.entity_id) ?? {}, row.text), { layer: 'memory', priority: 2 }); } catch (err) {
+    bump(core, 'entities.embed.error');
+    warn(core, 'entities.embed.error', { ref: refOf('impression', row.id), error: errName(err) });
+  }
+}
+
+/**
+ * 同一层里最近一个干净的版本：有证据、证据一条都没被隐藏、写好之后也没有哪条被新的说法取代（不然会把过时的当成现在的）。
+ * @param {{citing?: string[], newerThan?: number}} [opt]  只看用到了这些证据的、比这个版本新的（恢复时用）
+ */
+function cleanVersion(core, entityId, layer, { citing, newerThan } = {}) {
+  const rows = core.store.all('SELECT * FROM entity_impressions WHERE entity_id = ? AND layer = ? AND is_current = 0 AND version > ? ORDER BY version DESC LIMIT 50',
+    entityId, layer, newerThan ?? 0);
+  const hidden = core.mods.admin.suppressedRefs(core, [...new Set(rows.flatMap((r) => [refOf('impression', r.id), ...evidenceOf(r)]))]);
+  return rows.find((r) => {
+    const ev = evidenceOf(r);
+    if (!r.text || !ev.length || hidden.has(refOf('impression', r.id)) || ev.some((x) => hidden.has(x))) return false;
+    if (citing && !ev.some((x) => citing.includes(x))) return false;
+    const ids = ev.map(parseRef).filter((m) => m.kind === 'assertion').map((m) => m.id);
+    return !core.store.get(`SELECT 1 AS x FROM assertions a JOIN assertions n ON n.id = a.superseded_by
+        WHERE a.id IN (SELECT value FROM json_each(?)) AND n.recorded_at > ? LIMIT 1`, JSON.stringify(ids), r.built_at);
+  }) ?? null;
+}
+
+const CITES = 'EXISTS (SELECT 1 FROM json_each(i.evidence_ids_json) j WHERE j.value IN (SELECT value FROM json_each(?)))';
+
+/**
+ * 写好之后证据又变了的印象，当场处理（D184）。见 index.js 的 refreshImpressions()。
+ * @returns {{retired: number, reverted: number, restored: number}}
+ */
+export function refreshImpressions(core, opt = {}) {
+  const at = Number.isFinite(opt.at) ? opt.at : core.now();
+  const out = { retired: 0, reverted: 0, restored: 0 };
+  const refs = Array.isArray(opt.refs) ? opt.refs : null;
+  const people = Array.isArray(opt.entityIds) ? opt.entityIds : null;
+  if ((refs && !refs.length) || (people && !people.length)) return out;
+  const soon = new Set();
+  const later = new Set();
+  core.store.tx(() => {
+    if (opt.restored && refs) {
+      // 恢复：因为它退回去、停用掉的那一版还在、之后也没有重写过，就直接换回来；重写过的等夜里把它写回去
+      const pairs = core.store.all(`SELECT DISTINCT i.entity_id, i.layer FROM entity_impressions i WHERE i.is_current = 0 AND ${CITES}`, JSON.stringify(refs));
+      for (const p of pairs) {
+        const cur = core.store.get('SELECT version FROM entity_impressions WHERE entity_id = ? AND layer = ? AND is_current = 1', p.entity_id, p.layer);
+        const row = cleanVersion(core, p.entity_id, p.layer, { citing: refs, newerThan: cur?.version ?? 0 });
+        if (row) { promote(core, row, at); out.restored += 1; }
+      }
+      const ids = refs.map(parseRef).filter((m) => m?.kind === 'assertion').map((m) => m.id);
+      for (const r of core.store.all("SELECT DISTINCT entity_id AS id FROM assertion_entities WHERE role IN ('subject','object') AND assertion_id IN (SELECT value FROM json_each(?))",
+        JSON.stringify(ids))) later.add(r.id);
+      return;
+    }
+    const where = ['i.is_current = 1'];
+    const args = [];
+    if (refs) { where.push(CITES); args.push(JSON.stringify(refs)); }
+    if (people) { where.push('i.entity_id IN (SELECT value FROM json_each(?))'); args.push(JSON.stringify(people)); }
+    const rows = core.store.all(`SELECT i.* FROM entity_impressions i WHERE ${where.join(' AND ')} ORDER BY i.id`, ...args);
+    const hidden = core.mods.admin.suppressedRefs(core, [...new Set(rows.flatMap(evidenceOf))]);
+    for (const row of rows) {
+      const ev = evidenceOf(row);
+      try {
+        core.store.tx(() => {
+          if (ev.some((r) => hidden.has(r))) {
+            const old = cleanVersion(core, row.entity_id, row.layer);
+            if (old) { promote(core, old, at); bump(core, 'entities.impression.reverted'); out.reverted += 1; } else if (retireImpression(core, row.entity_id, row.layer)) out.retired += 1;
+            soon.add(row.entity_id);
+          }
+        });
+      } catch (err) {
+        // 一条处理不了不连累别的；启动时和夜里还会再查一遍
+        bump(core, 'entities.impression.refreshError');
+        warn(core, 'entities.impression.refreshError', { ref: refOf('impression', row.id), error: errName(err) });
+      }
+    }
+  });
+  if (opt.rewrite !== 'none') {
+    const night = [...later].filter((id) => !soon.has(id));
+    try {
+      if (soon.size) core.mods.consolidate.queueImpressions(core, [...soon], { soon: opt.rewrite !== 'night' });
+      if (night.length) core.mods.consolidate.queueImpressions(core, night, { soon: false });
+    } catch (err) { bump(core, 'entities.impression.queueError'); warn(core, 'entities.impression.queueError', { error: errName(err) }); }
+  }
+  return out;
 }
 
 /**

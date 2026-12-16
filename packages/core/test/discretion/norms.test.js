@@ -435,7 +435,7 @@ test('派生内容的证据还没提炼（今天到目前为止的小结）：�
     n = W.D.normOf(W.core, sum);
     assert.equal(n.unassessed, false, '证据评估完：不再是 unassessed');
     assert.equal(n.restriction, 'strict');
-    assert.equal(W.D.stage1(W.core, sum, W.target(g.key, { mode: 'deliberate' })).decision, 'block', '评估之后按明确限制拦下（B1）');
+    assert.equal(W.D.stage1(W.core, sum, W.target(g.key, { mode: 'deliberate' })).rule, 'B1', '评估之后按明确限制算（B1）');
   } finally { await W.cleanup(); }
 });
 

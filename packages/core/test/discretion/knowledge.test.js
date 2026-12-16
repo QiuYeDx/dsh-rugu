@@ -226,14 +226,14 @@ test('knownCircle：她私下读到的、原属另一个场合的内容（替主
     // 在这个私聊里自己查到的（不原属别的场合）：只有她自己
     const tool = W.percept({ settingKey: dm.key, kind: 'content', visibleTo: 'her-only', standing: 'material', text: '查到的资料' });
     assert.equal(W.D.knownCircle(W.core, { kind: 'percept', id: tool }, W.now()).selfOnly, true);
-    // 判定：带「千万别外传」的那句，在原来的群里没有新知情者（大家本来就看到了），拿到另一个群就是扩散 → B1；私下读到的仍然不经 A1
+    // 判定：带「千万别外传」的那句，在原来的群里没有新知情者（大家本来就看到了），拿到另一个群就是扩散 → B1（带着提醒进来，D186）；私下读到的仍然不经 A1
     W.assess(peek, { restriction: 'strict', sensitivity: 0.3 });
     const here = W.D.stage1(W.core, { kind: 'percept', id: peek }, W.target(g.key));
     assert.deepEqual([here.decision, here.rule], ['stage2', 'self-only']);
     const h = W.setting('另一个群', 'group');
     W.percept({ settingKey: h.key, actor: zhang, text: '在吗', presence: [W.me, zhang], completeness: 'recent-speakers' });
     const there = W.D.stage1(W.core, { kind: 'percept', id: peek }, W.target(h.key));
-    assert.deepEqual([there.decision, there.rule], ['block', 'B1']);
+    assert.deepEqual([there.decision, there.rule], ['cap', 'B1']);
   } finally { await W.cleanup(); }
 });
 

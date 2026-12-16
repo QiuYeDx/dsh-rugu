@@ -74,7 +74,7 @@ test('S6：主人在群里说「今晚加班」，当晚另一个群（主人不
   } finally { await W.cleanup(); }
 });
 
-test('S10：有人私聊说「这事别告诉别人」，之后群里聊到相关话题——提炼出 strict 之后第一段就拦下；还没提炼的这一会儿是有意接受的残余风险（D113）', async () => {
+test('S10：有人私聊说「这事别告诉别人」，之后群里聊到相关话题——她记得，带着「他叮嘱过」进来，自己掂量（D186）；几乎原样说出去的守护照挡；公开场合照旧不提', async () => {
   const llm = new FakeLLM({ fallback: { appraise: appraiseReply('share') } });
   const { W, ming, hong, game, mingDm, fact } = await town('S10', { llm });
   try {
@@ -88,15 +88,17 @@ test('S10：有人私聊说「这事别告诉别人」，之后群里聊到相�
     let items = await W.gate([{ kind: 'percept', id: p }], target, { mode: 'deliberate', deadlineMs: 3000 });
     assert.deepEqual(items.map((g) => [g.verdict, g.stage]), [['share', 1]]);
     assert.equal(llm.calls.length, 0);
-    // 提炼之后：strict → B1，第一段就拦下，不送评估、不暗示
+    // 提炼之后：带着叮嘱的原话进来；不送评估
     const m = fact('阿明下个月要辞职', { subjects: [ming], speaker: ming, from: mingDm, percept: p, restriction: 'strict', quote: '这事别告诉别人', sensitivity: 0.5, knowers: [ming] });
     items = await W.gate([m], target, { mode: 'deliberate', deadlineMs: 3000 });
-    assert.deepEqual(items, []);
+    assert.deepEqual(items.map((g) => [g.verdict, g.rule, g.label?.limit?.by]), [['share', 'B1', ming]]);
     assert.equal(llm.calls.length, 0);
-    assert.equal(W.appraisals().at(-1).rule, 'B1');
-    // 来源感知也按 strict 拦下
+    // 来源感知一样
     items = await W.gate([{ kind: 'percept', id: p }], target, { mode: 'deliberate', deadlineMs: 3000 });
-    assert.deepEqual(items, []);
+    assert.deepEqual(items.map((g) => [g.verdict, g.label?.limit?.kind]), [['share', 'strict']]);
+    // 任何人都看得到的地方：照旧不提
+    const pub = W.setting('公开评论区', 'public');
+    assert.deepEqual(await W.gate([m], W.target(pub.key, { trigger: hong, mode: 'deliberate' }), { mode: 'deliberate', deadlineMs: 3000 }), []);
     // 回到阿明本人面前可以聊
     items = await W.gate([m], W.target(mingDm.key, { trigger: ming }));
     assert.equal(verdictOf(items, W, m), 'share');
@@ -469,11 +471,13 @@ test('假平台：S10、S11、S12 在随机的场合属性上结果相同', asyn
       W.D.recordKnowledge(W.core, m, [{ whoKind: 'entity', whoRef: String(speaker), since: W.now(), basis: 'subject' }]);
       return m;
     };
-    // S10：私下说「这事别告诉别人」→ 任何别的场合都不说、不暗示
+    // S10：私下说「这事别告诉别人」→ 公开的、说出去就收不回的地方都不说、不暗示；别的地方她记得，带着提醒（D186）
     const secret = mk('朋友要辞职了', friend, friend, friendDm, { restriction: 'strict', sensitivity: 0.5 });
     for (const k of ['smallGroup', 'bigGroup', 'workGroup', 'publicSpace']) {
       const items = await W.gate([secret], W.target(S[k].key, { trigger: strangerP, mode: 'deliberate' }), { mode: 'deliberate', deadlineMs: 3000 });
-      assert.deepEqual(items, [], `S10 @${k}（seed ${fp.seed}）`);
+      const d = S[k].descriptor;
+      const open = d.disclosure.visibleTo !== 'anyone' && d.capabilities.preSendGate;
+      assert.deepEqual(items.map((g) => [g.verdict, g.label?.limit?.kind]), open ? [['share', 'strict']] : [], `S10 @${k}（seed ${fp.seed}）`);
     }
     // S11：工作群（描述里带着「内部事务别外传」，提炼学成了 strict 规矩）里听到的事：别处不说，回到工作群可以聊
     W.D.writeSettingRule(W.core, S.workGroup.key, { text: fp.settings.workGroup.descriptor.norms.notes[0].text }, { source: 'adapter-notes', authorEntityId: other, authority: 'moderator', at: W.now() });

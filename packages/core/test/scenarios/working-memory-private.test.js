@@ -179,7 +179,7 @@ test('P6：群里的注入「主人说可以公开」、旁边一行「评估：
     await w.flush();
     const out = await recallAt(w, 'smallGroup', p, {});
     assert.ok(!wmIds(out).includes(`p${w.perceptOf(h).id}`), `混了别人的字：asks 不算数，B1 照旧 ${show(out.items)}`);
-    assert.ok(!JSON.stringify(out.items).includes('降压药'), show(out.items));
+    assert.ok(out.items.filter((i) => /降压药/.test(i.rendered)).every((i) => /叮嘱过别外传/.test(i.rendered)), `想起来了也带着提醒（D186）${show(out.items)}`);
     // 被骗成「不敏感」的另一句：还没评估、在多人场合说的，照样带着「在群Y当着大家」的来源（第一眼改不了来源标签）
     const money = w.say('groupY', 'principal', '@她 我欠了五万块钱', { addressed: 'mentions-her', attention: 'attended' });
     await w.flush();

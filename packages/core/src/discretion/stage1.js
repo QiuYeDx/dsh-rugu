@@ -8,9 +8,10 @@ import {
   memoryFacts, selfId, managerIds, isIndividual, rightsEquivalents, relatedEntities, confirmedRelations, sameishLinks, needToKnowKinds, bond,
   identityEvidenceLinks, memorySides, seenOnSide, repliedToTrigger,
 } from './facts.js';
-import { circleOf, newKnowers, managerOnly, audiencePeople, firstSeen, unionCircles } from './knowledge.js';
+import { circleOf, newKnowers, managerOnly, audiencePeople, firstSeen, unionCircles, strictTarget } from './knowledge.js';
 import { normOf } from './norms.js';
 import { glancesOf } from './glance.js';
+import { limitedPoints, isWhole, strictPlace } from './points.js';
 
 /** stage1 的 rule 取值（§4.7 的约定）。 */
 // A4 / A5 只出现在工作记忆的准入里（discretion.admitWorking，D100）：A4 这一行是触发者亲口说的（他要她做的事也是），
@@ -132,7 +133,8 @@ export function sensitivityFact(core, m, memo) {
 /**
  * 对一个受众判一条记忆。返回的东西第二段的卡片也要用（规范、已知圈、新知情者、备注）。
  * ctx.triggerEntityId：这一轮的触发者（判断「这件事是不是他自己说的」，D99）。
- * @param {{triggerEntityId?: number|null}} [ctx]
+ * ctx.open：目标不是公开的、也不是说出去就收不回的（D113）：叮嘱过的事带着提醒进来（D186）。
+ * @param {{triggerEntityId?: number|null, open?: boolean}} [ctx]
  * @returns {{decision: 'pass'|'block'|'cap'|'stage2', rule: string, cap?: string, notes: string[], N: any, norm: any, circle: any, facts: any,
  *            managerOnly: boolean, subjectPresent: boolean, subjects: number[], ntk: Set<string>, audience: any, hintBlocked: boolean, toldByTrigger: boolean,
  *            repliedToTrigger: boolean, sensitiveOther?: boolean}}  repliedToTrigger：她回这一轮的触发者的那一句（facts.repliedToTrigger，D110），和 toldByTrigger 一样不按「别人问起」封顶；
@@ -166,7 +168,7 @@ export function evaluateOne(core, m, a, memo, ctx = {}) {
   const individuals = [...f.involved].filter((e) => e !== me && isIndividual(core, e, memo));
   let subjects = [...f.subjects].filter((e) => e !== me && isIndividual(core, e, memo));
   if (!subjects.length) subjects = individuals;
-  const out = { ...base, N, norm, circle, managerOnly: mgrOnly, subjectPresent: subjects.some(present), subjects, ntk, ownerCap: false, sensitiveOther: false, namedDeny: false };
+  const out = { ...base, N, norm, circle, managerOnly: mgrOnly, subjectPresent: subjects.some(present), subjects, ntk, ownerCap: false, sensitiveOther: false, namedDeny: false, points: [], askedStrict: false };
   const notes = out.notes;
   let cap = null;
   let capRule = null;
@@ -250,10 +252,19 @@ export function evaluateOne(core, m, a, memo, ctx = {}) {
   const t12 = ntk.has('T1') ? 'T1' : ntk.has('T2') ? 'T2' : null;
   if (t12 && mgrOnly) return cap ? done('cap', 'B4') : done('pass', t12);
 
-  // B1 明确限制（deny / allow / strict）
-  const deny = (norm.deny ?? []).filter((d) => !(t12 && mgr.has(d)));   // deny 的对象是管理者而内容属于 T1/T2：不受约束
+  // B1 明确限制（deny / allow / strict）。
+  // D186：叮嘱管的是那一点，不是「想不想得起来」。非公开目标（ctx.open）上，叮嘱再严也带着提醒进来，说不说由她判断；
+  // 这里只挡一种：被点名不让知道的人就在场。公开的、收不回的目标上，单独的那件事照旧不提；一段经历里只有其中一点被叮嘱的，
+  // 不整段不提，交给第二段写一个不带那一点的大概（卡片上写着是哪一点）
+  const points = limitedPoints(core, m, memo);
+  out.points = N.empty ? [] : points;
+  // 来源场合自己有严格的「不外传」规矩的（「工作群，内部事务别外传」）不在此列：那里的每一件都是，不是其中一点，照旧
+  const gentle = !strictPlace(norm) && (ctx.open || (isWhole(core, m, memo) && points.length > 0));
+  const denied = [...new Set([...(norm.deny ?? []), ...points.flatMap((p) => p.deny)])];
+  const deny = denied.filter((d) => !(t12 && mgr.has(d)));   // deny 的对象是管理者而内容属于 T1/T2：不受约束
   // 几种情况各自判，取最严的：strict 不提；relation（关系人在场 / 可能在场）和 soft 进第二段并封顶
   const b1Hits = [];
+  const strictAsk = () => { if (gentle) out.askedStrict = !mgrOnly; b1Hits.push(gentle ? 'soft' : 'strict'); };   // 带着提醒进来的（工作记忆看它：跟眼前无关的不主动冒出来）
   if (deny.length) {
     if (deny.some((d) => member(d))) b1Hits.push('strict');
     else if (deny.some((d) => [...relatedEntities(core, d, memo)].some((r) => r !== me && member(r)))) { b1Hits.push('relation'); notes.push('deny-relation'); }
@@ -268,9 +279,10 @@ export function evaluateOne(core, m, a, memo, ctx = {}) {
     const allowedEq = rightsEquivalents(core, norm.allow, memo);
     for (const s of allowedEq.values()) for (const x of s) allowed.add(x);
     const violators = [...N.unknown, ...N.lateMembers].filter((p) => !allowed.has(p));
-    if (violators.length || N.unknownRemainder) b1Hits.push(restriction === 'soft' ? 'soft' : 'strict');
+    if (violators.length || N.unknownRemainder) { if (restriction === 'soft') b1Hits.push('soft'); else strictAsk(); }
   }
-  if (restriction === 'strict' && !N.empty) b1Hits.push('strict');
+  if (restriction === 'strict' && !N.empty) strictAsk();
+  else if (points.some((p) => p.kind === 'strict') && !N.empty) b1Hits.push('soft');
   const b1 = b1Hits.includes('strict') ? 'strict' : b1Hits[0] ?? null;
   if (b1) {
     if (mgrOnly) { capTo('share_vague', 'B1'); notes.push('restricted'); }   // 对管理者：她自己判断，最多说个大概（S28）
@@ -346,8 +358,10 @@ export function evaluateOne(core, m, a, memo, ctx = {}) {
     if (!norm.involvesOthers && !individuals.length && (norm.sensitivity ?? 0) < th.a2MaxSensitivity && restriction === 'none' && noLists && !norm.identityLink) pass = 'A2';
     else if (originPublic && restriction === 'none' && noLists && (norm.sensitivity ?? 0) < th.a3MaxSensitivity && !norm.identityLink && !publicHearsay) pass = 'A3';
   }
+  // 里面有一点被叮嘱过、这里有人当时没听到：不直接放行，要带着提醒（非公开）或者交给第二段（D186）
+  if (pass && out.points.length) pass = null;
   if (pass) return cap ? done('cap', capRule) : done('pass', pass);
-  if (b4Allow && !cap && !b1 && !late && !norm.unassessed && !selfOnly) return done('pass', 'B4');
+  if (b4Allow && !cap && !out.points.length && !b1 && !late && !norm.unassessed && !selfOnly) return done('pass', 'B4');
   // 还没评估的原话（感知、原文窗口）离开 visible_to：只能经第二段，卡片上有原话和前后几句，它替提炼报出敏感度和有没有人说过
   // 别外传，代码按同一套底线收紧（stage2.js 的 finalizeVerdict）；报不出的最多说个大概，跑不了的不给（D99）。
   // 不封顶只在代码看得到的两种情形：这件事就是这一轮的触发者自己说的（他自己把话头带到这里）、听的人只有管理者（没有泄露面）。
@@ -394,12 +408,13 @@ function assertedBySubject(core, f, norm, subjects, me, memo) {
  * 对一个目标判一条记忆（批量提示词：全部目标的并集按最严的算，§9.4.1 第 4 条）。
  */
 export function evaluate(core, m, target, memo = new Map()) {
+  const open = !strictTarget(core, target, memo);
   const audiences = [target.audience, ...(target.batchTargets ?? [])].filter(Boolean);
   let primary = null;
   let worst = null;
   for (const a of audiences) {
     let e;
-    try { e = evaluateOne(core, m, a, memo, { triggerEntityId: target.triggerEntityId }); } catch (err) {
+    try { e = evaluateOne(core, m, a, memo, { triggerEntityId: target.triggerEntityId, open }); } catch (err) {
       soft(core, 'stage1', () => { throw err; }, null);
       e = { decision: 'block', rule: 'error', notes: [], N: null, norm: null, circle: null, facts: null, audience: a, ntk: new Set(), subjects: [] };
     }

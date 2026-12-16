@@ -5,6 +5,7 @@ import { createTestCore, FakeLLM, FakeClock, FakeBudget, FakeLogger, FakeSelfPro
 import { refOf, parseRef } from '../../src/store/index.js';
 import { textHash } from '../../src/contract/index.js';
 import { createConfig } from '../../src/config/defaults.js';
+import { writeImpression } from '../../src/entities/index.js';
 
 export const MIN = 60_000;
 export const HOUR = 60 * MIN;
@@ -148,10 +149,8 @@ export async function world(opt = {}) {
     },
     entities: {
       writeImpression: (c, id, layer, imp) => {
-        const cur = c.store.get('SELECT MAX(version) AS v FROM entity_impressions WHERE entity_id = ? AND layer = ?', id, layer)?.v ?? 0;
-        c.store.run('UPDATE entity_impressions SET is_current = 0 WHERE entity_id = ? AND layer = ? AND is_current = 1', id, layer);
-        const iid = Number(c.store.run(`INSERT INTO entity_impressions(entity_id, layer, text, evidence_ids_json, first_hand, hearsay, version, is_current, built_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)`, id, layer, imp.text, JSON.stringify(imp.evidenceRefs), imp.firstHand, imp.hearsay, cur + 1, imp.at).lastInsertRowid);
+        // 走真的写入、只多记一笔：替身自己写表时收下了真模块会拒绝的空文本，清空印象的 bug 因此一直没测出来（D184）
+        const iid = writeImpression(c, id, layer, imp);
         rec.writeImpression.push({ entityId: id, layer, imp });
         return iid;
       },

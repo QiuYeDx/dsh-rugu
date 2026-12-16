@@ -23,9 +23,10 @@ import m021 from './021-discretion.js';
 import m022 from './022-admin.js';
 import m023 from './023-admin.js';
 import m024 from './024-backup.js';
+import m025 from './025-consolidate.js';
 
 /** @type {readonly import('../migrate.js').Migration[]} */
-export const MIGRATIONS = Object.freeze([m001, m002, m003, m004, m005, m006, m007, m008, m009, m010, m011, m012, m013, m014, m015, m016, m017, m018, m019, m020, m021, m022, m023, m024]);
+export const MIGRATIONS = Object.freeze([m001, m002, m003, m004, m005, m006, m007, m008, m009, m010, m011, m012, m013, m014, m015, m016, m017, m018, m019, m020, m021, m022, m023, m024, m025]);
 
 /** 代码支持的 schema 版本。库的版本比它新 → 只读（§12.5）。 */
 export const SCHEMA_VERSION = MIGRATIONS.at(-1).version;

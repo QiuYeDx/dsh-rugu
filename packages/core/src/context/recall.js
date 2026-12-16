@@ -1279,7 +1279,7 @@ function versionPairs(pool, { gmap, scored }) {
  * @returns {boolean} 合成了没有
  */
 function renderPair(core, slot, g, pair, { push, content, chars, scored, rargs }) {
-  const previous = { candidate: pair.cand, verdict: pair.gate.verdict, vagueText: pair.gate.vagueText ?? null };
+  const previous = { candidate: pair.cand, verdict: pair.gate.verdict, vagueText: pair.gate.vagueText ?? null, ...(pair.gate.label ? { label: pair.gate.label } : {}) };
   const r = content(slot, g, chars, { previous });
   if (!r) return false;
   const pr = renderContent(core, scored.get(pair.slot.ref), pair.gate, { ...rargs, chars, told: false });

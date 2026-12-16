@@ -21,7 +21,9 @@ import {
 import { repairMentionGhosts as repairGhostsImpl } from './repair.js';
 import { link as linkImpl, belief as beliefImpl, rightsHolder as rightsHolderImpl, linksOf } from './links.js';
 import { compilePatterns, findAll, dropContained } from './matcher.js';
-import { writeImpression as writeImpressionImpl, impressionSources as impressionSourcesImpl } from './impressions.js';
+import {
+  writeImpression as writeImpressionImpl, impressionSources as impressionSourcesImpl, retireImpression as retireImpressionImpl, refreshImpressions as refreshImpressionsImpl,
+} from './impressions.js';
 import { normalizeName as normalizeNameImpl, charLength } from './normalize.js';
 import { entityParams } from './params.js';
 import { refOf } from '../store/index.js';
@@ -465,6 +467,28 @@ export function setStatus(core, entityId, status) {
  * @returns {number} 印象 id
  */
 export function writeImpression(core, entityId, layer, imp) { return writeImpressionImpl(core, entityId, layer, imp); }
+
+/**
+ * 【D184】停用一层印象（这一层一条合格的证据都没有了）：没有现在的版本，历史版本都留着，提交后删掉它的嵌入。
+ * @param {import('../core-types.js').CoreContext} core
+ * @param {number} entityId
+ * @param {'shared'|'private'} layer
+ * @returns {boolean} 原来有没有现在的版本
+ */
+export function retireImpression(core, entityId, layer) { return retireImpressionImpl(core, entityId, layer); }
+
+/**
+ * 【D184】印象写好之后证据又变了的，当场处理（纯代码，不调模型），再交给 consolidate.queueImpressions 重写：
+ *   - 有证据被隐藏、忘掉、彻底删除：退回最近一个干净的旧版（证据都没被隐藏、也没过时），没有就停用；尽快重写；
+ *   - restored：刚恢复了 refs：因为它换掉的那一版还能用就换回来，夜里再看一遍。
+ * 有人后来叮嘱了其中一件事的不用处理（D186）：哪一点别外传每次现算（discretion 的 points），印象照旧。
+ * 一条处理不了只跳过这一条。不给 refs、entityIds 时查全部现在的印象（启动时、每晚）。
+ * @param {import('../core-types.js').CoreContext} core
+ * @param {{refs?: string[], entityIds?: number[], restored?: boolean, rewrite?: 'soon'|'night'|'none', at?: number}} [opt]
+ *        refs：只看用到了这些证据的；entityIds：只看这些人的；rewrite：要重写的什么时候写（默认 'soon'；'none' = 调用方自己马上写）
+ * @returns {{retired: number, reverted: number, restored: number}}
+ */
+export function refreshImpressions(core, opt) { return refreshImpressionsImpl(core, opt ?? {}); }
 
 /**
  * @param {import('../core-types.js').CoreContext} core
