@@ -82,7 +82,7 @@ Rugu.define('home', (R) => {
     if (e.state === 'gone') return { right: status('没接着', 'dim'), sub: '这个入口现在没有加载', to: 'settings/connect' };
     if (e.state === 'none') {
       if (e.adapter === 'qq') return { right: R.h('span', { class: 'link', 'aria-hidden': 'true' }, '去接入'), sub: '还没接上', to: 'settings/connect' };
-      if (e.adapter === 'dsh-web') return { right: status('还没有对话', 'dim'), sub: '新建任务时选「人设聊天」', to: 'places/list' };
+      if (e.adapter === 'dsh-web') return { right: status('还没有对话', 'dim'), sub: `新建任务时选「${d.presetName ?? '人设聊天'}」`, to: 'help?open=chat-in-dsh' };
       return { right: status(`还没有${unit}`, 'dim'), sub: null, to: 'places/list' };
     }
     if (e.state === 'paused') {
@@ -134,10 +134,10 @@ Rugu.define('home', (R) => {
       : h('p', { class: 'home-quiet' }, '还没有。她会把听到的整理成一件件事，过一会儿再来看。'));
   }
 
-  function freshSection() {
+  function freshSection(d) {
     // 全新安装：告诉人下一步做什么（样稿 state=empty）
     return section('接下来', null, h('div', { class: 'home-next' },
-      h('div', null, icon('monitor', 18), h('div', null, h('b', null, '在 DSH 里和她说几句'), h('span', null, '新建任务时选「人设聊天」，那个对话里说的话她会记下。'))),
+      h('div', null, icon('monitor', 18), h('div', null, h('b', null, '在 DSH 里和她说句话'), R.chatSteps(d.presetName), h('span', null, '别的预设开的对话、已经开着的旧对话都不算。'), h('div', { style: { marginTop: '6px' } }, link('怎么确认她记住了', 'help?open=is-it-working')))),
       h('div', null, icon('qq', 18), h('div', null, h('b', null, '接上 QQ（可以不接）'), h('span', null, '接上以后，她在的群和私聊里大家说的话都会被记下。'), h('div', { style: { marginTop: '6px' } }, link('去接入', 'settings/connect')))),
       h('div', null, icon('book', 18), h('div', null, h('b', null, '过一会儿回来看看'), h('span', null, '她记住的事会出现在这里和「记忆」里。')))));
   }
@@ -189,7 +189,7 @@ Rugu.define('home', (R) => {
       return;
     }
     if (d.pending) R.setPendingCount(d.pending.total);
-    const left = h('div', null, pendingSection(d), d.fresh ? freshSection() : recentSection(d));
+    const left = h('div', null, pendingSection(d), d.fresh ? freshSection(d) : recentSection(d));
     R.clear(wrap, hero(d), h('div', { class: 'home-grid' }, left, side(d)));
   }
 

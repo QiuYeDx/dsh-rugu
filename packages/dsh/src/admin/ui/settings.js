@@ -496,11 +496,11 @@ Rugu.define('settings', (R) => {
     return section('她是谁', null,
       field('principalLabel', '她怎么称呼你', { ph: `默认「${w.principalDefault ?? '主人'}」`, max: 20 }),
       field('selfNames', '她的名字和昵称', { ph: '可以不填', hint: '在 QQ 里有人叫这些名字时，她知道是在叫她。多个用逗号或顿号隔开。' }),
-      field('presetName', 'DSH 新建任务里显示的名字', { ph: `默认「${w.presetDefault ?? '人设聊天'}」`, max: 40, hint: '在 DSH「新建任务」里选这个预设开的对话，才算在和她聊。' }),
+      field('presetName', '她在 DSH「Agent 预设」里叫什么', { ph: `默认「${w.presetDefault ?? '人设聊天'}」`, max: 40, hint: '在 DSH 新建任务时，要在「Agent 预设」里选这个名字，才算在和她聊。' }),
       field('personaPrefix', '人设开头', { area: true, ph: '比如：我是她，是你的朋友。平时话不多，喜欢听大家聊天。空着就用 DSH 标准模式自带的开头。' }),
-      h('p', { class: 'fhint set-after' }, '人设开头是 DSH 桌面里「人设聊天」这个预设的开场设定：她对自己的认识，一两段就够。QQ 那边的人设写在 dsh-qq 桥接自己的预设里，两边要保持一致——改了这里，记得也去桥接里改。'),
+      h('p', { class: 'fhint set-after' }, '人设开头是 DSH 桌面里和她聊天时的开场设定：她对自己的认识，一两段就够。QQ 那边的人设写在 dsh-qq 桥接自己的预设里，两边要保持一致——改了这里，记得也去桥接里改。'),
       h('div', { class: 'set-savebar' }, save, h('span', { class: 'fhint' }, '保存后马上生效：称呼和名字下一条消息起用；预设的名字和人设开头马上在 DSH 新建任务里更新，已经开着的对话不变，新建的对话用新的。')),
-      preset && (!preset.registered || preset.broken) ? h('div', { class: 'set-gap-s' }, note('warn', '「人设聊天」现在不在 DSH 新建任务的列表里，改了名字也看不到。到「诊断」看看为什么。', R.link('看诊断', 'settings/diag'))) : null);
+      preset && (!preset.registered || preset.broken) ? h('div', { class: 'set-gap-s' }, note('warn', `「${w.presetName || w.presetDefault || '人设聊天'}」现在不在 DSH 新建任务的列表里，改了名字也看不到。到「诊断」看看为什么。`, R.link('看诊断', 'settings/diag'))) : null);
   }
 
   function switchesSection(d, ro) {
@@ -655,8 +655,8 @@ Rugu.define('settings', (R) => {
           frow({ title: '记哪些群', right: true, hint: qp.total ? `${qp.live} 个群和私聊在记${qp.off ? `，${qp.off} 个没在记` : ''}。首次设置时可以一次勾掉不想记的群；之后在「场合」里逐个开关。` : '还没有群和私聊：桥接接上、有人说话以后出现。', control: link('去场合', 'places/list') })) : null,
         h('div', { class: 'set-gap-s' }, note('warn', '这条路线是第三方的 QQ 接入，QQ 号有被封的风险：请用小号，不要用主号。也请告诉群友，他们的话会被记下来。'))),
       section('DSH 桌面', null, h('div', { class: 'form' },
-        frow({ title: web.places.total ? `已接上 · ${web.places.total} 个对话` : '还没有对话', right: true, hint: `在 DSH「新建任务」里选「${web.presetName}」预设开的对话，她都在场。别的预设开的对话（比如写代码的）不算。`,
-          control: web.places.total ? link('去场合', 'places/list') : null }))),
+        frow({ title: web.places.total ? `已接上 · ${web.places.total} 个对话` : '还没有对话', right: true, hint: `在 DSH 新建任务时把「Agent 预设」换成「${web.presetName}」，那样开的对话她都在场。别的预设开的对话（比如写代码的）不算。`,
+          control: web.places.total ? link('去场合', 'places/list') : link('怎么开', { path: 'help', params: { open: 'chat-in-dsh' } }) }))),
       others.length ? others.map((o) => section(o.name, null, h('div', { class: 'form' },
         frow({ title: o.connected ? `已接上 · ${o.live} 个在记${o.off ? `，${o.off} 个没在记` : ''}` : '没接着（那个插件现在没加载）', right: true, hint: '由别的插件接进来。公开场合说话前，她会多看一眼。', control: link('去场合', 'places/list') }))))
         : section('别的入口', null, h('p', { class: 'fhint' }, '装上能接进如故的插件（比如 B站伙伴）以后，它的评论区、私信会出现在这里和「场合」里，不用另外设置。')));

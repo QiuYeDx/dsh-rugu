@@ -332,6 +332,12 @@ details.more > .body { padding-top: 8px; }
 .note .main { flex: 1; }
 .note .btn { margin: -4px -4px -4px 0; }
 
+/* 在 DSH 里开一个「跟她聊」的对话（R.chatSteps，D188）：首次设置的最后一步、首页、帮助共用 */
+.chat-steps { margin: 0; padding: 0; list-style: none; counter-reset: cs; display: flex; flex-direction: column; gap: 12px; font-size: 15px; line-height: 24px; }
+.chat-steps li { counter-increment: cs; position: relative; padding-left: 36px; }
+.chat-steps li::before { content: counter(cs); position: absolute; left: 0; top: 0; width: 24px; height: 24px; border-radius: 12px; background: var(--secondary); font-size: 13px; font-weight: 500; text-align: center; font-variant-numeric: tabular-nums; }
+.chat-steps b { font-weight: 600; }
+
 /* 空状态、加载中、出错 */
 .empty { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 56px 16px; }
 .empty .ic { width: 48px; height: 48px; border-radius: 50%; background: var(--secondary); color: var(--muted-foreground); display: grid; place-items: center; margin-bottom: 16px; }

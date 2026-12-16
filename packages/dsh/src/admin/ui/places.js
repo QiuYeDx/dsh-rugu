@@ -202,8 +202,8 @@ Rugu.define('places', (R) => {
     const all = d.places?.items ?? [];
     if (!all.length) {
       return R.empty({ ic: 'chat', title: '还没有场合',
-        text: '接上 QQ，或在 DSH 里新建任务时选「人设聊天」开一个对话后，她待过的群、私聊和对话会出现在这里，每个都能单独开关。',
-        actions: btn('去接 QQ', { onclick: () => R.go('settings/connect') }) });
+        text: `在 DSH 里新建任务时把「Agent 预设」换成「${d.presetName ?? '人设聊天'}」开一个对话，或者接上 QQ，她待过的群、私聊和对话会出现在这里，每个都能单独开关。`,
+        actions: [btn('怎么开对话', { kind: 'primary', onclick: () => R.go('help', { params: { open: 'chat-in-dsh' } }) }), btn('去接 QQ', { onclick: () => R.go('settings/connect') })] });
     }
     const df = d.defaults;
     const defLine = df ? Object.entries(CLASS).map(([k, t]) => `${t}${df.byAttributes?.[k] === 'off' ? '不记' : '在记'}`).join(' · ') : null;

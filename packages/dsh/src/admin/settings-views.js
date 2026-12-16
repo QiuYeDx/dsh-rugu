@@ -4,7 +4,7 @@
 // diagSummary（「复制诊断信息」）。
 // views.js 和这个文件互相引用：这里用到的都只在函数里调（不在模块加载时取值），ESM 的循环引用没有问题。
 import { budgetSummary, budgetConfigView, llmHealthRow, adapterTitle, RETENTION_ORDER } from './views.js';
-import { DEFAULT_PRESET_NAME } from '../preset/index.js';
+import { DEFAULT_PRESET_NAME, presetNameOf } from '../preset/index.js';
 import { pluginVersion } from '../host/llm-setup.js';
 import { HOST_DEFAULTS } from '../host/config.js';
 import { DEFAULTS } from 'rugu-core';
@@ -165,13 +165,13 @@ export function checkupItems(x) {
     const times = { heardAt: num(e.lastAt), injectedAt: num(e.injectedAt) };
     if (!e.connected) { add(key, 'dim', `${name}：没接着`, '这个入口现在没有加载。', e.adapter === 'qq' ? { label: '去接入', to: 'settings/connect' } : null, times); continue; }
     if (e.lastAt == null) {
-      add(key, 'warn', `${name}：还没收到过消息`, e.adapter === 'dsh-web' ? '在 DSH 新建任务时选「人设聊天」，在那个对话里说的话才算。' : e.adapter === 'qq' ? '桥接接上以后，她在的群和私聊里有人说话就会出现。' : null,
-        e.adapter === 'qq' ? { label: '去接入', to: 'settings/connect' } : e.adapter === 'dsh-web' ? null : { label: '去场合', to: 'places/list' }, times);
+      add(key, 'warn', `${name}：还没收到过消息`, e.adapter === 'dsh-web' ? `在 DSH 新建任务，把「Agent 预设」换成「${x.preset?.name || DEFAULT_PRESET_NAME}」，在那个对话里说的话才算。` : e.adapter === 'qq' ? '桥接接上以后，她在的群和私聊里有人说话就会出现。' : null,
+        e.adapter === 'qq' ? { label: '去接入', to: 'settings/connect' } : e.adapter === 'dsh-web' ? { label: '看怎么开', to: 'help?open=chat-in-dsh' } : { label: '去场合', to: 'places/list' }, times);
       continue;
     }
     add(key, 'ok', `${name}：在收消息`, e.injectedAt == null ? '还没把记忆放进过这里的对话（没有用得上的记忆时就不放）。' : null, null, times);
   }
-  // 「人设聊天」预设
+  // 插件自己的预设
   const pr = x.preset;
   if (pr) {
     const nm = `「${pr.name || DEFAULT_PRESET_NAME}」`;
@@ -340,7 +340,7 @@ export function createSettingsViews(d) {
     views: {
       setHead: head,
       // 【D183】帮助页的外部链接（页面源文件里不写外部地址）：提 Issue、交流群（写在 README 里）
-      help: () => ({ links: { issues: LINKS.issues, feedback: `${LINKS.repo}#交流与反馈` } }),
+      help: () => ({ links: { issues: LINKS.issues, feedback: `${LINKS.repo}#交流与反馈` }, presetName: presetNameOf(config().host) }),
 
       // ── 基本：她是谁、记忆开关、原话保留多久、更多（用法说明的写法、成长怎么生效） ──
       async setBasic() {
@@ -504,7 +504,7 @@ export function createSettingsViews(d) {
         let draft = {};
         try { draft = typeof s?.draft === 'function' ? s.draft() ?? {} : {}; } catch { draft = {}; }
         return { needed: !!st.needed, starting: !!st.starting, dataDir: str(st.dataDir, 400), configFile: str(st.configFile, 400), retention: str(st.retention, 10) ?? '2y',
-          draft: isObj(draft) ? draft : {}, links: { bridge: LINKS.bridge, cost: LINKS.cost } };
+          draft: isObj(draft) ? draft : {}, presetName: presetNameOf(config().host), links: { bridge: LINKS.bridge, cost: LINKS.cost } };
       },
     },
   };

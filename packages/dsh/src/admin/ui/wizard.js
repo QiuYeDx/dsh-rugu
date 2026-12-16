@@ -1,6 +1,6 @@
 // 首次设置（D173，辛5、乙1–乙4、乙6）：一步一屏、上面一排进度点、上一步 / 下一步。
 //   1 知情（勾「我知道了」才能往下）→ 2 她是谁 → 3 模型（后台模型自动选建议的那一对并试一下；想起来的方式，没有 Ollama 时默认「先不用」）
-//   → 4 接 QQ（可选，和「设置 · 接入」同一套组件）→ 「完成设置」（setup.finish）→ 5 完成（下一步做什么）。
+//   → 4 接 QQ（可选，和「设置 · 接入」同一套组件）→ 「完成设置」（setup.finish）→ 5 完成（怎么在 DSH 里开一个跟她聊的对话，D188）。
 // 中途关掉不丢：每一步的填写存成草稿（setup.draft → 宿主配置 host.setup.draft；写它时宿主标成「向导写了一半」，不会被当成设置完了），
 // 重新打开回到上次那一步。共用的三块（后台模型、想起来的方式、QQ 桥接）来自 settings.js 的 Rugu.settingsParts。
 Rugu.define('wizard', (R) => {
@@ -87,7 +87,7 @@ Rugu.define('wizard', (R) => {
     ck.addEventListener('change', () => { draft.ack = ck.checked; next.disabled = !ck.checked; saveDraft(); });
     return [...head(1, '开始之前，先说清楚几件事', '几分钟的事。后面每一步都能用默认，之后也都能在「设置」里改。'),
       h('div', { class: 'wiz-body wiz-facts' },
-        fact('chat', '聊天会被记下来', '接上 QQ 以后，她在的群和私聊里每个人说的话都会被记下、整理成她的记忆；DSH 桌面里只有「人设聊天」的对话才算。群友不知道的，请你告诉他们。'),
+        fact('chat', '聊天会被记下来', '接上 QQ 以后，她在的群和私聊里每个人说的话都会被记下、整理成她的记忆；DSH 桌面里只有用她的预设开的对话才算（最后一步教你怎么开）。群友不知道的，请你告诉他们。'),
         fact('download', '桥接里已有的最近消息也会被导入', '接上 QQ 时，桥接里已经存着的最近一段聊天会一起记进来，不只是从现在起的。'),
         fact('clock', `原话默认留 ${info.retention === '2y' ? '2 年' : info.retention}`, '到期只删原话和原文片段，她记得的事一直留着。之后能在「设置 · 基本」里改。'),
         fact('cpu', '后台会把聊天片段发给模型的服务商', '为了把聊天整理成记忆，后台会把一段段聊天（包括群友说的话）发给你下一步选的后台模型的服务商；花的是那个服务商的余额，有上限。'),
@@ -110,8 +110,8 @@ Rugu.define('wizard', (R) => {
         field('principalLabel', '她怎么称呼你', { ph: '默认「主人」', max: 20 }),
         field('selfNames', '她的名字和昵称', { ph: '可以不填', hint: '在 QQ 里有人叫这些名字时，她知道是在叫她。多个用逗号或顿号隔开。' }),
         field('personaPrefix', '人设开头', { area: true, ph: '比如：我是她，是你的朋友。平时话不多，喜欢听大家聊天。空着就用 DSH 标准模式自带的开头。',
-          hint: 'DSH 桌面里「人设聊天」这个预设的开场设定：她对自己的认识，一两段就够。QQ 那边的人设写在桥接自己的预设里，两边要保持一致。' }),
-        h('div', { class: 'wiz-more' }, more('更多', field('presetName', 'DSH 新建任务里显示的名字', { ph: '默认「人设聊天」', max: 40, hint: '在 DSH「新建任务」里选这个预设开的对话，才算在和她聊。' })))),
+          hint: 'DSH 桌面里和她聊天时的开场设定：她对自己的认识，一两段就够。QQ 那边的人设写在桥接自己的预设里，两边要保持一致。' }),
+        h('div', { class: 'wiz-more' }, more('更多', field('presetName', '她在 DSH「Agent 预设」里叫什么', { ph: `默认「${info.presetName ?? '人设聊天'}」`, max: 40, hint: '在 DSH 新建任务时，要在「Agent 预设」里选这个名字，才算在和她聊。' })))),
       foot(btn('上一步', { kind: 'ghost', onclick: () => go(1) }), h('span', { class: 'sp' }), btn('下一步', { kind: 'primary', onclick: async () => { draft.step = 3; await saveDraft(true); go(3); } }))];
   }
 
@@ -189,12 +189,16 @@ Rugu.define('wizard', (R) => {
 
   // ── 5 完成 ─────────────────────────────────────────────────────────────
   function done(starting) {
-    return [...head(5, starting ? '正在建库…' : '好了，她开始记了', starting ? '第一次打开要建库，几秒钟。好了以后这一页会自己刷新。' : '库已经建好。接下来可以：'),
-      h('div', { class: 'wiz-body wiz-facts' },
-        fact('monitor', '在 DSH 里和她说几句', '新建任务时选「人设聊天」，那个对话里说的话她会记下、也会想起来。'),
-        fact('qq', '或者去 QQ 里跟她说句话', '接了 QQ 的话：群里、私聊里大家说的话都会被记下。'),
-        fact('book', '过一会儿回来看看', '她记住的事会出现在「首页」和「记忆」里；她在哪儿记、记不记，在「场合」里看。'),
-        fact('inbox', '留意「待处理」', '有人想改她的设定、她想在公开的地方说话时，会先问你。')),
+    const name = info?.presetName;
+    return [...head(5, starting ? '正在建库…' : '设置好了，去和她说句话', starting ? '第一次打开要建库，几秒钟。好了以后这一页会自己刷新。' : '在 DSH 里聊天，要选对「Agent 预设」她才记得住、想得起来：'),
+      h('div', { class: 'wiz-body' },
+        R.chatSteps(name),
+        h('div', { class: 'wiz-chatnote' }, note('info', '别的预设开的对话、已经开着的旧对话都不算：她不记，也想不起以前的事。写代码照常用「标准模式」，不受影响。')),
+        h('div', { class: 'wiz-facts wiz-then' },
+          fact('checkc', '想确认她真的记住了', `她答应记下以后，再用「${name ?? '人设聊天'}」新开一个对话，问「我周五下午要干嘛」，她应该答得上来。`),
+          fact('qq', '在 QQ 里不用选预设', '接了 QQ 的话，群里、私聊里大家说的话都会被记下。'),
+          fact('book', '随口聊的过一会儿才整理好', '她记住的事会出现在「首页」和「记忆」里；哪儿记、哪儿不记，在「场合」里看。'),
+          fact('inbox', '留意「待处理」', '有人想改她的设定、她想在公开的地方说话时，会先问你。'))),
       foot(h('span', { class: 'sp' }), starting ? h('span', { class: 'wiz-wait' }, h('span', { class: 'spin' }), '正在打开记忆库…') : btn('开始用', { kind: 'primary', onclick: () => R.go('home') }))];
   }
 

@@ -4,6 +4,8 @@ Rugu.define('help', (R) => {
   const { h, icon, clear } = R;
   /** 外部链接由服务端给（视图 help；页面源文件里不写外部地址）：{issues, feedback}。拿不到就只写文字。 */
   let LINKS = {};
+  /** 预设现在的名字（主人能改，D188；视图 help 给）。 */
+  let NAME = '人设聊天';
 
   /** 段落里的「去某页」链接：[文字, 路由]。 */
   const go = (label, to) => R.link(label, to);
@@ -18,18 +20,33 @@ Rugu.define('help', (R) => {
    */
   const GROUPS = [
     ['开始使用', [
-      { id: 'first-steps', q: '装好以后要做什么？', words: '安装 设置 向导 开始',
+      { id: 'first-steps', q: '装好以后要做什么？', words: '安装 设置 向导 开始 新手 第一次',
         a: () => [steps(
           '打开 DSH「设置 → 如故」，走完首次设置。走完之前插件不开库、什么都不记。',
-          ['选一种「想起来」的方式（嵌入）：不用嵌入、本机 Ollama、外部服务三档都能用，之后能换。', go('设置 · 模型', 'settings/models')],
-          ['想让她在 QQ 里也认得人，接上 dsh-qq 桥接（可选）。', go('设置 · 接入', 'settings/connect')],
-          '在 DSH 里新建任务时选 Agent 预设「人设聊天」，在那个对话里说的话她会记下。')] },
-      { id: 'chat-in-dsh', q: '在 DSH 桌面里怎么跟她聊？', words: '预设 人设聊天 新建任务 会话',
-        a: () => [p('新建任务时，在 Agent 预设里选「人设聊天」。只有用这个预设开的对话算在跟她聊：她会记下、也会想起以前的事。'),
-          p('别的预设不受影响：写代码的会话不会被记住，也拿不到她的记忆。所以不要把「人设聊天」设成 DSH 的默认预设，不然所有新会话都会算在跟她聊。'),
-          p('预设的名字可以改。', go('设置 · 基本', 'settings/basic'))] },
-      { id: 'not-remembering', q: '她好像什么都没记住？', words: '没记住 不记 记不住 失忆',
+          [h('b', null, `在 DSH 里新建任务，把「Agent 预设」换成「${NAME}」`), '，在那个对话里和她聊。只装好、不选这个预设，记忆不会生效。', go('怎么开', 'help?open=chat-in-dsh')],
+          ['确认她真的记住了。', go('怎么确认', 'help?open=is-it-working')]),
+          p('下面两样可以以后再弄：'), bullets(
+          ['换一种「想起来」的方式（嵌入）：不用嵌入、本机 Ollama、外部服务三档都能用。', go('设置 · 模型', 'settings/models')],
+          ['想让她在 QQ 里也认得人，接上 dsh-qq 桥接。', go('设置 · 接入', 'settings/connect')])] },
+      { id: 'chat-in-dsh', q: '在 DSH 桌面里怎么跟她聊？记忆怎么才生效？', words: '预设 人设聊天 新建任务 会话 对话 生效 标准模式 开启 启用 Agent',
+        a: () => [p('记忆只在用她的预设开的对话里生效。DSH 新对话默认是「标准模式」，要自己换一下：'),
+          R.chatSteps(NAME),
+          p('这样开的对话，她会记下你说的，也会想起以前的事、QQ 里的事。标准模式的能力（读写文件、跑命令）都还在。'),
+          bullets(
+            '别的预设开的对话、已经开着的旧对话都不算：她不记，也拿不到记忆。写代码的会话照常用别的预设，不受影响。',
+            `不要把「${NAME}」设成 DSH 的默认预设，不然所有新对话（包括写代码的）都会算在跟她聊。`,
+            '在 QQ 里不用选预设，接好桥接就行。'),
+          p('列表里的名字可以改，这里显示的就是现在的名字。', go('设置 · 基本', 'settings/basic')),
+          p('名字后面带着「（还没设置好）」，说明首次设置还没走完，这时选了也不记。列表里找不到它，就看诊断。', go('设置 · 诊断', 'settings/diag'))] },
+      { id: 'is-it-working', q: '怎么确认记忆已经生效了？', words: '生效 验证 测试 有没有用 确认 检查',
+        a: () => [steps(
+          `用「${NAME}」预设开一个对话，说「记一下：我周五下午要去体检」，等她答应记下。`,
+          `再用「${NAME}」新开一个对话，问「我周五下午要干嘛？」。她答得上来，就是生效了。`),
+          p('也可以看首页：「入口」里的「DSH 网页」写着「在记」，就是她听到了。', go('首页', 'home')),
+          p('随口说的话不会马上变成记忆，后台攒一段一起整理；说「记一下」的当场就记。')] },
+      { id: 'not-remembering', q: '她好像什么都没记住？', words: '没记住 不记 记不住 失忆 没反应 不生效',
         a: () => [p('按顺序看一看：'), bullets(
+          [`那个对话是用「${NAME}」预设开的吗？最常见的原因就是用了「标准模式」，那样开的对话她不记、也想不起来，得重新开一个。`, go('怎么开', 'help?open=chat-in-dsh')],
           ['首次设置走完了吗？没走完什么都不记。', go('首页', 'home')],
           ['那个地方在记吗？每个群、私聊、DSH 会话都是一个「场合」，可能关着或者你说过「别记」。', go('场合', 'places/list')],
           ['后台模型配好了吗？记忆是后台模型从原话里提炼出来的，配错了就提炼不出来。到「模型」里点「试一下」。', go('设置 · 模型', 'settings/models')],
@@ -185,7 +202,7 @@ Rugu.define('help', (R) => {
   }
 
   async function render(el, route) {
-    try { const v = await R.api.get('help'); LINKS = v?.links && typeof v.links === 'object' ? v.links : {}; } catch { LINKS = {}; }
+    try { const v = await R.api.get('help'); LINKS = v?.links && typeof v.links === 'object' ? v.links : {}; if (v?.presetName) NAME = v.presetName; } catch { LINKS = {}; }
     textCache.clear();
     query = '';
     listEl = h('div', { class: 'hp-groups' });

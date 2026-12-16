@@ -622,6 +622,16 @@
   function note(tone, text, action) {
     return h('div', { class: `note ${tone}`, role: tone === 'bad' || tone === 'warn' ? 'status' : null }, icon({ warn: 'warn', bad: 'alert', info: 'info' }[tone] ?? 'info', 16), h('div', { class: 'main' }, text), action);
   }
+  /**
+   * 在 DSH 里怎么开一个「跟她聊」的对话（D188）：首次设置的最后一步、首页的空状态、帮助共用这一份，说法只写一处。
+   * 样子和位置按 DSH 现在的界面写（新对话默认是「标准模式」）。name：预设现在的名字（主人能改，由视图给）。
+   */
+  function chatSteps(name) {
+    return h('ol', { class: 'chat-steps' },
+      h('li', null, '在 DSH 里新建一个任务（新对话）。'),
+      h('li', null, '发第一句话之前，把「Agent 预设」从「标准模式」换成', h('b', null, `「${name || '人设聊天'}」`), '。'),
+      h('li', null, '和她说话，比如「记一下：我周五下午要去体检」。'));
+  }
   /** 折叠区（「更多」「技术细节」）：原生 <details>。 */
   function more(summary, ...body) {
     return h('details', { class: 'more' }, h('summary', null, icon('right', 14), summary), h('div', { class: 'body' }, ...body));
@@ -637,7 +647,7 @@
   }
   /** 键值对（详情面板里用）：[[键, 值], …]，空的跳过。 */
   const kv = (pairs) => h('dl', { class: 'kv' }, pairs.filter(Boolean).map(([k, v]) => [h('dt', null, k), h('dd', null, v)]));
-  Object.assign(R, { btn, link, pageHead, seg, edgeFade, sideNav, section, metaLine, row, revealClipped, list, tag, status, sw, empty, loading, errorBox, note, more, frow, kv });
+  Object.assign(R, { btn, link, pageHead, seg, edgeFade, sideNav, section, metaLine, row, revealClipped, list, tag, status, sw, empty, loading, errorBox, note, chatSteps, more, frow, kv });
 
   // ── 浮层：菜单 ───────────────────────────────────────────────────────────
   let openMenu = null;

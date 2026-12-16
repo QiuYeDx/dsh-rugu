@@ -35,7 +35,9 @@
 .home-next { margin-top: 12px; display: flex; flex-direction: column; gap: 14px; }
 .home-next > div { display: flex; gap: 12px; }
 .home-next > div > svg { margin-top: 3px; color: var(--muted-foreground); }
-.home-next b { display: block; font-weight: 500; font-size: 15px; }
+.home-next > div > div { min-width: 0; }
+.home-next .chat-steps { margin: 8px 0; gap: 8px; }
+.home-next > div > div > b { display: block; font-weight: 500; font-size: 15px; }
 .home-next span { display: block; margin-top: 2px; font-size: 14px; line-height: 22px; color: var(--muted-foreground); }
 
 /* 首页在 DSH 设置面板里常常只有 800 多像素宽：右栏窄一点，晚一点才叠成一栏 */

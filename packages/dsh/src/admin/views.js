@@ -5,6 +5,7 @@ import { DEFAULTS, BUDGET_OVERRIDE_KEYS, checkBudgetOverride, mergeConfig, recal
 import { InputError, nonNegInt, numbersOnly, oneOf, opaque, posInt, text, timeMs } from './check.js';
 import { verdictOf } from '../ports/llm.js';
 import { createSettingsViews } from './settings-views.js';
+import { DEFAULT_PRESET_NAME, presetNameOf } from '../preset/index.js';
 
 const DAY = 86_400_000;
 /** 今天 0 点（北京时间，UTC+8；管理页的「今天」只用来数次数）。 */
@@ -805,6 +806,7 @@ export function createViews(deps) {
         readOnly: !!(st && !st.error && st.readOnly),
         places: { items, total },
         defaults: modeConfig(config().core),
+        presetName: presetNameOf(config().host),
         rules: { items: (rules.items ?? []).filter((r) => r.kind !== 'mode'), total: (rules.items ?? []).filter((r) => r.kind !== 'mode').length },
         settingRules,
         limits,
@@ -1387,9 +1389,9 @@ export function homeHealth(o, hostCfg = null) {
  * 首页最上面的一句话：有问题时是最要紧的那个问题（标题 + 一句说明 + 一个按钮），没问题时「她在记着。」+ 今天的数，
  * 全新安装、什么都还没听到时是空状态（告诉人下一步做什么）。level：bad / warn / ok / quiet。
  * 先后：记忆库读不出来 > 只读 > 插件没启动好 > 总开关关着 > 后台模型不工作 > 在用聊天模型顶着 > 余额保护停了后台 > 没有一个入口在记。
- * @param {{o: any, entries: any[], today: any, fresh: boolean}} x
+ * @param {{o: any, entries: any[], today: any, fresh: boolean, presetName?: string}} x
  */
-export function homeHeadline({ o, entries, today, fresh }) {
+export function homeHeadline({ o, entries, today, fresh, presetName = DEFAULT_PRESET_NAME }) {
   const s = o.store;
   const lm = o.llm && !o.llm.error ? o.llm : null;
   const go = (label, to) => ({ label, to });
@@ -1413,7 +1415,7 @@ export function homeHeadline({ o, entries, today, fresh }) {
   if (o.budget && !o.budget.error && o.budget.paused) return { level: 'warn', key: 'budget.paused', title: '余额快用完了，后台整理先停了。', text: '聊天照常，原话都存着；余额够了会接着整理。', action: go('看花费', 'settings/cost') };
   const on = entries.filter((e) => e.state === 'on').length;
   if (fresh) {
-    return { level: 'quiet', key: 'fresh', title: '刚装好，她还没听到什么。', text: '在 QQ 群里或 DSH 的「人设聊天」里和她说几句，她记住的事会出现在这里。' };
+    return { level: 'quiet', key: 'fresh', title: '刚装好，她还没听到什么。', text: `在 DSH 里用「${presetName}」预设新开一个对话，或者在接好的 QQ 里和她说几句，她记住的事会出现在这里。` };
   }
   if (!on) return { level: 'warn', key: 'entries.none', title: '没有一个入口在记。', text: '场合都关着，或者入口没接上。聊天照常，只是她记不住新的事。', action: go('去看看', 'places/list') };
   const all = entries.filter((e) => e.state !== 'gone');
@@ -1462,7 +1464,8 @@ export function homeView({ core, o, alerts, hostCfg, nights }) {
   const today = ok ? core.today : null;
   const fresh = ok && !recent.length && entries.every((e) => e.lastAt == null) && !(today?.heard?.total > 0);
   const health = homeHealth(o, hostCfg);
-  const headline = homeHeadline({ o, entries, today, fresh });
+  const presetName = presetNameOf(hostCfg);
+  const headline = homeHeadline({ o, entries, today, fresh, presetName });
   // 标题和健康行没说到的提醒，进「需要你看一眼」的最前面（只给一句话和去处，不带内容）
   const notices = alerts.filter((a) => a.level !== 'info' && a.key !== headline.key && !HOME_COVERED.test(a.key ?? ''))
     .map((a) => ({ level: a.level, key: a.key ?? null, text: NOTICE_TEXT[a.key]?.(o) ?? a.text, to: HOME_TO[a.tab] ?? 'settings/diag' }));
@@ -1474,7 +1477,7 @@ export function homeView({ core, o, alerts, hostCfg, nights }) {
   } : null;
   return {
     now: o.now, dayStart: ok ? num(core.dayStart) : null, readOnly: !!o.store?.readOnly,
-    headline, today, fresh,
+    headline, today, fresh, presetName,
     pending: ok ? { total: num(core.pending?.total) ?? 0, needToKnow: num(core.pending?.needToKnow) ?? 0, review: num(core.pending?.review) ?? 0, top: arr(core.pending?.top) } : null,
     notices, recent, entries, health, spend, settings, names, night: nightSummary(nights),
     ...(ok ? {} : { error: core?.error ?? 'UNAVAILABLE' }),

@@ -46,6 +46,9 @@ export function presetSettings(hostCfg, { setupPending = false } = {}) {
   };
 }
 
+/** 预设在 DSH「Agent 预设」里叫什么（主人在管理页能改，D188：各页都说这个名字，不写死默认名）。hostCfg：宿主配置 host。 */
+export const presetNameOf = (hostCfg) => str(hostCfg?.preset?.name, 40) || DEFAULT_PRESET_NAME;
+
 /**
  * 预设的插件行：照抄的行深拷贝一份（!!js 表达式是普通对象 {__jsExpr}，照样拷），给了 prefix 才改第一个人设行的 config.prefix。
  * 原来的行不动。

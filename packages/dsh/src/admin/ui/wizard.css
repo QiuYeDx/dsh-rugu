@@ -22,6 +22,8 @@
 .wiz-fact > div > span { display: block; margin-top: 2px; font-size: 14px; line-height: 22px; color: var(--muted-foreground); }
 .wiz-fact .wiz-path { margin-top: 4px; color: var(--foreground); overflow-wrap: anywhere; }
 .wiz-ack { margin-top: 12px; font-weight: 500; }
+.wiz-chatnote { margin-top: 20px; }
+.wiz-then { margin-top: 32px; }
 .wiz-intro { margin-bottom: 20px; }
 .wiz-sub { margin-top: 32px; }
 .wiz-sub:first-child { margin-top: 0; }
