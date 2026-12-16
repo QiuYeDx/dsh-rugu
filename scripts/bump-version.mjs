@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 改版本号：两个包的版本一起走，一次改齐所有写了版本号的地方（VERSION_SPOTS）。默认只预演（打印会改什么），加 --apply 才写。
-//   版本号要是 semver（1.2.3、0.2.0-beta.1 这样；不带 v，不带 +build）；和现在一样的拒绝；比现在小的要加 --allow-downgrade。
+//   版本号要是 semver（1.2.3、1.3.0-beta.1 这样；不带 v，不带 +build）；和现在一样的拒绝；比现在小的要加 --allow-downgrade。
 //   写回时保留文件原来的换行（CRLF / LF）和两格缩进；package-lock.json 只改两个工作区包的那几处，不重新解析依赖（之后 npm install 也不会再改它）。
 //   哪几处必须一致由测试守着（packages/core/test/package/version.test.js）。什么时候改版本由主人定。
 // 用法：node scripts/bump-version.mjs <新版本> [--apply] [--allow-downgrade] [--root <仓库目录>]（--root 给测试在副本上跑）
@@ -61,7 +61,7 @@ export function compareVersions(a, b) {
  * @returns {{ok: true, from: string|null, to: string, changes: {file: string, path: string[], from: any, to: string}[]} | {ok: false, error: string}}
  */
 export function planBump(to, { root = ROOT, allowDowngrade = false } = {}) {
-  if (typeof to !== 'string' || !VERSION_RE.test(to)) return { ok: false, error: `版本号格式不对：${to ?? '（没给）'}（要 semver，比如 0.2.0 或 0.2.0-beta.1，不带 v）` };
+  if (typeof to !== 'string' || !VERSION_RE.test(to)) return { ok: false, error: `版本号格式不对：${to ?? '（没给）'}（要 semver，比如 1.3.0 或 1.3.0-beta.1，不带 v）` };
   let cur;
   try { cur = currentVersions(root); } catch (e) { return { ok: false, error: `读不了版本号所在的文件：${e.message}` }; }
   const missing = cur.filter((c) => typeof c.value !== 'string');
