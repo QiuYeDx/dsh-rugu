@@ -133,6 +133,7 @@ test('错误分类：配置类 / 额度类 / 暂时类 / 这次请求的问题�
   assert.equal(errorKind('INVALID_REQUEST'), 'output', '第一次只当这次请求的问题');
   assert.equal(errorKind('INVALID_REQUEST', true), 'config', '连着两次：多半是参数不被接受');
   assert.equal(errorKind('CONTEXT_WINDOW_EXCEEDED'), 'output');
+  for (const c of ['CONTENT_REFUSED', 'INVALID_TOOL_ARGUMENTS']) assert.equal(errorKind(c), 'output', c);
   for (const c of ['ABORTED', 'AbortError', 'LLM_BACKOFF', 'BUDGET']) assert.equal(errorKind(c), null, c);
   assert.ok(CONFIG_CODES.includes('UNKNOWN_MODEL'));
 });
@@ -186,6 +187,23 @@ test('健康：暂时类的错看最近 30 分钟的失败率，过半判「不�
   await assert.rejects(() => q.port.complete(req('review')), (x) => x.kind === 'quota');
   assert.equal(quota, 1);
   assert.equal(q.port.health().state, 'ok', '额度用完不算不工作（余额保护管）');
+});
+
+test('D192：一段内容被拒、太长、不合格只算那一段的事——后台队列不退避，别的段照常；不判「不稳定」；超时照旧退避', async () => {
+  for (const [code, kind] of [['CONTENT_REFUSED', 'refused'], ['CONTEXT_WINDOW_EXCEEDED', 'output'], ['INVALID_REQUEST', 'output']]) {
+    let bad = true;
+    const e = env({ script: () => (bad ? llmFail(code) : llmOk('ok')), llm: { bgMinSpacingMs: 0 } });
+    await assert.rejects(() => e.port.complete(req('extract')), (x) => x.code === code && x.kind === kind);
+    assert.equal(e.port.status().backoffUntil, null, code);
+    bad = false;
+    assert.equal((await e.port.complete(req('extract'))).text, 'ok', `${code}：紧接着的另一段照常`);
+  }
+  const r = env({ script: () => llmFail('CONTENT_REFUSED'), llm: { bgMinSpacingMs: 0 } });
+  for (let i = 0; i < 6; i++) await assert.rejects(() => r.port.complete(req('extract')));
+  assert.equal(r.port.health().state, 'ok', '服务商通着，只是不肯处理这几段');
+  const t = env({ script: () => llmFail('TIMEOUT'), llm: { bgMinSpacingMs: 0 } });
+  await assert.rejects(() => t.port.complete(req('extract')));
+  await assert.rejects(() => t.port.complete(req('extract')), (x) => x.code === 'LLM_BACKOFF');
 });
 
 // ── 顶上 ────────────────────────────────────────────────────────────────

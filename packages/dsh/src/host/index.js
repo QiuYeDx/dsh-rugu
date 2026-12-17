@@ -108,12 +108,17 @@ export function createHost(ctx, config = {}, deps = {}) {
 
   const ctxGet = (name) => { try { return typeof ctx.get === 'function' ? ctx.get(name) : ctx[name]; } catch { return undefined; } };
   /**
-   * 会话现在用的 preset（D112）：DSH 自己的会话投影（从下拉里换过预设的空白会话，会话头还是创建时的那个），
+   * 会话现在用的 preset（D112）：DSH 自己的会话记录（从下拉里换过预设的空白会话，会话头还是创建时的那个），
    * 再退到预设服务报的「这个 agent 绑着哪个预设」；都读不到 → undefined（退回会话头）。
+   * 会话记录问预设服务的 presetForSession（D192）；老版本的 DSH 没有它，才直接读会话投影（DSH 已弃用，新版会打一条警告）。
    */
   const presetOf = (agent) => {
-    try { const p = ctxGet('sessionProjections')?.stateOf?.(agent?.session, 'agentPreset'); if (typeof p === 'string' && p) return p; } catch { /* 读不到 */ }
-    try { const p = ctxGet('agentPresets')?.composedPreset?.(agent?.ctx); if (typeof p === 'string' && p) return p; } catch { /* 读不到 */ }
+    const reg = ctxGet('agentPresets');
+    try {
+      const p = typeof reg?.presetForSession === 'function' ? reg.presetForSession(agent?.session) : ctxGet('sessionProjections')?.stateOf?.(agent?.session, 'agentPreset');
+      if (typeof p === 'string' && p) return p;
+    } catch { /* 读不到 */ }
+    try { const p = reg?.composedPreset?.(agent?.ctx); if (typeof p === 'string' && p) return p; } catch { /* 读不到 */ }
     return undefined;
   };
   const infoOf = makeSessionInfoOf(presetOf);
@@ -288,7 +293,7 @@ export function createHost(ctx, config = {}, deps = {}) {
     try { disposers.push(configStore.onHostChange(() => { try { deps.preset.sync?.(); } catch { /* 忽略 */ } })); } catch { /* 忽略 */ }
   }
   on('agent/disposed', (ev) => {
-    try { const sid = agentId(ev?.agent); memoryTools.unregister(ev?.agent); states.delete(sid); claims.forget(sid); } catch { /* 忽略 */ }
+    try { const sid = agentId(ev?.agent); memoryTools.unregister(ev?.agent); states.delete(sid); claims.forget(sid); assembler.forgetSuspended(sid); } catch { /* 忽略 */ }
   });
   try {
     if (typeof ctx.tools?.guard === 'function') {
@@ -432,6 +437,8 @@ export function createHost(ctx, config = {}, deps = {}) {
       },
     },
     budget: { status: () => ports.budget.status() },
+    /** D192：停着的会话（绑定报了「对不上」，C1）全部放开，下一条消息重新认领。 */
+    sessions: { resume: () => ({ resumed: assembler.resumeSuspended() }) },
     /** 【D126】「有记忆 / 没记忆」评测：在 worker 线程里跑核心包带的评测（临时库、替身端口，不调模型），结果交给核心存下。 */
     memoryEval: {
       run: async () => {

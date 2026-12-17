@@ -68,8 +68,7 @@ export function createKeyReader(file, fsImpl = fs) {
 function writeKeyFile(file, key, fsImpl = fs) {
   fsImpl.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
-  fsImpl.writeFileSync(tmp, `${key}\n`, { mode: 0o600 });
-  try { fsImpl.renameSync(tmp, file); } catch (e) { try { fsImpl.rmSync(tmp, { force: true }); } catch { /* 尽力 */ } throw e; }
+  try { fsImpl.writeFileSync(tmp, `${key}\n`, { mode: 0o600 }); fsImpl.renameSync(tmp, file); } catch (e) { try { fsImpl.rmSync(tmp, { force: true }); } catch { /* 尽力 */ } throw e; }
 }
 const codeOf = (e) => String(e?.cause?.code ?? e?.code ?? e?.name ?? 'Error').replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 40) || 'Error';
 

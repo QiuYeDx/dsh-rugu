@@ -8,7 +8,7 @@
 //   turnAt     这一轮从什么时候开始（真实新消息到来的那个 pre-step）：读消息工具读到的多旧的还算「这一轮新看到的」从这里往前算
 //   opsUsed    这一轮的触发消息已经做过记忆操作（一条消息只执行一个操作，§10.8 第 3 条）
 //   pending    已插入、还没在会话事件里看到的 nonce
-//   suspended  绑定报了一致性告警（C1）：这个会话停掉感知和注入，直到插件重载后重新认领
+//   suspended  绑定报了一致性告警（C1）：这个会话停掉感知和注入，直到主人在管理页点「恢复」（D192）或者插件重载后重新认领
 //   compactions 看到了 compaction/start、还没看到 compaction/end 的压缩（compactionId；只有成功的 end 才开新周期，§10.5）
 
 /** agent / session 的 id（DSH 里 agent id 就是会话 id）。 */

@@ -5,13 +5,16 @@
 //     所以只要插件还装着就一直注册着——记忆总开关关着、核心打不开、集成层起不来都照样注册；只有 host.preset.enabled:false 才撤掉（要确认）；
 //   - 名字来自配置 host.preset.name（代码里只有一个通用的默认名，人设的名字不进公开代码，§11.6）；
 //   - 读不到标准模式（等 15 秒还没有，或者 DSH 改了内部结构）就用插件自带的精简副本（fallback-rows.js），自检里标出来；
+//   - 照抄来的行 DSH 激活不了（D192：标准模式里有一行在插件的上下文里跑不起来，整个预设就开不了会话，用它开过的旧会话也打不开）：
+//     换成精简副本再注册一次，自检里说明原因。标准模式的行变了、预设服务重新出现、插件重载时再试照抄的，不来回换；
 //   - 读 DSH 内部的 definitions（不是公开接口）一律防御着读；注册失败只记状态、绝不抛错（插件出错不能让 DSH 起不来）。
 // 认这个预设开的会话是网页适配器的事（默认的 host.adapters.web.presets 就是这个 id，见 host/config.js），这里只管预设本身。
 import { fallbackRows } from './fallback-rows.js';
 
 export const PERSONA_PRESET_ID = 'persona-chat';
 export const DEFAULT_PRESET_NAME = '人设聊天';
-export const DEFAULT_PRESET_DESCRIPTION = '标准模式的全部能力，加上她的记忆：记得在别处跟你聊过的事。设成默认预设的话，所有新会话（包括写代码的）都会算在跟她聊。';
+/** 第一句就说是「跟她聊」：DSH 0.3 起自带一个「聊天模式」，名字像、排得也近，选了那个她不记（D192）。 */
+export const DEFAULT_PRESET_DESCRIPTION = '如故：跟她聊，她记得以前的事，也会记下这次说的（DSH 自带的「聊天模式」没有她的记忆）。标准模式的能力都在。别设成默认预设，不然所有新会话（包括写代码的）都会算在跟她聊。';
 export const DEFAULT_PRESET_ORDER = 5;
 const STANDARD = 'standard';
 const PERSONA_ROW = '@deepseek-ai/dsh-persona';
@@ -79,6 +82,9 @@ export function standardRowsOf(registry) {
   } catch { return null; }
 }
 
+/** 行的指纹（认「标准模式还是不是上次用不了的那一份」）；序列化不了就 null（当成没见过）。 */
+const rowsKey = (rows) => { try { return JSON.stringify(rows); } catch { return null; } };
+
 /**
  * @param {{ctx: any, hostConfig?: () => object, log?: {warn?: Function, info?: Function},
  *          setTimer?: (fn: () => void, ms: number) => unknown, now?: () => number,
@@ -95,8 +101,10 @@ export function createPersonaPreset({ ctx, hostConfig = () => ({}), log = {}, se
 
   /** 现在的预设服务（DSH 的 agentPresets）。 */
   let registry = null;
-  /** 现在注册着的：{dispose, sig, source, name, rows, registry} */
+  /** 现在注册着的：{dispose, sig, source, name, rows, registry, from}（from：照抄的是哪一份标准模式的行） */
   let current = null;
+  /** 照抄过来 DSH 激活不了的那一份标准模式：{key, why}（D192）。它没变之前都用精简副本。 */
+  let unusable = null;
   let chain = Promise.resolve();
   let stopped = false;
   let handle = null;
@@ -137,8 +145,13 @@ export function createPersonaPreset({ ctx, hostConfig = () => ({}), log = {}, se
     let rows = standardRowsOf(reg);
     if (!rows && wait && !current) rows = await waitStandard(reg);
     if (stopped || registry !== reg) return;
+    const from = rows ? rowsKey(rows) : null;
+    /** 正注册着的就是激活不了的那一份：一定要换。 */
+    const mustSwap = current?.source === 'standard' && !!unusable && unusable.key === current.from;
+    if (rows && unusable && (unusable.key === from || from === null)) rows = null;
+    else if (rows) unusable = null;
     // 已经注册着、设置没变、来源也没变好（之前是精简副本、现在读得到标准模式了就换）：不动
-    if (current && current.registry === reg && current.sig === sig && (current.source === 'standard' || !rows)) return;
+    if (current && current.registry === reg && current.sig === sig && !mustSwap && (current.source === 'standard' || !rows)) return;
     const source = rows ? 'standard' : 'fallback';
     const plugins = buildPresetRows(rows ?? fallbackRows(), want.personaPrefix);
     await drop();
@@ -148,8 +161,9 @@ export function createPersonaPreset({ ctx, hostConfig = () => ({}), log = {}, se
       st.attempts += 1;
       try {
         const dispose = await reg.register(def);
-        current = { dispose: typeof dispose === 'function' ? dispose : null, sig, source, name: want.name, rows: plugins.length, registry: reg };
+        current = { dispose: typeof dispose === 'function' ? dispose : null, sig, source, name: want.name, rows: plugins.length, registry: reg, from };
         st.error = null;
+        st.broken = null;   // 上一份的诊断不算这一份的
         st.registeredAt = now();
         info('preset.registered', { source, rows: plugins.length });
         if (stopped || registry !== reg) await drop();
@@ -168,6 +182,7 @@ export function createPersonaPreset({ ctx, hostConfig = () => ({}), log = {}, se
   function attach(reg, meta = {}) {
     if (stopped || !reg) return;
     registry = reg;
+    unusable = null;
     st.registry = true;
     st.baseUrl = meta.baseUrl ?? null;
     enqueue(() => ensure({ wait: true })).then(() => refreshRoster());
@@ -180,8 +195,20 @@ export function createPersonaPreset({ ctx, hostConfig = () => ({}), log = {}, se
     enqueue(drop);
   }
 
-  /** 预设下拉里现在有哪些预设（DSH 的 agentPresets.list()，含激活失败的 broken）。读不到就保持 null（不知道）。 */
+  /**
+   * 预设下拉里现在有哪些预设（DSH 的 agentPresets.list()，含激活失败的 broken）。读不到就保持 null（不知道）。
+   * 照抄标准模式的那一份 DSH 说激活不了（D192）：换成精简副本，再读一遍。精简副本也不行就留着它的原因，不再换。
+   */
   async function refreshRoster() {
+    const was = current;
+    await readRoster();
+    if (!st.broken || stopped || !was || current !== was || was.source !== 'standard') return roster;
+    unusable = { key: was.from, why: st.broken };
+    warn('preset.standardUnusable', {});
+    await enqueue(() => ensure({ wait: false }));
+    return readRoster();
+  }
+  async function readRoster() {
     const reg = registry;
     if (!reg || typeof reg.list !== 'function') { roster = null; return roster; }
     let timer;
@@ -248,7 +275,7 @@ export function createPersonaPreset({ ctx, hostConfig = () => ({}), log = {}, se
       const s = settings();
       return {
         id: PERSONA_PRESET_ID, enabled: s.enabled, registered: !!current, name: current?.name ?? s.name, source: current?.source ?? null,
-        rows: current?.rows ?? 0, broken: st.broken, error: st.error, registry: st.registry, baseUrl: st.baseUrl,
+        rows: current?.rows ?? 0, broken: st.broken, standardBroken: current?.source === 'fallback' ? unusable?.why ?? null : null, error: st.error, registry: st.registry, baseUrl: st.baseUrl,
         registeredAt: st.registeredAt, rosterAt: st.rosterAt, attempts: st.attempts,
       };
     },

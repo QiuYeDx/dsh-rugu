@@ -134,9 +134,9 @@ const ENTRY_NAME = Object.freeze({ qq: 'QQ', 'dsh-web': 'DSH 桌面', bili: 'B�
 /**
  * 「她没反应 / 记不住」时自己能找到原因：每项一句结论 + 去哪儿修。纯函数，测试直接喂数据。
  * state：bad（这就是问题）/ warn（要留意）/ ok / dim（不算问题，例如你自己选的「不用」）。有问题的排在前面。
- * fix：{label, to}（to 是新页面的路由；'wizard' 是首次设置）。时间（heardAt / injectedAt）交给页面按本地时间写。
+ * fix：{label, to}（to 是新页面的路由；'wizard' 是首次设置）或 {label, act}（act：能直接在这里做的操作名，D192）。时间（heardAt / injectedAt）交给页面按本地时间写。
  * @param {object} x
- * @returns {{key: string, state: 'bad'|'warn'|'ok'|'dim', title: string, text?: string|null, heardAt?: number|null, injectedAt?: number|null, fix?: {label: string, to: string}|null}[]}
+ * @returns {{key: string, state: 'bad'|'warn'|'ok'|'dim', title: string, text?: string|null, heardAt?: number|null, injectedAt?: number|null, fix?: {label: string, to?: string, act?: string}|null}[]}
  */
 export function checkupItems(x) {
   const out = [];
@@ -170,6 +170,12 @@ export function checkupItems(x) {
       continue;
     }
     add(key, 'ok', `${name}：在收消息`, e.injectedAt == null ? '还没把记忆放进过这里的对话（没有用得上的记忆时就不放）。' : null, null, times);
+  }
+  // 停着的对话（C1、D192）：唤醒消息写的地方和绑定的场合对不上，怕记到别处就先停了
+  const sus = Array.isArray(x.suspended) ? x.suspended : [];
+  if (sus.length) {
+    const names = [...new Set(sus.map((s) => ENTRY_NAME[s.adapterId] ?? adapterTitle(s.adapterId)))].join('、');
+    add('suspended', 'warn', `${names} 有 ${sus.length} 个对话停着：她在那儿先不记、也不想`, '收到的消息写的是另一个地方，怕记错就停了（桥接重启、换过会话时会这样）。点「恢复」，下一条消息来了重新认；还对不上会再停。', { label: '恢复', act: 'sessions.resume' });
   }
   // 插件自己的预设
   const pr = x.preset;
@@ -458,6 +464,7 @@ export function createSettingsViews(d) {
           mode: isObj(cfg.core?.mode) ? cfg.core.mode : null,
           places: { total: counts.total, off: counts.off },
           entries,
+          suspended: hs && !hs.error && Array.isArray(hs.context?.suspendedSessions) ? hs.context.suspendedSessions.slice(0, 100).map((s) => ({ adapterId: str(s?.adapterId, 40) })) : [],
           preset: ps ? { enabled: ps.enabled !== false, registered: !!ps.registered, broken: !!ps.broken, name: str(ps.name, 40), listed: roster ? roster.some((r) => r?.id === ps.id) : null } : null,
           qq: qqCfg.bridgeDir && qqCfg.enabled !== false ? { configured: true, isBridge: cur ? !!cur.isBridge : null, secondGen: cur?.mode ? cur.mode.secondGen : null, whitelist: cur?.whitelist ?? null } : { configured: false },
           embedding: eh?.error ? { error: eh.error } : { off: embOff, dense: !!eh?.dense, breakerOpen: !!eh?.breakerOpen, suspect: Array.isArray(spaces) && spaces.some((s) => s.status === 'suspect') },

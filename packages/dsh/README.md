@@ -79,7 +79,7 @@ dsh plugin --profile desktop add dsh-rugu
 **3. 用「人设聊天」开一个对话**
 
 1. 在 DSH 里新建一个任务（新对话）。
-2. 发第一句话之前，把「Agent 预设」从「标准模式」换成「**人设聊天**」。
+2. 发第一句话之前，把「Agent 预设」从「标准模式」换成「**人设聊天**」。别选成「聊天模式」：那是新版 DSH 自带的，和如故无关，选了她不记。
 3. 和她聊。她会记下你说的，也会想起以前的事。
 
 - 预设的名字可以改（首次设置里，或者如故管理页的「设置 · 基本」）。改过的话，列表里显示的是你起的名字，这份说明里的「人设聊天」都指它。
@@ -109,7 +109,7 @@ dsh plugin --profile desktop add dsh-rugu
 
 ### 接 QQ（可选）
 
-如故接的是 [dsh-qq](https://github.com/h-D-ACE/dsh-qq) 桥接，只读它落盘的状态文件。在首次设置或管理页的「设置 · 接入」里找到桥接目录，一键打白名单补丁（有预览、可还原），彻底重启 DSH 后生效。接之前要知道：
+如故接的是 [dsh-qq](https://github.com/h-D-ACE/dsh-qq) 桥接，只读它落盘的状态文件；用别的桥可以[自己写个适配器](https://github.com/QiuYeDx/dsh-rugu/blob/main/docs/写适配器.md)。在首次设置或管理页的「设置 · 接入」里找到桥接目录，一键打白名单补丁（有预览、可还原），彻底重启 DSH 后生效。接之前要知道：
 
 - 她在的群和私聊里，每个人说的话都会被记下来，请告诉群友。首次设置里会列出桥接放行的群，默认全选，不想记的取消；之后也能在「场合」里改。
 - 走的是第三方桥接，有封号风险，请用小号。
@@ -170,6 +170,7 @@ Anthropic 的《Components of agent memory》和如故同一周各自走到相�
 | --- | --- |
 | [图解](https://github.com/QiuYeDx/dsh-rugu/blob/main/docs/图解.md) | 整体链路：写入、回想、工作记忆、说话之前、后台任务、管理页 |
 | [花费](https://github.com/QiuYeDx/dsh-rugu/blob/main/docs/花费.md) | 后台调了哪些模型、怎么记账、上限和预设 |
+| [写适配器](https://github.com/QiuYeDx/dsh-rugu/blob/main/docs/写适配器.md) | 把别的 QQ 桥、别的平台接进来：要写什么、一个能跑的例子 |
 | [模块与接口](https://github.com/QiuYeDx/dsh-rugu/blob/main/docs/实现/模块与接口.md) | 实现契约：各模块的职责、接口、取舍（D 号表） |
 
 ## 开发

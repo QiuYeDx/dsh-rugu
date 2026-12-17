@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { param } from './util.js';
+import { param, writeFileAtomic } from './util.js';
 
 export const KEY_BYTES = 32;
 const IV_BYTES = 12;
@@ -116,16 +116,12 @@ export function loadBackupKeys(core) {
 }
 
 function saveBackupKeys(core, state) {
-  const file = backupKeyFile(core);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
   const body = {
     v: 1,
     active: state.active,
     keys: [...state.keys].map(([keyId, k]) => ({ keyId, key: k.key.toString('base64'), kdf: k.kdf, createdAt: k.createdAt })),
   };
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(body)}\n`, { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  writeFileAtomic(backupKeyFile(core), `${JSON.stringify(body)}\n`, 0o600);
 }
 
 /**

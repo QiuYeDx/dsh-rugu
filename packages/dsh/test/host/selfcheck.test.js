@@ -150,6 +150,10 @@ test('插件预设（D112）：照标准模式注册上是 ok；精简副本、�
   assert.equal(x.disables, undefined);
   assert.equal((await run({ ...base, source: 'fallback', rows: 12 })).level, 'warn');
   assert.match((await run({ ...base, source: 'fallback', rows: 12 })).label, /精简副本/);
+  x = await run({ ...base, source: 'fallback', rows: 12, standardBroken: 'tool-x: Cannot find module' });
+  assert.equal(x.level, 'warn');
+  assert.match(x.label, /能用，但换成了.*精简副本.*激活不了/);
+  assert.match(x.detail, /tool-x/);
   assert.equal((await run({ ...base, enabled: false, registered: false })).level, 'warn');
   assert.equal((await run({ ...base, registered: false, registry: false })).level, 'warn');
   x = await run({ ...base, registered: false, error: 'DUPLICATE' });

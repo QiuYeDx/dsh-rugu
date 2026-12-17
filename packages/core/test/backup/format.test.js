@@ -6,6 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { writePack, readPack, readPackHeader, PackError } from '../../src/backup/format.js';
 import { generateRecoveryCode, normalizeRecoveryCode, deriveKey, keyIdOf, wrapSecret, unwrapSecret, resolveKey, installBackupKey, BackupKeyError } from '../../src/backup/crypto.js';
+import { writeFileAtomic } from '../../src/backup/util.js';
 import { createConfig } from '../../src/config/defaults.js';
 import { tmpDir, rmDir } from '../helpers.js';
 
@@ -122,3 +123,17 @@ test('resolveKey：本机有同一把就用本机的；没有就要恢复码；�
   const f = fs.readFileSync(path.join(dir, 'persona-memory-backup.key'), 'utf8');
   assert.ok(!f.includes(code), '密钥文件里没有恢复码本身');
 }));
+
+test('D192：原子写中途出错不留下临时文件（里面可能是密钥）；成功的照常换上', () => {
+  const dir = tmpDir('atomic');
+  try {
+    const target = path.join(dir, 'k');
+    fs.mkdirSync(path.join(target, 'sub'), { recursive: true });   // 目标是个非空目录：改名一定失败
+    assert.throws(() => writeFileAtomic(target, 'secret', 0o600));
+    assert.deepEqual(fs.readdirSync(dir), ['k'], '没留下临时文件');
+    writeFileAtomic(path.join(dir, 'ok'), 'v1', 0o600);
+    writeFileAtomic(path.join(dir, 'ok'), 'v2', 0o600);
+    assert.equal(fs.readFileSync(path.join(dir, 'ok'), 'utf8'), 'v2');
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['k', 'ok']);
+  } finally { rmDir(dir); }
+});

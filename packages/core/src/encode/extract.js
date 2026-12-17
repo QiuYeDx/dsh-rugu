@@ -68,13 +68,14 @@ function defer(core, job, payload, reason) {
 /**
  * 失败：任务自己按 1 / 4 / 16 分钟退避重排；重试用完了，这一段搁置起来（D136，stalled.js：不挡后面的段，按退避再试）。
  * 搁置段的重试任务（payload.stalledRound）一轮只试一次，失败了直接记下一轮——轮与轮之间的退避由 stalled.js 管。
+ * refused（D192）：服务商不肯处理这段内容，不重试，直接按「稳定被拒」搁置。
  */
-function fail(core, job, code, usage, retry = true) {
+function fail(core, job, code, usage, { retry = true, refused = false } = {}) {
   const payload = jsonParse(job.payload_json, {});
   const stalledRound = Number.isInteger(payload.stalledRound);
   const st = core.store.tx(() => {
-    const s = failJob(core.store, job.id, { errorCode: code, retry: retry && !stalledRound, usage });
-    if (s === 'failed') markStalled(core, { settingKey: payload.settingKey ?? job.scope_key, from: job.ep_from, to: job.ep_to, code });
+    const s = failJob(core.store, job.id, { errorCode: code, retry: retry && !refused && !stalledRound, usage });
+    if (s === 'failed') markStalled(core, { settingKey: payload.settingKey ?? job.scope_key, from: job.ep_from, to: job.ep_to, code, refused });
     return s;
   });
   bumpMetric(core.store, 'encode.extract.failed');
@@ -251,7 +252,7 @@ function outputTruncated(core, res, maxTokens) {
  */
 function splitTruncated(core, job, payload, rows, { res, usage, tailCertain }) {
   const k = rows.length >= 2 ? splitPoint(rows) : null;
-  if (k == null) return fail(core, job, 'TRUNCATED', usage, false);
+  if (k == null) return fail(core, job, 'TRUNCATED', usage, { retry: false });
   const settingKey = payload.settingKey ?? job.scope_key;
   const halves = [rows.slice(0, k), rows.slice(k)];
   const depth = (payload.splitDepth ?? 0) + 1;
@@ -737,7 +738,7 @@ export async function runExtract(core, job, opt = {}) {
     try { res = await callLlm(core, prompt, opt.signal); } catch (e) {
       // 配置类的错（D168，端口在错误上带 kind）：不是这段内容的问题，不计重试、不进搁置的慢档，等后台模型恢复
       if (LLM_WAIT_KINDS.has(e?.kind)) return defer(core, job, payload, 'llm-down');
-      return fail(core, job, errCode(e));
+      return fail(core, job, errCode(e), undefined, { refused: e?.kind === 'refused' });
     }
     usage = { tokensIn: res?.usage?.in ?? 0, tokensCached: res?.usage?.cached ?? 0, tokensOut: res?.usage?.out ?? 0 };
     const parsed = parseJsonl(res?.text ?? '');
@@ -806,6 +807,6 @@ export async function runExtract(core, job, opt = {}) {
     core.store.afterCommit(() => { try { segment(core, { settingKey }); } catch { /* 下次 tick 再切 */ } });
     return { status: 'written' };
   } catch (e) {
-    try { return fail(core, job, errCode(e), usage, e?.code !== 'NOT_IMPLEMENTED'); } catch { return { status: 'failed', reason: errCode(e) }; }
+    try { return fail(core, job, errCode(e), usage, { retry: e?.code !== 'NOT_IMPLEMENTED' }); } catch { return { status: 'failed', reason: errCode(e) }; }
   }
 }

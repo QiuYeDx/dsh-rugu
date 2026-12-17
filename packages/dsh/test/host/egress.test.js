@@ -3,9 +3,11 @@
 // 只有宿主读得到目标场合的属性、而且它是公开的（任何人可见或公开留存）时才改口；没分类的工具放行、提示补分类。
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import { createFakePm, fakeAgent, userMessage } from '../fakes/index.js';
 import { makeHost } from './helpers.js';
 import { hasLongFreeText, isFrozenTool } from '../../src/host/egress.js';
+import { createToolTable } from '../../src/host/tooltable.js';
 
 /** 一个公开的场合描述（任何人可见、公开留存）：fail closed 只给这样的目标。 */
 const PUBLIC_DESC = { id: 'set-pub', label: '公开区', stability: 'persistent', audience: { size: 'unbounded', entry: 'open', unknownObservers: true, membersKnown: 'unknown' },
@@ -366,6 +368,7 @@ test('插件自己的配置、密钥和数据：DSH 自带的读写文件、改�
   const { ctx, host, cleanup, dir } = await makeHost({ name: 'eg-protect' });
   const other = fakeAgent({ id: 'dev', preset: 'coding' });
   const cfg = host.paths.configFile;
+  const patch = (...lines) => ['*** Begin Patch', ...lines.map((l) => (/^(Add|Update|Delete) File|^Move to/.test(l) ? `*** ${l}` : l)), '*** End Patch'].join('\n');
   const cases = [
     { name: 'write', arguments: { file_path: cfg, content: '{"host":{"features":{"egress":false}}}' } },
     { name: 'edit', arguments: { file_path: cfg.replace(/\\/g, '/'), old_string: 'true', new_string: 'false' } },
@@ -374,6 +377,16 @@ test('插件自己的配置、密钥和数据：DSH 自带的读写文件、改�
     { name: 'bash', arguments: { command: 'cat ~/.dsh/PERSONA-MEMORY.KEY' } },
     { name: 'pwsh', arguments: { command: `Copy-Item x "${host.paths.dataDir}\\persona-memory.db"` } },
     { name: 'grep', arguments: { pattern: '辞职', path: host.paths.dataDir } },
+    // D192：补丁里新增、修改、删除、移动到，一个补丁动几个文件有一个碰到就拦；相对路径按文件名认
+    { name: 'apply_patch', arguments: { input: patch('Delete File: ~/.dsh/persona-memory.key') } },
+    { name: 'apply_patch', arguments: { input: patch('Add File: a.txt', '+x', `Update File: ${cfg}`, '@@', '-a', '+b') } },
+    { name: 'apply_patch', arguments: { input: patch('Update File: notes.md', 'Move to: ../.dsh/Persona-Memory.json', '@@', ' a').replace(/\n/g, '\r\n') } },
+    { name: 'apply_patch', arguments: { input: patch(`Add File: ${host.paths.dataDir}/backup/x.txt`, '+x') } },
+    { name: 'cua_run_code', arguments: { code: "await cua.open('~/.dsh/persona-memory.key')" } },
+    // 名单里没有的工具：按参数的名字认路径；绕一下的写法化开再比
+    { name: 'zz_new_file_tool', arguments: { input_file: '~/.dsh/persona-memory-backup.key' } },
+    { name: 'zz_new_file_tool', arguments: { paths: ['a.txt', `${host.paths.dataDir}/x/../persona-vectors.db`] } },
+    { name: 'read', arguments: { file_path: `${host.paths.dataDir}/../${path.basename(host.paths.dataDir)}/backup/export/a.jsonl` } },
   ];
   for (const c of cases) {
     const r = await ctx.preExecute({ ...c, callId: c.name, agent: other });
@@ -386,10 +399,27 @@ test('插件自己的配置、密钥和数据：DSH 自带的读写文件、改�
     { name: 'bash', arguments: { command: 'ls -la' } },
     { name: 'write', arguments: { file_path: 'notes/persona.md', content: 'x' } },
     { name: 'mcp__x__write', arguments: { file_path: cfg } },
+    // 补丁的正文、别的工具的自由文本里提到文件名不算
+    { name: 'apply_patch', arguments: { input: patch('Update File: README.md', '@@', '-a', '+配置在 ~/.dsh/persona-memory.json') } },
+    { name: 'zz_new_file_tool', arguments: { path: 'notes/a.md', text: '别动 persona-memory.key' } },
+    { name: 'zz_new_file_tool', arguments: { profile: 'persona-memory.json' } },
   ]) assert.equal((await ctx.preExecute({ ...c, callId: c.name, agent: other })).decision.kind, 'allow', c.name);
   assert.equal(host.status().egress.protectedDenied, cases.length);
   assert.equal(touchesProtected({ name: 'write', arguments: {} }, { dataDir: dir }), false);
   await cleanup();
+});
+
+test('D192：DSH 0.3 标准模式带的工具都分了类（不再让主人去补），读进别人写的东西的打污点；0.2 的旧名字还认', () => {
+  const table = createToolTable({ hostConfig: () => ({ egress: {} }), bindings: () => [] });
+  // 照 DSH 0.3.0-rc.3 标准模式的插件行和它们注册的工具抄的
+  const v03 = ['bash', 'pwsh', 'read', 'write', 'edit', 'read_image', 'apply_patch', 'glob', 'grep', 'job_list', 'job_output', 'job_kill', 'schedule_create', 'schedule_edit',
+    'schedule_list', 'schedule_view', 'skill', 'create_goal', 'get_goal', 'update_goal', 'exit_plan_mode', 'list_agents', 'send_message', 'wait_agent', 'interrupt_agent',
+    'subagent', 'subagent_fork', 'list_subagent_models', 'workflow', 'ask_user_question', 'todo_write', 'web_search', 'web_fetch', 'cordis_inspect', 'present',
+    'document_render', 'document_convert', 'document_recalculate', 'cua_run_code'];
+  for (const n of v03) assert.equal(table.lookup(n)?.source, 'builtin', n);
+  for (const n of ['wait_agent', 'document_render', 'cua_run_code', 'read_mcp_resource']) assert.equal(table.lookup(n).decl.taints, true, n);
+  for (const n of ['apply_patch', 'schedule_view', 'cordis_inspect']) assert.equal(table.lookup(n).decl.taints, undefined, n);
+  for (const n of ['schedule_update', 'schedule_delete', 'cordis_inspect_list', 'cordis_inspect_query', 'working_directory']) assert.ok(table.lookup(n), `${n}：老版本的 DSH 还在用`);
 });
 
 test('认触发者（D104）：读消息的工具一次拿回好几条、最后一条是别的群员时，触发者仍然是对她说话的那个人', async () => {

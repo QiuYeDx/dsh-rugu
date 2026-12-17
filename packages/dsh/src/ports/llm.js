@@ -12,14 +12,14 @@
 //     DeepSeek 账号提供方改写成 ACCOUNT_QUOTA）时通知预算进余额保护（H5）。
 //   - 健康状态（D168，llm-health.js）：每一对记成功和错误；配置类的错一次就判「不工作」，之后不再白调（直接抛 LLM_DOWN），
 //     每 probeMs 拿一次真实的调用去试原来那一对；开着「不工作时用聊天模型顶上」（fallbackToChat，默认开）时，这段时间改用 DSH 当前聊天的那一对，
-//     通了就换回。错误上带通用的类别 kind（'config' / 'off' / 'quota' / 'transient' / 'output'），核心只看它（提炼不为配置类的错计重试）；
+//     通了就换回。错误上带通用的类别 kind（'config' / 'off' / 'quota' / 'transient' / 'output' / 'refused'），核心只看它（提炼不为配置类的错计重试）；
 //     恢复（不工作 → 通了、关 → 开、试一下通了）时调 onRecover，宿主叫核心把推迟的提炼提到现在补。
 // 失败一律抛错（带 code），核心按 fail closed / 降级处理。
 import { llmTrial } from 'rugu-core';
 import { TaskQueue } from './queue.js';
 import { anySignal, abortError } from '../host/util.js';
 import { HOST_DEFAULTS } from '../host/config.js';
-import { createLlmState, errorKind, pairKey, CONFIG_CODES, QUOTA_CODES } from './llm-health.js';
+import { createLlmState, errorKind, pairKey, CONFIG_CODES, QUOTA_CODES, REFUSED_CODES } from './llm-health.js';
 
 export { CONFIG_CODES, QUOTA_CODES, errorKind, pairKey };
 
@@ -51,6 +51,8 @@ const HEADROOM = Object.freeze({ ratio: 3, factor: 3, minTokens: 64 });
 const isPair = (v) => !!v && typeof v === 'object' && typeof v.provider === 'string' && v.provider !== '' && typeof v.model === 'string' && v.model !== '';
 const samePair = (a, b) => isPair(a) && isPair(b) && a.provider === b.provider && a.model === b.model;
 const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+/** 这几类错和模型通不通没关系，后台队列不为它们退避：配置类等健康状态管；请求本身的问题只是那一段的事，别的段照常（D192）。 */
+const NO_BACKOFF = new Set(['config', 'output', 'refused']);
 const codeOf = (e) => e?.code ?? e?.name ?? 'Error';
 /** 一对的定价认不认得（D168：不认得的管理页不显示元，只记用量）。 */
 export const pricedPair = (p) => isPair(p) && PRICED_PROVIDERS.has(p.provider) && PRICED_MODELS.has(p.model);
@@ -372,7 +374,7 @@ export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostCo
             const e = e0 && typeof e0 === 'object' ? e0 : llmError('LLM_ERROR');
             const code = codeOf(e);
             const kind = health.fail(pairKey(pair), code, probeMs());
-            if (kind && !e.kind) { try { e.kind = kind; } catch { /* 冻结的错误对象 */ } }
+            if (kind && !e.kind) { try { e.kind = REFUSED_CODES.includes(code) ? 'refused' : kind; } catch { /* 冻结的错误对象 */ } }
             // 真正发出去了的才算一次调用（没有模型服务这类没发出去的不算）；宿主报了用量就照记
             if (state.sent) { try { budget.record?.(use, e?.usage ?? null, { sourceKey: req.meta?.sourceKey, failed: true }); } catch { /* 忽略 */ } }
             if (QUOTA_CODES.includes(code)) { try { budget.notifyQuota?.(); } catch { /* 忽略 */ } }
@@ -386,8 +388,9 @@ export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostCo
         stats.failures += 1;
         stats.lastError = codeOf(e);
         if (e?.kind === 'config') health.setWaiting(true);
-        // 配置类的错不进退避（它不是一时的：不工作期间不再白调，到点再试由健康状态管）
-        if (qn === 'bg' && e?.code !== 'ABORTED' && e?.name !== 'AbortError' && e?.kind !== 'config') {
+        // 配置类的错不进退避（它不是一时的：不工作期间不再白调，到点再试由健康状态管）；一段内容被拒、请求不合格也不进（D192）：
+        // 原来一段被拒，后面正常的段也跟着停 1 / 4 / 16 分钟
+        if (qn === 'bg' && e?.code !== 'ABORTED' && e?.name !== 'AbortError' && !NO_BACKOFF.has(e?.kind)) {
           const steps = cfg().backoffMin ?? [1, 4, 16];
           const m = steps[Math.min(stats.bgFailures, steps.length - 1)] ?? 1;
           stats.bgFailures += 1;
@@ -610,6 +613,7 @@ export function verdictOf(code, pair) {
     case 'TIMEOUT': return '太慢：等到时间还没回';
     case 'RATE_LIMIT': return '服务商说请求太多（限流），过一会儿再试';
     case 'SERVER': case 'TRANSPORT': case 'MESSAGES_IDLE': case 'STREAM_CLOSED': return '暂时连不上（服务端忙或者网络问题），过一会儿再试';
+    case 'CONTENT_REFUSED': return '连上了，但服务商不肯处理试的那段话，过一会儿再试或者换一个模型';
     case 'BUDGET': return '今天的后台花费到上限了，这次没有试';
     case 'LLM_DOWN': return '后台模型不工作';
     case 'LLM_OFF': return '现在选的是「不用后台模型」';

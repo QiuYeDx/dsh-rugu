@@ -829,7 +829,9 @@ export function makeFakeHost(o = {}) {
     sleep: { growth: { mode: 'auto' } }, context: { usageStyle: 'guided' }, backup: { offsiteDir: scenario === 'normal' ? 'D:\\备份\\记忆' : '', retention: { daily: 7, weekly: 4, monthly: 12, preOp: 10 } },
     retention: { raw: '2y', coolingOffDays: 7 } };
   const hostCfg = { embedding: { provider: 'ollama-native', url: 'http://127.0.0.1:11434' }, budget: { dailyOutputTokens: { ...HOST_DEFAULTS.budget.dailyOutputTokens } }, gpu: { policy: 'adaptive', gameMode: { until: scenario === 'empty' ? now + 2 * HOUR : 0 } } };
-  const merge = (t, s) => { for (const [k, v] of Object.entries(s)) { if (v && typeof v === 'object' && !Array.isArray(v)) merge(t[k] ??= {}, v); else t[k] = v; } };
+  // D192：停着的对话（qqgen1 这个场景里有两个）；恢复以后就没有了
+  let suspended = variant === 'qqgen1' ? [{ adapterId: 'qq', reason: 'mismatch', at: now - HOUR }, { adapterId: 'qq', reason: 'multiple', at: now - HOUR }] : [];
+    const merge = (t, s) => { for (const [k, v] of Object.entries(s)) { if (v && typeof v === 'object' && !Array.isArray(v)) merge(t[k] ??= {}, v); else t[k] = v; } };
   function setCfg(patch, opt = {}) {
     calls.push({ name: 'config.set', args: [patch, opt] });
     if (getPath(patch, 'retention') !== undefined) return { ok: false, warnings: [], rejected: ['保留期只能在管理页「设置 → 保留期」里改（要确认语和 7 天冷静期）'] };
@@ -889,7 +891,7 @@ export function makeFakeHost(o = {}) {
         registered: { resident: true, preStep: true, preExecute: true, postExecute: true, guard: true, sessionEvent: true },
         hooks: { 'agent/pre-step': hook(1832, 2, 14.2), 'tools/pre-execute': hook(944, 0, 6.8), 'tools/post-execute': hook(951, 1, 9.1, scenario === 'normal' ? 0 : 1), 'session/event': hook(22018, 0, 0.6) },
         claims: { lookups: 120, live: { claimed: 4, none: 2 }, byAdapter: { qq: 3, 'dsh-web': 1 }, conflicts: scenario === 'normal' ? [] : [{ sessionId: 'x', adapters: ['qq', 'dsh-web'] }], bindings: [] },
-        context: { blocks: 311, withheldBlocks: 2, chars: 182_340, confirmed: 298, aborted: 13, recallTimeouts: 4, unappraised: 0, degrade: scenario === 'empty' ? [0, 0, 0, 0, 0] : [812, 96, 31, 12, 0], observed: 9812, residentServed: 4410 },
+        context: { suspendedSessions: suspended, blocks: 311, withheldBlocks: 2, chars: 182_340, confirmed: 298, aborted: 13, recallTimeouts: 4, unappraised: 0, degrade: scenario === 'empty' ? [0, 0, 0, 0, 0] : [812, 96, 31, 12, 0], observed: 9812, residentServed: 4410 },
         egress: { frozenDenied: 6, appraised: 77, speak: 70, reconsider: 5, hold: 2, failClosed: 0, offPassed: 3, unclassifiedDenied: 0, unclassifiedOff: 1, adapterAppraised: 12, outcomes: { sent: 69, failed: 1 }, ingested: 410, tainted: 2, toolBlocks: 33, pendingTokens: 0 },
         tools: { live: 4, calls: { memory_recall: 31, memory_note: 9, memory_fix: 2 }, results: { done: 30, review: 3 } },
         tooltable: { perAdapter: { qq: { speak: 6, read: 9, none: 8 }, 'dsh-web': { none: 3 } }, unclassified: [{ tool: 'mcp__some_server__post_message', count: 2 }] },
@@ -910,6 +912,7 @@ export function makeFakeHost(o = {}) {
       if (scenario === 'errors') throw new Error('selfcheck exploded');
       return { ...lastCheck, at: now - (opt?.force ? 0 : 12 * 60_000) };
     },
+    sessions: { resume() { calls.push({ name: 'sessions.resume', args: [] }); const n = suspended.length; suspended = []; return { resumed: n }; } },
     gpu: {
       status: () => ({ policy: hostCfg.gpu.policy, device: scenario === 'empty' ? 'cpu' : 'gpu', reasons: scenario === 'empty' ? ['game-mode', 'fullscreen'] : [], cpuThreads: scenario === 'empty' ? 2 : 4,
         rerankAllowed: false, nextGpuAt: null, at: now - 10_000, samples: 412, sampler: true,

@@ -195,6 +195,8 @@ export class FakePresetRegistry {
     this.definitions = new Map();
     this.registerCalls = [];
     this.brokenIds = new Set();
+    /** (def) → 激活失败的原因 / undefined：按内容决定一份定义激活不激活得了（D192）。 */
+    this.brokenWhen = () => undefined;
     this.bound = new WeakMap();
     this.seq = 9000;
     this.standard = standard ? structuredClone(standard) : null;
@@ -212,7 +214,7 @@ export class FakePresetRegistry {
   }
   async list() {
     return [...this.definitions.values()].map(({ config: c }) => ({ id: c.id, ...(c.name !== undefined ? { name: c.name } : {}), ...(c.order !== undefined ? { order: c.order } : {}),
-      ...(this.brokenIds.has(c.id) ? { broken: 'Cannot find package' } : {}) })).sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity) || a.id.localeCompare(b.id));
+      ...(this.brokenIds.has(c.id) ? { broken: 'Cannot find package' } : this.brokenWhen(c) ? { broken: this.brokenWhen(c) } : {}) })).sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity) || a.id.localeCompare(b.id));
   }
   composedPreset(agentCtx) { return agentCtx ? this.bound.get(agentCtx) : undefined; }
   /** 新建 agent 时绑定预设（测试用）。 */

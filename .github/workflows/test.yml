@@ -1,0 +1,41 @@
+# 每次推送和 PR 都跑：全量测试、结构检查、附录 A 的签名（D192）。
+# Node：22.16 是插件写明的下限；24、26 是 DSH 自己要求的两个系列（DSH 0.2.3 起要 24.22.3 或 26.13.1 以上）。
+# 不跑私有词检查：词表不在仓库里，只在主人的电脑上。
+name: 测试
+on:
+  push:
+    branches: [main, 'release/**']
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    name: Node ${{ matrix.node }} · ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node: ['22.16', '24', '26']
+    env:
+      RUGU_REQUIRE_PACK: '1'   # 打包检查用不了 npm 时算失败，不悄悄跳过
+    steps:
+      - name: 换行按仓库里的来（Windows 默认会改成 CRLF）
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci --ignore-scripts
+      - name: 全量测试
+        run: node scripts/run-tests.mjs
+      - name: 结构检查
+        run: node scripts/check-boundaries.mjs
+      - name: 附录 A 的签名
+        run: node scripts/gen-signatures.mjs --check

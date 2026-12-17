@@ -381,6 +381,11 @@ test('其它：立即备份同一时间只跑一个；换向量空间要确认�
   assert.deepEqual(s.callsOf('admin.embedding.activate')[0].args, ['sp-06b', {}]);
   assert.equal((await s.act('backup.export', {})).status, 503);
   assert.equal((await s.act('selfcheck.run')).status, 200);
+  // D192：恢复停着的对话（不用确认；带别的参数拒绝）
+  const rs = await s.act('sessions.resume');
+  assert.deepEqual([rs.status, rs.body.result?.resumed], [200, 0], JSON.stringify(rs.body));
+  assert.equal(s.hostCallsOf('sessions.resume').length, 1);
+  assert.equal((await s.act('sessions.resume', { id: 'x' })).status, 400);
   assert.deepEqual(s.hostCallsOf('selfCheck')[0].args, [{ force: true }]);
 });
 

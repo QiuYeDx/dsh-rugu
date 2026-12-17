@@ -902,6 +902,11 @@ export function createActions(deps) {
       },
       run: async (p) => ({ warnings: warningsOf(await setGpu({ gameMode: { on: p.on, ...(p.hours != null ? { hours: p.hours } : {}) } }, false)) }),
     },
+    // 停着的对话（消息写的地方和绑定的场合对不上，C1）放开，下一条消息重新认（D192）。还对不上会再停，所以不用确认
+    'sessions.resume': {
+      parse: (b) => (onlyKeys(b, ['action']), {}),
+      run: async () => ({ resumed: Number((await within(10_000, () => needPart('sessions', '这个功能').resume()))?.resumed) || 0 }),
+    },
     'selfcheck.run': {
       parse: (b) => (onlyKeys(b, ['action']), {}),
       run: async () => {

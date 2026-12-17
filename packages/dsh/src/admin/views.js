@@ -1148,6 +1148,7 @@ export function hostSummary(s, at) {
     claimed: num(s.claims?.live?.claimed),
     adapters: Array.isArray(s.adapters) ? s.adapters.slice(0, 20).map((a) => ({ id: short(a?.id, 40), name: short(a?.name, 40) ?? adapterTitle(a?.id), ok: a?.ok === true, disabled: !!a?.disabled, error: short(a?.error, 64), tools: num(a?.tools) })) : [],
     unclassified: Array.isArray(s.tooltable?.unclassified) ? s.tooltable.unclassified.length : 0,
+    suspended: Array.isArray(s.context?.suspendedSessions) ? s.context.suspendedSessions.length : 0,
     configWarnings: num(s.configWarnings) ?? 0,
     recentErrors: recent.slice(-8).reverse().map((r) => ({ at: num(r?.at), level: short(r?.level, 8), event: short(r?.event, 80), error: short(r?.error, 64) })),
   };
@@ -1287,7 +1288,8 @@ function alertsOf(o) {
   else if (o.host && !o.host.ready && o.host.error) add('bad', `记忆插件没有启动好（${o.host.error}）：这段时间不感知、不注入，聊天照常`, 'diagnostics', 'host.down');
   if (o.host && !o.host.error && o.host.breakersOpen > 0) add('bad', `有 ${o.host.breakersOpen} 个会话的钩子因为连续出错暂时关掉了（10 分钟后自动恢复）`, 'diagnostics', 'host.breakers');
   if (o.host && !o.host.error && o.host.conflicts > 0) add('warn', `有 ${o.host.conflicts} 个会话两个入口都说是自己的，没有认领（fail closed）`, 'diagnostics', 'host.conflicts');
-  if (o.host && !o.host.error && o.host.unclassified > 0) add('warn', `有 ${o.host.unclassified} 个工具没有分类：记忆开着的场合带长文本的调用会被拒绝`, 'diagnostics', 'host.unclassified');
+  if (o.host && !o.host.error && o.host.unclassified > 0) add('warn', `有 ${o.host.unclassified} 个工具没有分类：照常放行，但用它们说的话没经过检查`, 'diagnostics', 'host.unclassified');
+  if (o.host && !o.host.error && o.host.suspended > 0) add('warn', `有 ${o.host.suspended} 个会话停着（收到的消息和绑定的场合对不上）：不感知、不注入。到「诊断」里点「恢复」`, 'diagnostics', 'host.suspended');
   if (o.config?.loadError) add('bad', `配置文件读不了（${o.config.loadError}）：现在用的是默认值，管理页也改不了设置`, 'config', 'config.loadError');
   if (o.config?.pendingRisky > 0) add('bad', `配置文件被直接改过，有 ${o.config.pendingRisky} 项有风险的改动还没生效：到「设置」里确认或丢弃`, 'config', 'config.pendingRisky');
   const b = o.backup;
@@ -1347,6 +1349,7 @@ const NOTICE_TEXT = Object.freeze({
   'host.breakers': (o) => `有 ${n0(o.host?.breakersOpen)} 个对话里的记忆暂停了，10 分钟后自己恢复`,
   'host.conflicts': (o) => `有 ${n0(o.host?.conflicts)} 个对话分不清是从哪个入口来的，先没记`,
   'host.unclassified': (o) => `有 ${n0(o.host?.unclassified)} 个工具还没分类，用它们说的话没经过检查`,
+  'host.suspended': (o) => `有 ${n0(o.host?.suspended)} 个对话停着，她在那儿先不记，可以在「诊断」里恢复`,
   'config.loadError': () => '配置文件读不了，现在用的是默认设置',
   'config.pendingRisky': (o) => `配置文件被直接改过，有 ${n0(o.config?.pendingRisky)} 项改动等你确认`,
   'selfCheck.failed': (o) => `启动时的自查有 ${n0(o.selfCheck?.failed)} 项没通过，相关的功能先关了`,

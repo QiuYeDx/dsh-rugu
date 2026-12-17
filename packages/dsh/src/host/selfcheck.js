@@ -404,6 +404,11 @@ function presetItem(add, p) {
     return;
   }
   const listed = Array.isArray(p.roster) ? (mine ? '' : '；DSH 的预设列表里还看不到它') : '';
+  if (s.source === 'fallback' && s.standardBroken) {
+    add('host.preset', 'host', 'warn', `新建任务里有${name}预设，能用，但换成了插件自带的精简副本：照抄来的标准模式 DSH 激活不了（${s.rows} 个插件行，没有子代理、定时任务这些）${listed}`,
+      { hint: String(s.standardBroken).slice(0, 300) });
+    return;
+  }
   if (s.source === 'fallback') {
     add('host.preset', 'host', 'warn', `新建任务里有${name}预设，用的是插件自带的精简副本（读不到标准模式，${s.rows} 个插件行）${listed}`);
     return;

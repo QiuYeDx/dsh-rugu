@@ -86,6 +86,23 @@ test('稳定失败的段不挡后面的；不替它编任何东西；退避到�
   } finally { await w.cleanup(); }
 });
 
+test('D192：服务商不肯处理的段（端口带 kind = refused）不按 1 / 4 / 16 分钟重试，第一次就按稳定被拒搁置；别的段照常', async () => {
+  const { w, bad, good } = await setup();
+  try {
+    let refused = 0;
+    w.llm.fallback.extract = (req) => {
+      if (!req.messages[0].content.includes(BAD)) return GOOD(req);
+      refused += 1;
+      throw Object.assign(new Error('x'), { code: 'CONTENT_REFUSED', kind: 'refused' });
+    };
+    await pump(w);
+    assert.equal(refused, 1, '只发了一次');
+    const [s] = stalledRows(w.core);
+    assert.deepEqual([s.ep_from, s.ep_to, s.reason, s.rounds, s.last_error], [bad[0], bad[2], 'rejected', 1, 'CONTENT_REFUSED']);
+    assert.ok(assigned(w.core, good).every((p) => p.episode_id != null));
+  } finally { await w.cleanup(); }
+});
+
 test('一时的错误和稳定被拒的间隔不一样；都翻倍、都有上限；分不清的错误连着两轮一样才算稳定被拒', async () => {
   const w = await makeWorld();
   try {

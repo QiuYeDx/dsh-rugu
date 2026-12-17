@@ -3,7 +3,7 @@
 //   - 切段时跳过它（segment.js），后面的对话照常切段、提炼——以前它留在缓冲最前面，攒到 segment.scanLimit 条以后，
 //     这个场合的切段从头扫、扫不到后面，整个场合的提炼静默停掉；
 //   - 按退避再试，不会「再试一次就永远放弃」：第 n 轮隔 base × 2^(n−1)，最长 max（extract.stalled）。
-//     一时的错误（超时、连不上）隔得短；稳定被拒的（模型答了但一行能用的都没有、同一个错误连着两轮都一样）隔得长；
+//     一时的错误（超时、连不上）隔得短；稳定被拒的（模型答了但一行能用的都没有、服务商不肯处理这段内容、同一个错误连着两轮都一样）隔得长；
 //   - 每一轮只试一次（任务自己不再按 1 / 4 / 16 分钟重试），试成了这一行就删掉；
 //   - 不给这段编造任何东西：不写情节、不写规范（感知仍是「没评估」，分寸对没评估的内容本来就更谨慎），原话照常能被搜到、能进工作记忆。
 //   看得见：计数 encode.extract.stalled.<原因>、encode.extract.stalledRetry、encode.extract.unstalled；管理页诊断（stalledSummary）。
@@ -44,13 +44,14 @@ export function stallDelayMs(core, reason, rounds) {
 
 /**
  * 记一段搁置（第一次）或者又失败了一轮。dueAt 给了就按它（补记旧的失败批次时马上试一次），否则按退避。
+ * refused（D192）：端口说了服务商不肯处理这段内容，第一轮就算稳定被拒，不用等第二轮才看出来。
  * @returns {{reason: 'transient'|'rejected', rounds: number, nextAt: number}|null}
  */
-export function markStalled(core, { settingKey, from, to, code, at = core.now(), dueAt = null }) {
+export function markStalled(core, { settingKey, from, to, code, at = core.now(), dueAt = null, refused = false }) {
   if (!settingKey || !Number.isInteger(from) || !Number.isInteger(to)) return null;
   const err = code == null ? null : String(code).slice(0, 80);
   const old = core.store.get('SELECT id, rounds, last_error FROM extract_stalled WHERE setting_key = ? AND ep_from = ? AND ep_to = ?', settingKey, from, to);
-  const reason = failureKind(err, old?.last_error ?? null);
+  const reason = refused ? 'rejected' : failureKind(err, old?.last_error ?? null);
   const rounds = old ? old.rounds + 1 : 1;
   const nextAt = Number.isFinite(dueAt) ? dueAt : at + stallDelayMs(core, reason, rounds);
   if (old) {

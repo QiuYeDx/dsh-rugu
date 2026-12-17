@@ -135,12 +135,17 @@ export const CORE_VERSION = (() => {
   try { return JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version ?? null; } catch { return null; }
 })();
 
-/** 原子写一个文件（先写临时文件再改名）。 */
+/** 原子写一个文件（先写临时文件再改名）。中途出错（盘满、文件被占着）把临时文件删掉：里面可能是密钥（D192）。 */
 export function writeFileAtomic(file, data, mode) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`;
-  fs.writeFileSync(tmp, data, mode != null ? { mode } : undefined);
-  fs.renameSync(tmp, file);
+  try {
+    fs.writeFileSync(tmp, data, mode != null ? { mode } : undefined);
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* 尽力 */ }
+    throw e;
+  }
 }
 
 /** 把文件挪到 dest（同一块盘直接改名，跨盘复制）。 */

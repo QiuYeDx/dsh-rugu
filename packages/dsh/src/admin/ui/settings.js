@@ -414,7 +414,7 @@ Rugu.define('settings', (R) => {
   const PACK_KIND = { daily: '日包', weekly: '周包', monthly: '月包', 'pre-op': '操作前', manual: '手动' };
   const PREOP = { purge: '彻底删除之前', withdraw: '按来源撤回之前', restore: '整体恢复之前', 'restore-partial': '部分恢复之前', retention: '原话到期删除之前', migrate: '升级数据之前', space: '换想起来的方式之前' };
   const ERR_WORDS = { FTS_MISSING: '全文索引缺了', ECONNRESET: '连接被断开了', ECONNREFUSED: '连不上', ENOTFOUND: '找不到地址', TIMEOUT: '等太久没回', ETIMEDOUT: '等太久没回', EACCES: '没有权限',
-    ENOENT: '找不到文件', EBUSY: '文件被占着', SQLITE_BUSY: '数据库忙', SQLITE_CORRUPT: '数据库文件坏了', UNKNOWN_MODEL: '没有这个模型', RATE_LIMIT: '被限流了', QUOTA: '余额用完了', AUTH: 'Key 或登录失效', VERIFY_FAILED: '包验证不过', SAMPLE_MISS: '抽查有记忆没找回来' };
+    ENOENT: '找不到文件', EBUSY: '文件被占着', SQLITE_BUSY: '数据库忙', SQLITE_CORRUPT: '数据库文件坏了', UNKNOWN_MODEL: '没有这个模型', RATE_LIMIT: '被限流了', QUOTA: '余额用完了', AUTH: 'Key 或登录失效', CONTENT_REFUSED: '服务商不肯处理这段内容', VERIFY_FAILED: '包验证不过', SAMPLE_MISS: '抽查有记忆没找回来' };
   const errWord = (c) => (c ? `${ERR_WORDS[c] ?? '出错了'}（${c}）` : '');
   const toastWarn = P.toastWarn;
   const ok = (text) => R.toast(text);
@@ -1552,7 +1552,7 @@ ${RECORD_EXAMPLE}
       const times = x.heardAt !== undefined ? [x.heardAt ? `最近收到消息 ${fmt.when(x.heardAt)}` : null, x.injectedAt ? `最近把记忆放进对话 ${fmt.when(x.injectedAt)}` : x.heardAt ? '还没放进过记忆' : null] : [];
       return row({ lead: h('span', { class: `lead sm ${tone}` }, icon(ic, 16)), title: x.title, strong: x.state === 'bad' || x.state === 'warn', clamp: false,
         meta: x.text || times.some(Boolean) ? metaLine(x.text, ...times) : null,
-        trail: x.fix ? btn(x.fix.label, { size: 'sm', kind: x.state === 'bad' ? 'primary' : 'secondary', onclick: () => goFix(x.fix.to) }) : null });
+        trail: x.fix ? btn(x.fix.label, { size: 'sm', kind: x.state === 'bad' ? 'primary' : 'secondary', onclick: (e) => (x.fix.act ? doFix(e.currentTarget, x.fix.act) : goFix(x.fix.to)) }) : null });
     };
     const devMore = more('开发者明细（只有数字，没有记忆内容）', devDetails(dg, d));
     if (ctx.route.params?.dev === '1') devMore.open = true;
@@ -1568,6 +1568,11 @@ ${RECORD_EXAMPLE}
         h('p', { class: 'fhint' }, '「复制诊断信息」复制的是版本、上面每一项的结论、后台模型的状态和几个计数，不含聊天内容、名字、群名、账号和路径。提 Issue 时贴上它。')),
       evalBox,
       h('div', { class: 'set-more' }, devMore));
+    /** 能直接在这里做的（D192：恢复停着的对话）。 */
+    async function doFix(b, act) {
+      b.disabled = true;
+      try { await R.api.act(act); ok('恢复了，下一条消息来了重新认'); ctx.reload(); } catch (err) { fail(err); b.disabled = false; }
+    }
     function goFix(to) {
       if (to === 'wizard') { R.go('wizard'); return; }
       const [p, q] = to.split('?');

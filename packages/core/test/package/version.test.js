@@ -19,6 +19,15 @@ test('写了版本号的几处都相同，而且是合法的 semver', () => {
   for (const c of cur) assert.equal(c.value, v, `${c.file} ${c.path.join('.')} 是 ${c.value}，别处是 ${v}（用 node scripts/bump-version.mjs 一起改）`);
 });
 
+/** 文字里有没有写着版本 v 本身：1.2.3-rc.1 是另一个版本，不算写了 1.2.3（文档和代码里会提到 DSH 的预发布版，D192）。 */
+const mentions = (text, v) => new RegExp(`(?<![\\d.])${v.replace(/[.]/g, '\\.')}(?!-?[0-9A-Za-z]|\\.\\d)`).test(text);
+
+test('认版本号：只认它自己，前后带 v、标点、中文都算；别的预发布版、更长的号码不算', () => {
+  for (const s of ['9.8.7', 'v9.8.7', '版本9.8.7。', '"9.8.7"', '9.8.7.']) assert.equal(mentions(s, '9.8.7'), true, s);
+  for (const s of ['9.8.7-rc.3', '19.8.7', '9.8.71', '1.9.8.7', '9.8.7.1']) assert.equal(mentions(s, '9.8.7'), false, s);
+  assert.equal(mentions('装 9.8.7-rc.3 试试', '9.8.7-rc.3'), true);
+});
+
 test('别处没有写死现在的版本号（只在 VERSION_SPOTS 那几个文件里）', () => {
   const v = currentVersions(REPO_ROOT)[0].value;
   const spotFiles = new Set(VERSION_SPOTS.map((s) => s.file));
@@ -31,13 +40,13 @@ test('别处没有写死现在的版本号（只在 VERSION_SPOTS 那几个文�
       if (!/\.(m?js|json|md|ya?ml|html)$/.test(e.name)) continue;
       const rel = path.relative(REPO_ROOT, p).split(path.sep).join('/');
       if (spotFiles.has(rel) || rel.endsWith('.test.js')) continue;
-      if (fs.readFileSync(p, 'utf8').includes(v)) hits.push(rel);
+      if (mentions(fs.readFileSync(p, 'utf8'), v)) hits.push(rel);
     }
   };
   for (const d of ['packages', 'scripts', 'docs']) walk(path.join(REPO_ROOT, d));
   // 根目录的文件（README.md、package.json；package-lock.json 在 VERSION_SPOTS 里）
   for (const e of fs.readdirSync(REPO_ROOT, { withFileTypes: true })) {
-    if (e.isFile() && /\.(json|md)$/.test(e.name) && !spotFiles.has(e.name) && fs.readFileSync(path.join(REPO_ROOT, e.name), 'utf8').includes(v)) hits.push(e.name);
+    if (e.isFile() && /\.(json|md)$/.test(e.name) && !spotFiles.has(e.name) && mentions(fs.readFileSync(path.join(REPO_ROOT, e.name), 'utf8'), v)) hits.push(e.name);
   }
   assert.deepEqual([...new Set(hits)], []);
 });

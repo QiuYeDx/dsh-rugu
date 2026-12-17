@@ -120,9 +120,20 @@ test('唤醒消息：对得上就当场入库、召回、注入；唤醒头和�
   assert.equal(w.ctx.resolveContexts(bad)[0].text, '', '常驻区也不给');
   const sus = w.host.status().context.suspendedSessions;
   assert.deepEqual(sus.map((s) => [s.adapterId, s.reason]), [['qq', 'mismatch']]);
-  // 停掉之后再来对的唤醒也不恢复（插件重载后重新认领才恢复）；会话事件也不感知
+  // 停掉之后再来对的唤醒也不恢复（主人点「恢复」或插件重载后重新认领才恢复）；会话事件也不感知
   await w.ctx.preStep(bad, [wakeMessage(w.K.g2, compact)]);
   assert.equal(w.pm.named('recall').length, 1);
+  // D192：主人点了「恢复」——还对不上的一来又停；对得上的照常感知、回想
+  assert.equal(w.host.assembler.resumeSuspended(), 1);
+  assert.deepEqual(w.host.status().context.suspendedSessions, []);
+  await w.ctx.preStep(bad, [wakeMessage(w.K.g, { ...compact, seq: 3, messageId: rid('m') })]);
+  assert.equal(w.host.assembler.isSuspended('sess-qq2'), true, '还对不上：又停下');
+  assert.equal(w.pm.named('observe').length, before);
+  assert.equal(w.host.assembler.resumeSuspended(), 1);
+  await w.ctx.preStep(bad, [wakeMessage(w.K.g2, { ...compact, seq: 4, messageId: rid('m') })]);
+  assert.equal(w.host.assembler.isSuspended('sess-qq2'), false);
+  assert.equal(w.pm.named('recall').length, 2, '恢复以后照常回想');
+  assert.equal(w.host.assembler.resumeSuspended(), 0, '没有停着的');
   // 不是唤醒消息（没有唤醒头）只是不算唤醒，不停会话
   const plain = fakeAgent({ id: 'sess-qq', preset: 'qq-chat-v2' });
   await w.ctx.preStep(plain, [userMessage('普通的一句话')]);

@@ -19,6 +19,7 @@
 //   有新消息就召回一次，结果用 additionalContexts 带进下一步（F10）；
 //   没分类的工具、读本机文件和跑命令的自带工具，结果里有文字就只打按轮污点（不知道是谁写的，按素材算）；
 //   她的每次工具调用成没成交给核心记经验（D124），见 lessonsAfter。
+import os from 'node:os';
 import path from 'node:path';
 import { SPEAKING_CLASSES } from '../binding/index.js';
 import { textHash, isPublicLike } from 'rugu-core/contract';
@@ -47,9 +48,29 @@ export function isFrozenTool(name, list) {
 
 /** 插件自己的文件（核心的库文件名照 rugu-core 的 store；这里只按名字认）。 */
 export const PROTECTED_BASENAMES = Object.freeze(['persona-memory.json', 'persona-memory.key', 'persona-memory-backup.key', 'persona-memory-embedding.key', 'persona-memory.db', 'persona-vectors.db']);
-const FILE_TOOLS = new Set(['write', 'edit', 'read', 'str_replace_editor', 'grep', 'glob']);
-const SHELL_TOOLS = new Set(['bash', 'pwsh', 'run_code', 'terminal_send']);
+/** 参数是一段命令或程序的：看不懂它要干什么，只在文字里找受保护的名字。 */
+const SHELL_TOOLS = new Set(['bash', 'pwsh', 'run_code', 'terminal_send', 'cua_run_code']);
+/** apply_patch 的补丁里说明要动哪个文件的几种行（DSH 0.2.2 起标准模式带它）：新增、修改、删除、移动到。正文里提到文件名不算。 */
+const PATCH_FILE_RE = /^[ \t]*\*\*\*[ \t]*(?:(?:Add|Update|Delete)[ \t]+File|Move[ \t]+to)[ \t]*:[ \t]*(.+?)[ \t\r]*$/gim;
+/** 别的工具按参数的名字认路径（file_path、path、paths、input_file……）：DSH 以后再加读写文件的工具，不用等名单更新就拦得住。 */
+const PATH_KEY = /(?:^|_)(?:path|paths|file|files|filename)$|(?:Path|Paths|File|Files|Filename)$/;
 const normPath = (p) => String(p ?? '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+/** 一个路径参数 → 比对用的写法：去引号，认 file://、~，化掉 . 和 ..（认不出当前目录，相对路径只能按文件名比）。 */
+function targetPath(p) {
+  let s = String(p ?? '').trim().replace(/^(["'])(.*)\1$/, '$2').replace(/\\/g, '/').replace(/^file:\/\/(?:localhost)?(?=\/)/i, '');
+  if (/^~(?=\/|$)/.test(s)) s = os.homedir().replace(/\\/g, '/') + s.slice(1);
+  return s ? normPath(path.posix.normalize(s)) : '';
+}
+/** 这次调用的参数里指到哪些文件（顶层的路径参数，字符串或一组字符串；apply_patch 读补丁里的文件行）。 */
+function targetsOf(name, args) {
+  const out = [];
+  if (name === 'apply_patch') for (const m of String(args.input ?? args.patch ?? '').matchAll(PATCH_FILE_RE)) out.push(m[1]);
+  for (const [k, v] of Object.entries(args)) {
+    if (!PATH_KEY.test(k)) continue;
+    for (const x of Array.isArray(v) ? v : [v]) if (typeof x === 'string') out.push(x);
+  }
+  return out.map(targetPath).filter(Boolean);
+}
 const stringsOf = (args) => {
   const out = [];
   const walk = (v, depth) => {
@@ -62,7 +83,7 @@ const stringsOf = (args) => {
 };
 
 /**
- * 这次工具调用碰不碰插件自己的配置、密钥和数据（DSH 自带的读写文件、改文件、跑命令的工具）。
+ * 这次工具调用碰不碰插件自己的配置、密钥和数据（MCP 工具以外的：读写文件、打补丁、跑命令的工具，和别的带路径参数的工具）。
  * 命令行没法真的看懂，只按文件名和数据目录的路径找（纵深防御：她被网页里的话骗去改设置、读密钥）。
  * @param {{name?: string, arguments?: unknown}} exec
  * @param {{dataDir?: string, files?: string[]}} where
@@ -70,17 +91,12 @@ const stringsOf = (args) => {
 export function touchesProtected(exec, where) {
   const name = String(exec?.name ?? '');
   if (name.startsWith('mcp__')) return false;
-  const isFile = FILE_TOOLS.has(name);
-  if (!isFile && !SHELL_TOOLS.has(name)) return false;
   const a = exec?.arguments && typeof exec.arguments === 'object' ? exec.arguments : {};
-  const dataDir = where?.dataDir ? normPath(where.dataDir) : '';
+  const dataDir = targetPath(where?.dataDir);
   const names = new Set([...PROTECTED_BASENAMES, ...(where?.files ?? []).map((f) => path.basename(String(f)).toLowerCase())]);
-  if (isFile) {
-    const p = normPath(a.file_path ?? a.path ?? '');
-    if (!p) return false;
-    const base = p.split('/').pop();
-    return names.has(base) || (!!dataDir && (p === dataDir || p.startsWith(`${dataDir}/`)));
-  }
+  // 一次调用动好几个文件的（apply_patch），有一个碰到就算
+  if (targetsOf(name, a).some((p) => names.has(p.split('/').pop()) || (!!dataDir && (p === dataDir || p.startsWith(`${dataDir}/`))))) return true;
+  if (!SHELL_TOOLS.has(name)) return false;
   const text = stringsOf(a).join('\n').replace(/\\/g, '/').toLowerCase();
   if (!text) return false;
   for (const n of names) if (text.includes(n)) return true;

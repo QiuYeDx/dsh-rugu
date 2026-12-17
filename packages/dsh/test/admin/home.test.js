@@ -152,18 +152,20 @@ test('homeHealth：每行一句人话和去处；嵌入没开、熔断、可疑�
 });
 
 test('homeView：总览的提醒按 key 分——健康行和标题说过的不再进「需要你看一眼」，别的换成短的人话', () => {
-  const o = { now: 0, store: {}, mode: { global: 'live' }, llm: { state: 'ok' }, host: { ready: true, unclassified: 2 }, selfCheck: { failed: 1 }, budget: null, backup: null };
+  const o = { now: 0, store: {}, mode: { global: 'live' }, llm: { state: 'ok' }, host: { ready: true, unclassified: 2, suspended: 1 }, selfCheck: { failed: 1 }, budget: null, backup: null };
   const core = { dayStart: 0, today: { heard: { total: 1, others: 1, hers: 0 }, noted: { total: 0, facts: 0, episodes: 0 } }, pending: { total: 0, needToKnow: 0, review: 0, top: [] },
     recent: [], entries: [{ adapter: 'qq', name: 'QQ', connected: true, places: 1, live: 1, lastAt: 1 }], settings: { k: { label: '一个 QQ 群', labelKind: 'description', hint: 'Ab1c' } }, names: {} };
   const alerts = [
     { level: 'bad', key: 'selfCheck.failed', tab: 'diagnostics', text: '启动自检有 1 项没通过' },
     { level: 'warn', key: 'host.unclassified', tab: 'diagnostics', text: '有 2 个工具没有分类' },
+    { level: 'warn', key: 'host.suspended', tab: 'diagnostics', text: '有 1 个会话停着' },
     { level: 'warn', key: 'backup.offsite', tab: 'backups', text: '备份只在这块盘上' },
     { level: 'warn', key: 'llm.flaky', tab: 'config', text: '后台模型最近不稳定' },
     { level: 'info', key: 'retention.pending', tab: 'config', text: '保留期将缩短' },
   ];
   const v = homeView({ core, o, alerts, hostCfg: null });
-  assert.deepEqual(v.notices.map((n) => n.key), ['selfCheck.failed', 'host.unclassified']);
+  assert.deepEqual(v.notices.map((n) => n.key), ['selfCheck.failed', 'host.unclassified', 'host.suspended']);
+  assert.match(v.notices[2].text, /有 1 个对话停着.*诊断/);
   assert.equal(v.notices[1].text, '有 2 个工具还没分类，用它们说的话没经过检查');
   assert.equal(v.notices[0].to, 'settings/diag');
   assert.equal(v.settings.k, '一个 QQ 群（Ab1c）', '没名字的群带区分提示');

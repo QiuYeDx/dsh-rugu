@@ -193,7 +193,7 @@ Rugu.define('wizard', (R) => {
     return [...head(5, starting ? '正在建库…' : '设置好了，去和她说句话', starting ? '第一次打开要建库，几秒钟。好了以后这一页会自己刷新。' : '在 DSH 里聊天，要选对「Agent 预设」她才记得住、想得起来：'),
       h('div', { class: 'wiz-body' },
         R.chatSteps(name),
-        h('div', { class: 'wiz-chatnote' }, note('info', '别的预设开的对话、已经开着的旧对话都不算：她不记，也想不起以前的事。写代码照常用「标准模式」，不受影响。')),
+        h('div', { class: 'wiz-chatnote' }, note('info', '别的预设（「标准模式」「聊天模式」）开的对话、已经开着的旧对话都不算：她不记，也想不起以前的事。写代码照常用「标准模式」，不受影响。')),
         h('div', { class: 'wiz-facts wiz-then' },
           fact('checkc', '想确认她真的记住了', `她答应记下以后，再用「${name ?? '人设聊天'}」新开一个对话，问「我周五下午要干嘛」，她应该答得上来。`),
           fact('qq', '在 QQ 里不用选预设', '接了 QQ 的话，群里、私聊里大家说的话都会被记下。'),

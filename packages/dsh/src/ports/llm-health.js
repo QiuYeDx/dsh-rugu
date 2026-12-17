@@ -16,8 +16,13 @@ export const CONFIG_CODES = Object.freeze([
 ]);
 /** @deepseek-ai/dsh-llm 的 QUOTA_EXCEEDED_CODE 和 ACCOUNT_QUOTA_EXCEEDED_CODE（账号通道把 402 改写成后者）。 */
 export const QUOTA_CODES = Object.freeze(['QUOTA', 'ACCOUNT_QUOTA']);
-/** 这次请求本身的问题（上下文太长、请求不合格）：不判「不工作」。INVALID_REQUEST 连着两次就当配置类（多半是参数不被接受）。 */
-const OUTPUT_CODES = new Set(['CONTEXT_WINDOW_EXCEEDED', 'INVALID_REQUEST', 'IMAGE_OFFLOAD_REQUIRED']);
+/** 服务商不肯处理这段内容（D192）：同一段再发多半还是一样。 */
+export const REFUSED_CODES = Object.freeze(['CONTENT_REFUSED']);
+/**
+ * 这次请求本身的问题（上下文太长、请求不合格、内容被拒）：不判「不工作」、不算「不稳定」，后台队列也不为它退避（D192）。
+ * INVALID_REQUEST 连着两次就当配置类（多半是参数不被接受）。
+ */
+const OUTPUT_CODES = new Set(['CONTEXT_WINDOW_EXCEEDED', 'INVALID_REQUEST', 'IMAGE_OFFLOAD_REQUIRED', 'INVALID_TOOL_ARGUMENTS', ...REFUSED_CODES]);
 /** 不是模型的问题（取消、插件自己的退避和排队、预算没放行）：不记。 */
 const IGNORED = new Set(['ABORTED', 'AbortError', 'LLM_BACKOFF', 'CLOSED', 'BAD_USE', 'BUDGET', 'LLM_OFF']);
 const CONFIG = new Set(CONFIG_CODES);

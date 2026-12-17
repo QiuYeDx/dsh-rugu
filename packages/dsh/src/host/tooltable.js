@@ -16,10 +16,13 @@ export const MEMORY_TOOLS = Object.freeze(['memory_recall', 'memory_note', 'memo
  * 读本机文件、跑命令、翻她别的会话记录的工具结果里也可能有别人写的文字：不分成 read（没有感知可入库），只打按轮污点（taints）。
  * 委派出去的活（subagent / task / subagent_fork / workflow，子代理回话的 send_message）也一样：子代理读网页、群消息、文件，
  * 它的总结经这些工具的结果回到她这一轮（D112 集成；子代理自己读的东西另外给父会话这一轮打污点，egress.js after()）。
+ * DSH 0.3 的新工具（D192）：wait_agent 等子代理回话、team_task_* 是子代理写的任务、document_* 读的是文档、read_mcp_resource 读外面的服务，
+ * cua_run_code 看得到整个桌面——都算。
  */
 const TAINTING_BUILTINS = new Set(['bash', 'pwsh', 'run_code', 'read', 'read_image', 'grep', 'terminal_read', 'job_output',
   'session_search', 'session_event_search', 'session_trace', 'session_event_trace', 'session_event_read',
-  'subagent', 'task', 'subagent_fork', 'workflow', 'send_message']);
+  'subagent', 'task', 'subagent_fork', 'workflow', 'send_message',
+  'wait_agent', 'team_task_get', 'team_task_list', 'document_render', 'document_convert', 'document_recalculate', 'read_mcp_resource', 'cua_run_code']);
 const DSH_BUILTIN = new Map([
   ...['ask_user_question', 'bash', 'pwsh', 'read', 'write', 'edit', 'read_image', 'glob', 'grep', 'get_goal', 'create_goal', 'update_goal',
     'job_output', 'job_list', 'job_kill', 'present', 'ralph', 'schedule_create', 'schedule_list', 'schedule_delete', 'schedule_update',
@@ -31,7 +34,14 @@ const DSH_BUILTIN = new Map([
     // list_agents 只列出子代理。workflow 的参数是一段脚本：它跑在 Node 里，网络不受限（和 bash / pwsh / run_code 一样，
     // 能把文字送出本机却不经外发审视——插件预设照抄标准模式时接受的已知缺口，设计 §10.9）。
     // 子代理自己的外发按父会话的认领审（egress.js inheritedClaim）
-    'subagent_fork', 'workflow', 'exit_plan_mode', 'list_agents'].map((n) => [n, Object.freeze({ tool: n, class: 'none', ...(TAINTING_BUILTINS.has(n) ? { taints: true } : {}) })]),
+    'subagent_fork', 'workflow', 'exit_plan_mode', 'list_agents',
+    // D192：DSH 0.2.2–0.3 新加的和改了名的（旧名字留着：老版本的 DSH 还在用）。cordis_inspect 替掉了 cordis_inspect_list / _query，
+    // schedule_edit / schedule_view 替掉了 schedule_update / schedule_delete。
+    // cua_run_code 跑一段操作桌面的程序：和 bash、run_code 一样，能把文字送出本机却不经外发审视（同一个已知缺口）。
+    // session_send_message 发给主人自己的另一个 DSH 会话，不是别的受众（DSH 里默认关）。
+    'apply_patch', 'wait_agent', 'schedule_edit', 'schedule_view', 'document_render', 'document_convert', 'document_recalculate', 'cordis_inspect',
+    'cua_run_code', 'session_send_message', 'enter_worktree', 'plugin_manager', 'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update',
+    'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'].map((n) => [n, Object.freeze({ tool: n, class: 'none', ...(TAINTING_BUILTINS.has(n) ? { taints: true } : {}) })]),
   ['web_search', Object.freeze({ tool: 'web_search', class: 'read' })],
   ['web_fetch', Object.freeze({ tool: 'web_fetch', class: 'read' })],
 ]);

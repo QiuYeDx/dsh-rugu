@@ -103,6 +103,7 @@ test('自查：各种状态下每一项的结论和去哪儿修；有问题的�
     [{ budget: { paused: true } }, 'budget', 'bad', 'settings/cost'],
     [{ budget: { capped: 12 } }, 'budget', 'warn', 'settings/cost'],
     [{ budget: { capped: 0, sourceCapped: 3 } }, 'budget', 'dim', 'settings/cost'],
+    [{ suspended: [{ adapterId: 'qq' }, { adapterId: 'qq' }] }, 'suspended', 'warn', undefined],
     [{ selfCheck: { failed: 2 } }, 'selfcheck', 'warn', 'settings/diag?dev=1'],
   ];
   for (const [patch, key, state, to] of cases) {
@@ -111,6 +112,10 @@ test('自查：各种状态下每一项的结论和去哪儿修；有问题的�
     assert.equal(it.fix?.to, to, `${key} 去哪儿修`);
   }
   assert.match(by({ ...base, qq: { configured: true, isBridge: true, secondGen: false } }).qq.title, /不是二代模式/);
+  const sus = by({ ...base, suspended: [{ adapterId: 'qq' }, { adapterId: 'qq' }] }).suspended;
+  assert.match(sus.title, /^QQ 有 2 个对话停着/);
+  assert.deepEqual(sus.fix, { label: '恢复', act: 'sessions.resume' }, 'D192：直接在这里恢复');
+  assert.equal(ok.suspended, undefined, '没有停着的就不提');
   // 结论里没有内部说法、英文的配置值
   const all = cases.flatMap(([p]) => checkupItems({ ...base, ...p })).map((i) => `${i.title}${i.text ?? ''}`).join('\n');
   for (const bad of ['L3', 'off', 'live', 'fail closed', '第一眼', '提炼', '嵌入', '§']) assert.ok(!all.includes(bad), bad);
@@ -325,7 +330,12 @@ test('设置的每个视图都给得出来（正常、空、出错几种假数�
   const ro = (await setup({ scenario: 'readonly' }).view('setHead')).body.data;
   assert.equal(ro.store.readOnly, true);
   assert.equal((await setup({ scenario: 'qqgen1' }).view('setConnect')).body.data.qq.bridge.current.mode.secondGen, false);
-  const diag = (await setup({ scenario: 'qqgen1' }).view('setDiag')).body.data.checkup;
+  const g1 = setup({ scenario: 'qqgen1' });
+  const diag = (await g1.view('setDiag')).body.data.checkup;
+  assert.match(diag.find((x) => x.key === 'suspended').title, /2 个对话停着/);
+  assert.ok((await g1.view('home')).body.data.notices.some((n) => n.key === 'host.suspended'), 'D192：首页提一句');
+  assert.equal((await g1.act('sessions.resume')).body.result.resumed, 2);
+  assert.equal((await g1.view('setDiag')).body.data.checkup.find((x) => x.key === 'suspended'), undefined, '恢复以后就不提了');
   assert.equal(diag.find((x) => x.key === 'qq').state, 'bad');
   assert.equal((await setup({ scenario: 'llmoff' }).view('setDiag')).body.data.checkup.find((x) => x.key === 'llm').state, 'dim');
 });

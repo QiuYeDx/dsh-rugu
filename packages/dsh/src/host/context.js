@@ -133,9 +133,29 @@ export function createContextAssembler({ getPm, claims, states, guard, hostConfi
     st.suspended = { reason: String(reason ?? 'alarm').slice(0, 40), at: now() };
     st.frozen = null;
     suspended.set(claim.sessionId, { adapterId: claim.adapterId, reason: st.suspended.reason, at: st.suspended.at });
-    if (suspended.size > 100) suspended.delete(suspended.keys().next().value);
+    if (suspended.size > 2000) suspended.delete(suspended.keys().next().value);
     stats.suspended += 1;
     log.warn('session.suspended', { adapter: claim.adapterId, reason: st.suspended.reason });
+  }
+  /** 会话没了（agent 撤掉）：不再算在「停着的」里。 */
+  const forgetSuspended = (sid) => { suspended.delete(sid); };
+  /**
+   * 主人在管理页点了「恢复」（D192）：停着的会话全部放开，下一条消息重新认领（场合按现在的绑定重新认）。
+   * 还对不上的，那条消息一来又会停下，不会记错地方。返回放开了几个。
+   */
+  function resumeSuspended() {
+    let n = 0;
+    for (const sid of [...suspended.keys()]) {
+      suspended.delete(sid);
+      const st = states.peek(sid);
+      if (!st?.suspended) continue;
+      st.suspended = null;
+      st.frozen = null;
+      claims.forget(sid);
+      n += 1;
+    }
+    if (n) { stats.resumed = (stats.resumed ?? 0) + n; log.info('session.resumed', { n }); }
+    return n;
   }
   /**
    * 绑定在翻译时留下的告警（lastWakeAlarm）：只认这次调用之后新出现的、属于这个会话的、原因在 claim.suspendOnAlarms 里的
@@ -480,7 +500,7 @@ export function createContextAssembler({ getPm, claims, states, guard, hostConfi
   }
 
   return {
-    residentText, onPreStep, onSessionEvent, blockFor, observeNow, modeOf, suspend, noteSeen, toolFocus,
+    residentText, onPreStep, onSessionEvent, blockFor, observeNow, modeOf, suspend, resumeSuspended, forgetSuspended, noteSeen, toolFocus,
     isSuspended: (sid) => !!suspendedOf(sid),
     /** 这一轮的触发消息、是不是她自己开启的、她看到的（只给排查和测试用的副本，不含正文）。 */
     turnState: (sid) => { const st = states.peek(sid); return st ? { trigger: st.trigger ? { ...st.trigger } : null, selfTurn: !!st.selfTurn, seen: (st.seen ?? []).map((x) => ({ ...x })) } : null; },

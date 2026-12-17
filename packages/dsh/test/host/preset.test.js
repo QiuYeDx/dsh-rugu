@@ -85,12 +85,55 @@ test('标准模式晚到：轮询等它；等不到就用插件自带的精简�
   await p2.settled();
   assert.equal(p2.status().source, 'fallback');
   assert.equal(reg2.definitions.get(PERSONA_PRESET_ID).config.plugins.length, fallbackRows().length);
-  assert.equal(FROM_DSH, '0.2.1-rc.3');
+  assert.equal(FROM_DSH, '0.3.0-rc.3');
   reg2.addStandard();
   await p2.sync();
   assert.equal(p2.status().source, 'standard');
   assert.equal(reg2.registerCalls.length, 2, '撤掉精简副本、重新注册');
   await p2.stop();
+});
+
+test('D192：照抄的标准模式 DSH 激活不了：换成精简副本（能开会话），状态里有原因；没变就不来回换，标准模式变了、预设服务重来才再试', async () => {
+  const ctx = new FakeDshCtx();
+  const reg = ctx.installPresets();
+  const bad = (c) => c.id === PERSONA_PRESET_ID && c.plugins.some((r) => r.id === FAKE_STANDARD_ROWS.at(-1).id && r.name === FAKE_STANDARD_ROWS.at(-1).name && c.plugins.length === FAKE_STANDARD_ROWS.length);
+  reg.brokenWhen = (c) => (bad(c) ? `${FAKE_STANDARD_ROWS.at(-1).id}: Cannot find module` : undefined);
+  const { p, set } = mkPreset(ctx);
+  p.start();
+  await p.settled();
+  await p.refreshRoster();
+  let s = p.status();
+  assert.deepEqual([s.registered, s.source, s.broken], [true, 'fallback', null]);
+  assert.match(s.standardBroken, /Cannot find module/);
+  assert.equal(p.available(PERSONA_PRESET_ID), true);
+  assert.equal(reg.definitions.get(PERSONA_PRESET_ID).config.plugins.length, fallbackRows().length);
+  assert.equal(reg.registerCalls.length, 2);
+  // 再同步、再读名单：不来回换；改名照常用精简副本
+  await p.sync();
+  await p.refreshRoster();
+  assert.equal(reg.registerCalls.length, 2);
+  set({ name: '新名字' });
+  await p.sync();
+  assert.deepEqual([reg.registerCalls.length, p.status().source, p.status().name], [3, 'fallback', '新名字']);
+  // 标准模式变了（DSH 升级、主人改了）：再试照抄的，这回行
+  reg.addStandard([...structuredClone(FAKE_STANDARD_ROWS), { id: 'extra', name: 'x' }]);
+  await p.sync();
+  s = p.status();
+  assert.deepEqual([s.source, s.broken, s.standardBroken], ['standard', null, null]);
+  await p.stop();
+});
+
+test('D192：精简副本也激活不了：停在那儿、说得出原因，不一直换', async () => {
+  const ctx = new FakeDshCtx();
+  const reg = ctx.installPresets();
+  reg.brokenIds.add(PERSONA_PRESET_ID);
+  const { p } = mkPreset(ctx);
+  p.start();
+  await p.settled();
+  for (let i = 0; i < 3; i += 1) await p.refreshRoster();
+  assert.equal(reg.registerCalls.length, 2, '照抄的、精简的各试一次');
+  assert.match(p.status().broken, /Cannot find/);
+  await p.stop();
 });
 
 test('配置：enabled:false 不注册 / 撤掉，再打开又注册；改名重新注册；没变就不动', async () => {
@@ -233,6 +276,18 @@ test('宿主：在空白会话上从下拉里换成插件预设（会话头还�
   await ctx2.agentCreated(a2);
   assert.equal(a2.ctx.tools.registered.length, 4);
   await env2.cleanup();
+  // D192：有 presetForSession 的 DSH 问它，不碰已经弃用的会话投影读法
+  const ctx3 = new FakeDshCtx();
+  const reg3 = ctx3.installPresets();
+  const a3 = fakeAgent({ id: 'pfs', preset: 'standard' });
+  reg3.presetForSession = (session) => (session === a3.session ? PERSONA_PRESET_ID : null);
+  let deprecated = 0;
+  ctx3.services.set('sessionProjections', { stateOf: () => { deprecated += 1; return 'standard'; } });
+  const env3 = await makeHost({ name: 'preset-pfs', ctx: ctx3, bindings: [fakeBinding({ adapterId: 'dsh-web', preset: PERSONA_PRESET_ID, settingId: 'set-web' })] });
+  await ctx3.agentCreated(a3);
+  assert.equal(a3.ctx.tools.registered.length, 4);
+  assert.equal(deprecated, 0);
+  await env3.cleanup();
   // 另一个空白会话：先换进来、再换回标准模式 → 工具拿掉
   const b = fakeAgent({ id: 'blank2', preset: 'standard' });
   await ctx.agentCreated(b);
