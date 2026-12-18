@@ -52,6 +52,26 @@ function loadUi() {
 const settle = () => new Promise((r) => setImmediate(r));
 const plain = (x) => JSON.parse(JSON.stringify(x));
 
+test('场合、审核走批量摘要，角标跟首页一致，待处理不再读叮嘱', async () => {
+  const s = setup();
+  const pm = s.pm;
+  const list = pm.admin.list.bind(pm.admin);
+  const get = pm.admin.get.bind(pm.admin);
+  const expected = (await s.view('places')).body.data;
+  const pending = (await s.view('inbox')).body.data;
+  let limits = 0, batches = 0;
+  pm.admin.list = (q) => { if (q.view === 'limits') limits++; return list(q); };
+  pm.admin.previews = (refs) => { batches++; return new Map(refs.map((ref) => [ref, get(ref)])); };
+  pm.admin.get = () => { throw Error('不能逐条读详情'); };
+  assert.deepEqual((await s.view('inbox')).body.data, pending);
+  assert.equal(limits, 0);
+  assert.equal((await s.view('pendingBadge')).body.data.total, pending.counts.total);
+  assert.deepEqual((await s.view('places')).body.data, expected);
+  assert.equal(limits, 1);
+  assert.equal(batches, 2);
+  assert.ok((await s.view('discretion')).body.data.limits);
+});
+
 // ── 视图 ──────────────────────────────────────────────────────────────────
 test('inbox 视图：需要你知道（开着的、读过的）、等你批准、被拦下的话一次给全；数字和首页、主导航同一个口径', async () => {
   const s = setup();

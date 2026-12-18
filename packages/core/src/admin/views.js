@@ -158,7 +158,10 @@ const VIEWS = {
     }
     stateFilter(where, params, 'assertion', q);
     let uses = new Map();
-    try { uses = core.mods.encode.lessonUses ? core.mods.encode.lessonUses(core, core.now() - 30 * 86_400_000) : new Map(); } catch { uses = new Map(); }
+    // 混排和月历只复用筛选条件，混排的卡片不展示使用天数或证据。
+    if (!q[SPEC_ONLY]) {
+      try { uses = core.mods.encode.lessonUses?.(core, core.now() - 30 * 86_400_000) ?? uses; } catch { /* 沿用空统计 */ }
+    }
     const src = core.store.prepare(`SELECT s.percept_id, s.mode, s.quote, s.at, s.speaker, p.text AS ptext, p.setting_key, p.actor_self, p.actor_entity_id
         FROM sources s LEFT JOIN percepts p ON p.id = s.percept_id WHERE s.owner_kind = 'assertion' AND s.owner_id = ? ORDER BY s.at DESC LIMIT 3`);
     const ments = core.store.prepare("SELECT entity_id FROM assertion_entities WHERE assertion_id = ? AND role = 'mention'");
@@ -170,7 +173,7 @@ const VIEWS = {
           ref: refOf('assertion', a.id), id: a.id, text: a.text, status: info.status, origin: info.origin, how: info.how, tool: info.tool, settingKey: info.setting,
           trap: info.trap, tainted: info.tainted, promoted: info.promotedAt != null, certainty: a.certainty, recordedAt: a.recorded_at, updatedAt: a.updated_at,
           supersededBy: a.superseded_by, supersedes: a.supersedes, about: ments.all(a.id).map((r) => r.entity_id), usedDays: uses.get(refOf('assertion', a.id)) ?? 0,
-          evidence: src.all(a.id).map((s) => (s.percept_id != null
+          evidence: q[SPEC_ONLY] ? [] : src.all(a.id).map((s) => (s.percept_id != null
             ? { kind: 'percept', ref: refOf('percept', s.percept_id), at: s.at, settingKey: s.setting_key, actorEntityId: s.actor_entity_id, self: !!s.actor_self, text: s.ptext ?? s.quote }
             : { kind: s.mode === 'observed' ? 'tool' : s.mode === 'inferred' ? 'nightly' : 'self', at: s.at, text: s.quote ?? null })),
           // 主人教的、确认过、纠正过的不再给「确认」（评审）
@@ -406,9 +409,10 @@ const VIEWS = {
       try { refs.add(refOf(r.owner_kind, r.owner_id)); } catch { /* 不认识的种类 */ }
     }
     const all = [];
+    const memo = new Map();
     for (const ref of refs) {
       let lim = null;
-      try { lim = core.mods.discretion.explicitLimit(core, parseRef(ref)); } catch { lim = null; }
+      try { lim = core.mods.discretion.explicitLimit(core, parseRef(ref), memo); } catch { lim = null; }
       if (!lim) continue;
       all.push({ ref, kind: lim.kind, quote: lim.quote ?? null, by: lim.by ?? null, deny: lim.deny ?? [], suppressed: supOf(core, parseRef(ref).kind, parseRef(ref).id) });
     }
@@ -776,6 +780,40 @@ export function home(core, q = {}) {
 
 // ── 一条的详情 ────────────────────────────────────────────────────────────
 
+function displayRow(core, kind, row) {
+  const seen = kind === 'percept' && row.media_json ? core.mods.intake.seenMedia(core, row.media_json) : null;
+  return seen ? { row: { ...row, text: core.mods.intake.mediaText(core, row.text, row.media_json, { who: '她' }) }, mediaSeen: seen } : { row };
+}
+
+// 只取本页涉及的主表。用同一条参数化 SQL 处理不同页长，避免按页长缓存语句。
+export function previews(core, refs) {
+  const groups = new Map();
+  const out = new Map();
+  const missing = new Set();
+  for (const ref of refs) {
+    const m = parseRef(ref);
+    if (!m) continue;
+    if (!groups.has(m.kind)) groups.set(m.kind, new Set());
+    groups.get(m.kind).add(m.id);
+    missing.add(ref);
+  }
+  for (const [kind, ids] of groups) {
+    for (const raw of core.store.all(`SELECT * FROM ${OWNER_TABLES[kind]} WHERE id IN (SELECT value FROM json_each(?))`, JSON.stringify([...ids]))) {
+      const ref = refOf(kind, raw.id);
+      const { row } = displayRow(core, kind, raw);
+      const { text, narrative, title, display_name, setting_key, at, recorded_at, created_at } = row;
+      out.set(ref, { kind, row: { text, narrative, title, display_name, setting_key, at, recorded_at, created_at } });
+      missing.delete(ref);
+    }
+  }
+  if (missing.size) {
+    for (const r of core.store.all('SELECT kind, ref FROM tombstones WHERE ref IN (SELECT value FROM json_each(?))', JSON.stringify([...missing]))) {
+      if (parseRef(r.ref)?.kind === r.kind) out.set(r.ref, { kind: r.kind, purged: true });
+    }
+  }
+  return out;
+}
+
 function sourcesOf(core, kind, id) {
   return core.store.all('SELECT * FROM sources WHERE owner_kind = ? AND owner_id = ? ORDER BY at, id', kind, id).map((s) => {
     const p = s.percept_id ? core.store.get('SELECT text, at, setting_key, text_state, media_json FROM percepts WHERE id = ?', s.percept_id) : null;
@@ -821,10 +859,8 @@ export function get(core, ref) {
   const sup = core.store.get('SELECT state, by, reason, at, restore_until FROM suppressions WHERE owner_kind = ? AND owner_id = ?', m.kind, m.id);
   const act = core.store.get('SELECT * FROM activation WHERE owner_kind = ? AND owner_id = ?', m.kind, m.id);
   // 她看过的媒体（D116）：管理页显示的文字带上她看到的（「［视频，她看到的：…］」），另给结构化的一项
-  const seen = m.kind === 'percept' && row.media_json ? core.mods.intake.seenMedia(core, row.media_json) : null;
   const out = {
-    ref, kind: m.kind, id: m.id, row: seen ? { ...row, text: core.mods.intake.mediaText(core, row.text, row.media_json, { who: '她' }) } : row,
-    ...(seen ? { mediaSeen: seen } : {}),
+    ref, kind: m.kind, id: m.id, ...displayRow(core, m.kind, row),
     norm,
     knownBy: core.store.all('SELECT who_kind, who_ref, since, basis, at FROM known_by WHERE owner_kind = ? AND owner_id = ? ORDER BY since', m.kind, m.id)
       .map((k) => ({ whoKind: k.who_kind, whoRef: k.who_ref, since: k.since, basis: k.basis, at: k.at })),
@@ -833,8 +869,11 @@ export function get(core, ref) {
     suppression: sup ? { state: sup.state, by: sup.by, reason: sup.reason, at: sup.at, restoreUntil: sup.restore_until } : null,
     activation: act ? { traceCount: act.trace_count, lastTraceAt: act.last_trace_at, b: act.b_cache, tier: act.tier } : null,
     traces: core.store.all('SELECT t, w, d, reason FROM traces WHERE owner_kind = ? AND owner_id = ? ORDER BY t', m.kind, m.id),
-    injectedIn: core.store.all(`SELECT DISTINCT i.session_id AS sessionId, max(i.ts) AS lastAt FROM injections i, json_each(i.items_json) x
-                                WHERE json_extract(x.value, '$.id') = ? GROUP BY i.session_id ORDER BY lastAt DESC`, ref),
+    // 引用只含 ASCII 字母与数字。先排除不可能包含它的行，带 Unicode 转义的仍逐项精确核对。
+    injectedIn: core.store.all(`SELECT i.session_id AS sessionId, max(i.ts) AS lastAt FROM injections i
+                                WHERE (instr(i.items_json, ?) OR instr(i.items_json, char(92) || 'u'))
+                                  AND EXISTS (SELECT 1 FROM json_each(i.items_json) x WHERE json_extract(x.value, '$.id') = ?)
+                                GROUP BY i.session_id ORDER BY lastAt DESC`, JSON.stringify(ref), ref),
   };
   if (m.kind === 'assertion' || m.kind === 'episode' || m.kind === 'intention') out.sources = sourcesOf(core, m.kind, m.id);
   if (m.kind === 'assertion') {

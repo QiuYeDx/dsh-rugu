@@ -6,8 +6,8 @@
 //   - 只读、同步、零 LLM；一次判定里用 memo 缓存。
 import { parseRef, refOf } from '../store/index.js';
 import { clip, soft } from './util.js';
-import { memoryFacts, selfId } from './facts.js';
-import { normOf, explicitLimit, plainQuote } from './norms.js';
+import { loadPointPercepts, memoryFacts, selfId } from './facts.js';
+import { GUARD_READS, loadPointNorms, normOf, explicitLimit, plainQuote } from './norms.js';
 import { glancesOf } from './glance.js';
 
 /** 一段记忆最多看几条来源消息、最多列几点。 */
@@ -95,7 +95,12 @@ function findPoints(core, m, memo) {
   const out = [];
   const said = new Set();   // 已经由事实代表的原话
   const texts = new Set();
-  const hidden = new Set(core.store.all(`SELECT owner_kind || ':' || owner_id AS k FROM suppressions WHERE owner_kind IN ('assertion','percept')`).map((r) => r.k));
+  const guard = memo.get(GUARD_READS);
+  let hidden = guard?.hidden;
+  if (!hidden) {
+    hidden = new Set(core.store.all(`SELECT owner_kind || ':' || owner_id AS k FROM suppressions WHERE owner_kind IN ('assertion','percept')`).map((r) => r.k));
+    if (guard) guard.hidden = hidden;
+  }
   const add = (x, text, lim, n) => {
     const t = plainQuote(text);
     if (!t || texts.has(t) || out.length >= POINTS_MAX) return;
@@ -118,10 +123,16 @@ function findPoints(core, m, memo) {
     for (const s of core.store.all("SELECT percept_id AS id FROM sources WHERE owner_kind = 'assertion' AND owner_id = ? AND percept_id IS NOT NULL", r.id)) said.add(s.id);
   }
   if (!percepts.length) return out;
-  const glances = glancesOf(core, percepts);
-  for (const p of core.store.all(`SELECT p.id, p.text, p.actor_entity_id AS who FROM json_each(?) v CROSS JOIN percepts p ON p.id = v.value
-      WHERE p.actor_self = 0 AND p.text IS NOT NULL ORDER BY p.id`, j)) {
-    if (said.has(p.id) || p.who === me) continue;
+  // 批量预读出错时仍沿用原来的逐条核对，不让预读故障跳过一段里的叮嘱。
+  const batch = guard ? soft(core, 'points.percepts', () => loadPointPercepts(core, percepts, memo), null) : null;
+  const ps = batch ?? core.store.all(`SELECT p.id, p.text, p.actor_entity_id FROM json_each(?) v CROSS JOIN percepts p ON p.id = v.value
+      WHERE p.actor_self = 0 AND p.text IS NOT NULL ORDER BY p.id`, j);
+  const remaining = ps.filter((p) => !said.has(p.id) && p.actor_entity_id !== me);
+  if (!remaining.length) return out;
+  const ids = remaining.map((p) => p.id);
+  if (guard) soft(core, 'points.norms', () => loadPointNorms(core, ids, memo), null);
+  const glances = glancesOf(core, ids);
+  for (const p of remaining) {
     const x = { kind: /** @type {const} */ ('percept'), id: p.id };
     const lim = ownLimit(core, x, glances.get(p.id) ?? null, memo);
     if (!lim) continue;

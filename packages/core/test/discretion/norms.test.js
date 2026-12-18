@@ -2,8 +2,31 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeWorld } from './world.js';
+import { effectiveRules, guardMemo } from '../../src/discretion/norms.js';
 
 const RANK = { none: 0, soft: 1, strict: 2 };
+
+test('守护批读只在本次有效，撤回前、当刻、之后及当前按各自的规矩判', async () => {
+  const W = await makeWorld({ name: 'n-guard-reads' });
+  try {
+    const sk = W.setting('书会', 'group').key;
+    const db = W.core.store;
+    for (const [v, when] of [[1, 300], [2, 200], [3, null]]) {
+      db.run("INSERT INTO setting_rules(setting_key,version,rule_json,source,authority,withdrawn_at,at) VALUES (?,?,?,'adapter-notes','none',?,1)",
+        sk, v, JSON.stringify({ text: '规矩' + v, restriction: v === 3 ? 'none' : 'strict', scope: { deny: [v] } }), when);
+    }
+    const times = [300, 199, null, 299, 301, 200];
+    const expected = times.map((t) => effectiveRules(W.core, sk, new Map(), t));
+    const memo = guardMemo();
+    const all = db.all.bind(db);
+    let reads = 0;
+    db.all = (sql, ...args) => { if (sql.includes('FROM setting_rules')) reads++; return all(sql, ...args); };
+    assert.deepEqual(times.map((t) => effectiveRules(W.core, sk, memo, t)), expected);
+    assert.equal(reads, 1);
+    db.run('UPDATE setting_rules SET withdrawn_at = 302 WHERE setting_key = ? AND version = 3', sk);
+    assert.equal(effectiveRules(W.core, sk, guardMemo(), null).version, 0);
+  } finally { await W.cleanup(); }
+});
 
 test('normOf：没有行 = unassessed（按最严处理，涉及别人按「是」）；写了之后版本递增、旧值进历史', async () => {
   const W = await makeWorld({ name: 'n-basic' });

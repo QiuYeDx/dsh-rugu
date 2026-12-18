@@ -279,21 +279,23 @@ export function distinctiveTerms(core, text, opt = {}) {
 
   for (const m of src.matchAll(/\p{Nd}{2,}/gu)) push(cleanToken(m[0]));
 
-  const terms = queryTerms(core, src, { lang: opt.lang });
+  // 同步的发言比对通常只有数字和中文名。只有按整词核对字母名、查 IDF 时才需要分词。
+  let tokens;
+  const terms = () => (tokens ??= queryTerms(core, src, { lang: opt.lang }));
   if (Array.isArray(opt.names) && opt.names.length) {
     const flat = normalizeToken(src);
-    const termSet = new Set(terms);
+    let termSet;
     for (const name of opt.names) {
       const n = cleanToken(name);
       if (!n || [...n].length < 2) continue;
-      const hit = /^[\p{Script=Latin}\p{N}]+$/u.test(n) ? termSet.has(n) : flat.includes(n);
+      const hit = /^[\p{Script=Latin}\p{N}]+$/u.test(n) ? (termSet ??= new Set(terms())).has(n) : flat.includes(n);
       if (hit) push(n);
     }
   }
 
   if (typeof opt.idf === 'function') {
     const minIdf = Number.isFinite(opt.minIdf) ? opt.minIdf : (langCfg(core).distinctiveMinIdf ?? LANG_FALLBACK.distinctiveMinIdf);
-    for (const term of terms) {
+    for (const term of terms()) {
       if (!isDistinctiveShape(term)) continue;
       let v;
       try { v = opt.idf(term); } catch { v = NaN; }

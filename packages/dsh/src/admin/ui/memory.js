@@ -413,8 +413,10 @@ Rugu.define('memory', (R) => {
 
   async function ensurePlaceMeta() {
     if (hasPlaceMeta(S.meta)) return;
+    const list = S.list, seq = list?.seq;
     try {
       const d = await R.api.get('settings', { limit: '200' });
+      if (S.list !== list || list?.seq !== seq) return;
       const map = {};
       for (const s of d.items ?? []) if (s.key) map[s.key] = s.title ?? settingsEntryLabel(s) ?? '某个场合';
       if (Object.keys(map).length) S.meta = { allSettings: mergeAllSettings(S.meta?.allSettings, map), pickable: S.meta?.pickable ?? [] };
@@ -423,8 +425,10 @@ Rugu.define('memory', (R) => {
 
   async function fetchPage(page) {
     const L = S.list;
+    const seq = L.seq;
     const [view, q] = requestFor(L.f, { ...page, meta: shouldRequestMeta(page) });
     const d = await R.api.get(view, q);
+    if (seq !== L.seq || L !== S.list) return d;
     if (d?.unsupported) throw Object.assign(new Error('插件还没更新完整，这一页先看不了。更新插件、彻底重启 DSH 后再来看。'), { code: 'UNAVAILABLE', status: 503 });
     applyPageMeta(d, view);
     if (typeof d.readOnly === 'boolean') S.readOnly = d.readOnly;
@@ -510,7 +514,7 @@ Rugu.define('memory', (R) => {
     const seq = L.seq;
     L.loading = true;
     let d;
-    try { d = await fetchPage({ prev: L.prev, meta: false }); } catch (e) { L.loading = false; R.toast(R.errorText(e, 'read'), { tone: 'bad' }); return; }
+    try { d = await fetchPage({ prev: L.prev, meta: false }); } catch (e) { if (seq !== L.seq) return; L.loading = false; R.toast(R.errorText(e, 'read'), { tone: 'bad' }); return; }
     if (seq !== L.seq) return;
     L.loading = false;
     L.prev = d.prev ?? null;
@@ -1718,6 +1722,7 @@ Rugu.define('memory', (R) => {
   function rerender() { if (host && lastRoute) render(host, lastRoute); }
   async function render(el, route) {
     host = el; lastRoute = route;
+    if (S.list) { S.list.seq++; S.list.io?.disconnect(); }
     closeSheet();
     document.querySelector('.mem-bulk')?.remove();
     if (S.sub === 'starmap' && route.sub !== 'starmap') S.sky?.inst?.hide();
@@ -1757,6 +1762,7 @@ Rugu.define('memory', (R) => {
   }
   function leave() {
     closeSheet();
+    if (S.list) S.list.seq++;
     document.querySelector('.mem-bulk')?.remove();
     S.sky?.inst?.hide();
     S.list?.io?.disconnect();

@@ -9,6 +9,30 @@ const withCore = (name, fn, opt) => async (tc) => {
   try { await fn(t.core, t, tc); } finally { await t.cleanup(); }
 };
 const HOUR = 3_600_000;
+
+test('经验使用天数只在独立列表计算，混排、翻页和月历不读注入日志', async () => {
+  let calls = 0;
+  const uses = new Map();
+  const t = await adminCore('feed-no-uses', { mods: { encode: {
+    lessonUses: () => { calls++; return uses; },
+  } } });
+  try {
+    const c = t.core;
+    const admin = c.mods.admin;
+    const id = lesson(c, { text: '例子', at: c.now() });
+    uses.set(`a${id}`, 7);
+    seedAssertion(c, { text: '第二条', at: c.now() + 1 });
+    const page = admin.feed(c, { limit: 1 });
+    assert.equal(admin.feed(c, { next: page.next, limit: 1 }).items[0].kind, 'lesson');
+    admin.feedDays(c, { month: '2026-12' });
+    admin.list(c, { view: 'days', of: 'lessons', month: '2026-12' });
+    assert.equal(calls, 0);
+    const item = admin.list(c, { view: 'lessons' }).items[0];
+    assert.equal(item.id, id);
+    assert.equal(item.usedDays, 7);
+    assert.equal(calls, 1);
+  } finally { await t.cleanup(); }
+});
 const intent = (core, { text, target = null, at, state = 'formed' }) => Number(core.store.run(`INSERT INTO intentions(act, text, origin, state, target_entity_id, formed_at, created_at, updated_at)
   VALUES ('ask', ?, 'self-care', ?, ?, ?, ?, ?)`, text, state, target, at, core.now(), core.now()).lastInsertRowid);
 const lesson = (core, { text, at }) => {

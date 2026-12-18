@@ -20,7 +20,7 @@ import { audienceOf, unknownAudience, audiencePeople, managerOnly, circleOf, new
 import { evaluate, sensitivityFact } from './stage1.js';
 import { features, overlapScore, coverage, idfFor, cosine } from './match.js';
 import { logDecision } from './told.js';
-import { normOf, plainQuote } from './norms.js';
+import { guardMemo, normOf, plainQuote } from './norms.js';
 import { limitedPoints, ownLimit } from './points.js';
 import { glancesOf } from './glance.js';
 
@@ -356,7 +356,7 @@ function answeredPeople(core, q, memo) {
 export async function guardUtterance(core, q) {
   const cfg = dcfg(core);
   const ecfg = cfg.egress;
-  const memo = new Map();
+  const memo = guardMemo();
   const at = q.at ?? core.now();
   const aud = q.targetKey ? audienceOf(core, q.targetKey, at, memo) : unknownAudience(null);
   if (aud.known && managerOnly(core, aud, memo)) return { verdict: 'speak', reasons: [] };

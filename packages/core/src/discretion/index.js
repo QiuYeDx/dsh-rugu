@@ -174,11 +174,11 @@ export function applyNormUpdate(core, update, ctx) { return NRM.applyNormUpdate(
  * 没有原话的 soft（提炼、撤回留下的）不算。工作记忆的标签和非公开目标的外发守护（G1）用它；第一段照旧按自己的方式读规范。
  * @param {import('../core-types.js').CoreContext} core
  * @param {import('../core-types.js').MemoryRef} ref
+ * @param {Map} [memo] 同一次同步列表读取中共享，只活到本次返回。
  * @returns {{kind: 'soft'|'strict', quote: string|null, by: number|null, deny: number[]}|null}
  */
-export function explicitLimit(core, ref) {
+export function explicitLimit(core, ref, memo = new Map()) {
   NRM.assertRef(ref);
-  const memo = new Map();
   const g = ref.kind === 'percept' ? GL.glancesOf(core, [ref.id]).get(ref.id) ?? null : null;
   return NRM.explicitLimit(core, ref, g, memo);
 }

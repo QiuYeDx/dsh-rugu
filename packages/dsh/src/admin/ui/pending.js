@@ -503,8 +503,12 @@ Rugu.define('pending', (R) => {
   }
 
   async function reload() {
+    const at = S;
+    if (!at) return;
     try {
-      S.d = await R.api.get('inbox');
+      const d = await R.api.get('inbox');
+      if (S !== at) return;
+      S.d = d;
       // 已经提交掉的不在新数据里了；还在等的（6 秒里）照样收着
       S.gone = new Set([...S.gone].filter((k) => !S.committed.has(k)));
       S.committed.clear();
@@ -532,18 +536,22 @@ Rugu.define('pending', (R) => {
 
   async function render(el, route) {
     await flushMine();
+    if (R.route() !== route) return;
     const fresh = !S || S.el !== el;
     S = { d: fresh ? null : S.d, gone: new Set(), committed: new Set(), showRead: fresh ? false : S.showRead, legacy: null, sub: route.sub, el, head: null, body: null, segSlot: null };
     S.segSlot = h('div', { class: 'pend-segslot' });
     S.body = h('div', { class: 'pend-body', 'aria-live': 'off' }, R.loading('正在看有什么等你…'));
     R.clear(el, h('div', { class: 'wrap' }, h('div', { class: 'narrow' }, R.pageHead('待处理', '需要你知道的、等你批准的事。', S.segSlot), S.body)));
     R.clear(S.segSlot, R.seg(R.SUBS.pending.map(([k, t]) => [k, t]), route.sub, (k) => R.go(`pending/${k}`, { focus: false }), '待处理的分类'));
-    try { S.d = await R.api.get('inbox'); } catch (e) {
+    const at = S;
+    try { at.d = await R.api.get('inbox'); } catch (e) {
+      if (S !== at) return;
       R.clear(S.body, R.errorBox(e, () => render(el, route), { title: '待处理读不出来' }));
       return;
     }
+    if (S !== at) return;
     redraw();
-    if (route.params.open) requestAnimationFrame(() => locate(route.params.open));
+    if (route.params.open) requestAnimationFrame(() => { if (S === at) locate(route.params.open); });
   }
   function update(route) {
     if (!S?.d) return false;

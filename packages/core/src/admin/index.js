@@ -50,6 +50,14 @@ export function list(core, q) { return views.list(core, q); }
 export function get(core, ref) { return views.get(core, ref); }
 
 /**
+ * 管理页列表的摘要，按引用批量读取，不展开来源链或注入历史。缺失引用不返回，墓碑只有种类。
+ * @param {import('../core-types.js').CoreContext} core
+ * @param {string[]} refs
+ * @returns {Map<string, object>}
+ */
+export function previews(core, refs) { return views.previews(core, refs); }
+
+/**
  * 【D170】管理页首页的数据：今天听到几句、记下几件，「需要你看一眼」的总数和最要紧的几条，她最近记住的几条，各入口的状态，
  * 和这些用到的场合、人的名字。同步、只读（只读库也能用）；口径和每个查询的代价见 views.js 的 home。
  * @param {import('../core-types.js').CoreContext} core

@@ -336,6 +336,8 @@
   R.ApiError = ApiError; R.errorText = errorText;
 
   let TOKEN = '';
+  // 这几个视图切换子页时会重复读取。只合并尚未完成的请求，写入前后都断开复用。
+  const reading = new Map();
   async function call(url, init = {}) {
     let r;
     try {
@@ -359,14 +361,23 @@
      * @returns {Promise<any>}  视图的数据；出错抛 ApiError
      */
     get(view, params = {}) {
-      return call(`admin.data?${qs({ view, tz: -new Date().getTimezoneOffset(), ...params })}`).then((j) => j.data);
+      const url = `admin.data?${qs({ view, tz: -new Date().getTimezoneOffset(), ...params })}`;
+      if (!['places', 'inbox', 'pendingBadge'].includes(view)) return call(url).then((j) => j.data);
+      if (reading.has(url)) return reading.get(url);
+      const pending = call(url).then((j) => j.data).finally(() => {
+        if (reading.get(url) === pending) reading.delete(url);
+      });
+      reading.set(url, pending);
+      return pending;
     },
     /**
      * 写操作：POST admin.do {action, ...body}。要确认的操作直接调它会得到 428（CONFIRM_REQUIRED）：用 api.confirmed。
      * @returns {Promise<any>}  result；出错抛 ApiError
      */
     act(action, body = {}) {
-      return call('admin.do', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action, ...body }) }).then((j) => j.result);
+      reading.clear();
+      return call('admin.do', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action, ...body }) })
+        .then((j) => j.result).finally(() => reading.clear());
     },
     /**
      * 上传一块文件（D180，POST admin.upload?id=&offset=，application/octet-stream）。返回 {got, size}；出错抛 ApiError（BAD_UPLOAD 带 got）。
@@ -1055,7 +1066,8 @@
   }
   function readCount() {
     countAt = Date.now();
-    api.get('home').then((d) => { if (d?.pending) R.setPendingCount(d.pending.total); }).catch(() => {});
+    const at = countAt;
+    api.get('pendingBadge').then((d) => { if (countAt === at && d?.total != null) R.setPendingCount(d.total); }).catch(() => {});
   }
 
   function renderTop() {

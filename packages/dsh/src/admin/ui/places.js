@@ -194,8 +194,17 @@ Rugu.define('places', (R) => {
   const RO = '记忆库现在是只读的，改不了。';
   const act = (action, body) => R.api.act(action, body);
 
-  async function load() { S.d = await R.api.get('places'); }
-  async function reloadQuiet() { try { await load(); } catch (e) { R.toast(R.errorText(e, 'read'), { tone: 'bad' }); return; } draw(); }
+  async function load() {
+    const at = S;
+    const data = await R.api.get('places');
+    if (S === at && at) at.d = data;
+  }
+  async function reloadQuiet() {
+    const at = S;
+    if (!at) return;
+    try { await load(); } catch (e) { if (S === at) R.toast(R.errorText(e, 'read'), { tone: 'bad' }); return; }
+    if (S === at) draw();
+  }
 
   /** 重画内容，焦点放回原来那个控件（按 data-focus 认）。 */
   function draw(focusKey) {
@@ -498,16 +507,19 @@ Rugu.define('places', (R) => {
   // ── 登记 ───────────────────────────────────────────────────────────────
   async function render(el, route) {
     await Promise.all([...jobs].map((j) => j.flush()));
+    if (R.route() !== route) return;
     const keep = S && S.el === el ? { open: S.open, q: S.q } : { open: new Set(), q: '' };
     S = { d: null, sub: route.sub, el, body: null, gone: new Set(), ...keep };
     const segEl = R.seg(R.SUBS.places.map(([k, t]) => [k, t]), route.sub, (k) => R.go(`places/${k}`, { focus: false }), '场合的分类');
     S.body = h('div', { class: 'plc-body' }, R.loading('正在读她待过的地方…'));
     R.clear(el, h('div', { class: 'wrap' }, h('div', { class: 'narrow' }, R.pageHead('场合', '她在哪儿记、有什么规矩。', segEl), S.body)));
+    const at = S;
     try { await load(); } catch (e) {
+      if (S !== at) return;
       R.clear(S.body, R.errorBox(e, () => render(el, route), { title: '场合读不出来' }));
       return;
     }
-    draw();
+    if (S === at) draw();
   }
   function leave() { for (const j of [...jobs]) j.flush(); S = null; }
   /** 自己跟上：和现在画着的不一样才重画（D190）。 */

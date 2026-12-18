@@ -320,13 +320,26 @@ function addSources(core, f, ownerKind, id) {
   }
 }
 
-function readFacts(core, m) {
+// 单条查询与外发守护的批读共用字段和解析，撤回的正文始终按原来的口径处理。
+const PERCEPT_FIELDS = `id, setting_key, perceived_in, snapshot_id, presence_set_id, visible_to, at, actor_entity_id, actor_self, addressed,
+                        kind, text, text_state, norm_state, standing, evidential`;
+
+export function loadPointPercepts(core, ids, memo) {
+  const rows = core.store.all(`SELECT ${PERCEPT_FIELDS} FROM percepts WHERE id IN (SELECT value FROM json_each(?))
+                                AND actor_self = 0 AND text IS NOT NULL ORDER BY id`, JSON.stringify(ids));
+  for (const p of rows) {
+    const m = { kind: 'percept', id: p.id };
+    memoGet(memo, `facts:percept:${p.id}`, () => readFacts(core, m, p));
+  }
+  return rows;
+}
+
+function readFacts(core, m, percept) {
   const f = blank(m);
   const st = core.store;
   switch (m.kind) {
     case 'percept': {
-      const p = st.get(`SELECT id, setting_key, perceived_in, snapshot_id, presence_set_id, visible_to, at, actor_entity_id, actor_self, addressed,
-                               kind, text, text_state, norm_state, standing, evidential FROM percepts WHERE id = ?`, m.id);
+      const p = percept ?? st.get(`SELECT ${PERCEPT_FIELDS} FROM percepts WHERE id = ?`, m.id);
       if (!p) return f;
       Object.assign(f, { exists: true, settingKey: p.setting_key, at: p.at, visibleTo: p.visible_to, normState: p.norm_state, percept: p });
       f.text = p.text_state === 'retracted' ? null : p.text;

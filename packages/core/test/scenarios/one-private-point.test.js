@@ -5,6 +5,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeWorld, HOUR } from './recall-world.js';
 import { opaqueFrom } from '../../src/contract/ids.js';
+import { guardMemo } from '../../src/discretion/norms.js';
+import { limitedPoints } from '../../src/discretion/points.js';
 
 const REMIND = /其中「他在学吹唢呐」，[^」]*叮嘱过别外传：「这事千万别往外说」。别的照常/;
 
@@ -63,6 +65,24 @@ async function world(t, name, { onSpot = true, appraise } = {}) {
   };
   return w;
 }
+
+test('外发批读和逐条核对得到同样的叮嘱，下一次检查立刻看到收紧和解除', async (t) => {
+  const w = await world(t, 'batch', { onSpot: false });
+  const { fact, episode, window } = w.units();
+  function check(expected) {
+    const memo = guardMemo();
+    for (const m of [episode, window]) {
+      const plain = limitedPoints(w.core, m, new Map());
+      assert.equal(plain.some((x) => x.ref === `a${fact.id}`), expected);
+      assert.deepEqual(limitedPoints(w.core, m, memo), plain);
+    }
+  }
+  check(false);
+  w.later();
+  check(true);
+  w.core.mods.discretion.applyNormUpdate(w.core, { target: { kind: 'memory', ref: `a${fact.id}` }, direction: 'relax', change: { restriction: 'none' } }, { speakerEntityId: w.friend, at: w.clock.now() });
+  check(false);
+});
 
 test('当场叮嘱得很重：别的群里整段都记得，写清只有哪一点别外传；原来的群照常、不用提醒', async (t) => {
   const w = await world(t, 'spot');

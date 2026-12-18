@@ -194,6 +194,10 @@ test('搜索带条件下推：一千多条新的命中不会把范围里旧的�
   const asc = L(core, { view: 'percepts', q: '西瓜', order: 'asc', limit: 3 });
   assert.equal(asc.total, 1006, '按时间排：子串那一档是 SQL 条件，不受 1000 条上限');
   assert.equal(asc.items[0].ref, `p${old}`);
+  const top = L(core, { view: 'percepts', q: '西瓜', order: 'rank', limit: 3 });
+  const second = L(core, { view: 'percepts', q: '西瓜', order: 'rank', limit: 3, next: top.next });
+  assert.equal(top.total, 1000);
+  assert.deepEqual([...refs(top), ...refs(second)], refs(L(core, { view: 'percepts', q: '西瓜', order: 'desc', limit: 6 })));
   // 事实也一样（assertions 的搜索也改成了带条件下推）
   const a0 = seedAssertion(core, { text: '编的阿木爱吃西瓜', at: T0 - 60 * DAY });
   core.store.tx(() => { for (let i = 0; i < 1003; i++) seedAssertion(core, { text: `西瓜第 ${i} 条`, at: T0 + i * MIN }); });

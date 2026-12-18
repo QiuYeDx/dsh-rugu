@@ -20,6 +20,33 @@ export function normRow(core, m) {
   return core.store.get('SELECT * FROM flow_norms WHERE owner_kind = ? AND owner_id = ?', m.kind, m.id) ?? null;
 }
 
+// 只在一次外发守护的同步候选筛选里复用原始行。写入、撤回和其他判定各读自己的版本。
+export const GUARD_READS = Symbol('guard reads');
+export function guardMemo() {
+  const memo = new Map();
+  memo.set(GUARD_READS, { norms: new Map(), rules: new Map() });
+  return memo;
+}
+
+function readNorm(core, m, memo) {
+  const rows = memo?.get(GUARD_READS)?.norms;
+  if (!rows) return normRow(core, m);
+  const k = refOf(m.kind, m.id);
+  if (!rows.has(k)) rows.set(k, normRow(core, m));
+  return rows.get(k);
+}
+
+/** 同一次守护里，一段经历的来源消息一起读。未命中也只查一次。 */
+export function loadPointNorms(core, ids, memo) {
+  const rows = memo.get(GUARD_READS).norms;
+  const missing = ids.filter((id) => !rows.has(refOf('percept', id)));
+  if (!missing.length) return;
+  const found = core.store.all(`SELECT * FROM flow_norms WHERE owner_kind = 'percept'
+                                AND owner_id IN (SELECT value FROM json_each(?))`, JSON.stringify(missing));
+  for (const id of missing) rows.set(refOf('percept', id), null);
+  for (const r of found) rows.set(refOf('percept', r.owner_id), r);
+}
+
 function rowToNorm(r) {
   return {
     unassessed: false, version: r.version,
@@ -106,7 +133,17 @@ export function effectiveRules(core, settingKey, memo, asOf) {
   const t = Number.isFinite(asOf) ? asOf : null;
   const k = `rules:${settingKey}:${t ?? 'now'}`;
   if (memo?.has(k)) return memo.get(k);
-  const rows = core.store.all(`SELECT version, rule_json, author_entity_id, authority, source FROM setting_rules
+  let versions = memo?.get(GUARD_READS)?.rules;
+  // 同一场合有许多不同的获知时刻。只共享原始版本，仍逐一按撤回时刻过滤。
+  if (versions && !versions.has(settingKey)) {
+    const all = soft(core, 'guard.rules', () => core.store.all(`SELECT version, rule_json, author_entity_id, authority, source, withdrawn_at FROM setting_rules
+        WHERE setting_key = ? AND status = 'active' AND superseded_at IS NULL ORDER BY version`, settingKey), null);
+    if (all) versions.set(settingKey, all);
+    else versions = null;   // 批读失败，按原来的 SQL 单独核对时点
+  }
+  const rows = versions
+    ? versions.get(settingKey).filter((r) => r.withdrawn_at == null || (t != null && r.withdrawn_at > t))
+    : core.store.all(`SELECT version, rule_json, author_entity_id, authority, source FROM setting_rules
                                WHERE setting_key = ? AND status = 'active' AND superseded_at IS NULL
                                  AND (withdrawn_at IS NULL OR (? IS NOT NULL AND withdrawn_at > ?)) ORDER BY version`, settingKey, t, t);
   let restriction = 'none';
@@ -131,7 +168,7 @@ export function baseNorm(core, m, memo) {
   const k = `bnorm:${m.kind}:${m.id}`;
   if (memo?.has(k)) return memo.get(k);
   const f = memoryFacts(core, m, memo);
-  const row = normRow(core, m);
+  const row = readNorm(core, m, memo);
   let n;
   switch (m.kind) {
     case 'percept': {
@@ -756,7 +793,7 @@ function readExplicitLimit(core, m, g, memo) {
   if (g?.state === 'done' && g.quoteOk && (g.limit === 'soft' || g.limit === 'strict') && p && !p.actor_self) {
     return { kind: g.limit, quote: g.quote ? clip(g.quote, 80) : null, by: p.actor_entity_id ?? null, deny: [], source: 'glance' };
   }
-  const row = normRow(core, m);
+  const row = readNorm(core, m, memo);
   if (!row) return null;
   const n = rowToNorm(row);
   const deny = n.deny ?? [];

@@ -68,7 +68,11 @@ export function searchFor(core, s, text, where, params, { lo, hi }) {
   push(core.store.all(`SELECT t.id AS id FROM ${s.from} WHERE ${s.textSql} LIKE ? ESCAPE '\\'${w} ORDER BY ${s.time} DESC, t.id DESC LIMIT ${SEARCH_MAX}`,
     likeOf(q), ...params).map((r) => r.id));
   const tier1 = new Set(out);
-  const done = (extra) => ({ rank: out, extra, cond: `(${s.textSql} LIKE ? ESCAPE '\\' OR t.id IN (SELECT value FROM json_each(?)))`, args: [likeOf(q), JSON.stringify(extra)] });
+  // 字面命中没满一档时，已经有全部 id。满了仍保留 LIKE，按时间翻页和计数不能截断。
+  const done = (extra) => tier1.size < SEARCH_MAX
+    ? { rank: out, extra, cond: 't.id IN (SELECT value FROM json_each(?))', args: [JSON.stringify(out)] }
+    : { rank: out, extra, cond: `(${s.textSql} LIKE ? ESCAPE '\\' OR t.id IN (SELECT value FROM json_each(?)))`, args: [likeOf(q), JSON.stringify(extra)] };
+  if (tier1.size === SEARCH_MAX) return done([]);
   if (!s.fts) return done([]);
   let terms = null;
   try { terms = [...new Set(core.mods.lang.queryTerms(core, q))]; } catch { terms = null; }
@@ -88,8 +92,15 @@ export function searchFor(core, s, text, where, params, { lo, hi }) {
   // 第 2 档里规范化以后其实含着整句的（只是标点、空白不同），提到第 1 档的末尾
   const fq = flat(q);
   if (fq && both.length) {
-    const textOf = core.store.prepare(`SELECT ${s.textSql} AS x FROM ${s.from} WHERE t.id = ?`);
-    push(both.filter((id) => flat(textOf.get(id)?.x).includes(fq)));
+    // 已在第一档的不用复核。批量查完仍按 bm25 的原次序提升，不能按表的返回次序排。
+    const rest = both.filter((id) => !tier1.has(id));
+    const matched = new Set();
+    if (rest.length) {
+      for (const r of core.store.all(`SELECT t.id AS id, ${s.textSql} AS x FROM ${s.from} WHERE t.id IN (SELECT value FROM json_each(?))`, JSON.stringify(rest))) {
+        if (flat(r.x).includes(fq)) matched.add(r.id);
+      }
+    }
+    push(rest.filter((id) => matched.has(id)));
   }
   push(both);
   // 第 3 档：任意一个多字词（全部多字词，不只是前 12 个，D114 集成复核）；连多字词都一条不中才退回单字也算的 OR
@@ -139,12 +150,12 @@ export function timeline(core, q, spec) {
     // 最相关的在前：照旧 offset 分页（rank 已经是在范围里搜出来的）
     let offset = 0;
     try { offset = Math.max(0, Math.floor(Number(JSON.parse(Buffer.from(String(q.next ?? ''), 'base64url').toString('utf8')).o)) || 0); } catch { offset = 0; }
-    const conds = [...where, 't.id IN (SELECT value FROM json_each(?))'];
-    const args = [...params, JSON.stringify(found.rank)];
-    const W = `WHERE ${conds.join(' AND ')}`;
-    const total = Number(core.store.get(`SELECT count(*) AS n FROM ${from} ${W}`, ...args).n);
-    const rows = core.store.all(`SELECT ${select} FROM ${from} ${W} ORDER BY (SELECT r.key FROM json_each(?) r WHERE r.value = t.id), ${time} DESC, ${key} DESC LIMIT ? OFFSET ?`,
-      ...args, JSON.stringify(found.rank), limit, offset);
+    // searchFor 已按同一套 where 圈定、去重并排好。只回表取当前页，避免逐行展开整个排名。
+    const total = found.rank.length;
+    const ids = found.rank.slice(offset, offset + limit);
+    const byId = new Map(core.store.all(`SELECT ${select} FROM ${from} WHERE t.id IN (SELECT value FROM json_each(?))`,
+      JSON.stringify(ids)).map((r) => [r.id, r]));
+    const rows = ids.map((id) => byId.get(id)).filter(Boolean);
     return { items: rows.map(map), total, next: offset + limit < total ? Buffer.from(JSON.stringify({ o: offset + limit })).toString('base64url') : undefined, order };
   }
   if (found) { where.push(found.cond); params.push(...found.args); }

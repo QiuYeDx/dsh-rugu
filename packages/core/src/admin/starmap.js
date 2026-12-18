@@ -337,10 +337,12 @@ function snapshot(core, o) {
     if (hits.length || rawN) recallsRaw.push([r.ts, r.k, hits, rawN]);
   }
 
-  // 说起
+  // 先只在 told_log_owner 覆盖索引上取最近的 id，限量后才回表读场合和程度。外层重排保证同毫秒的次序。
   const tellsRaw = [];
   for (const [at, k, ok, id, level] of A(db, `SELECT at, setting_key, owner_kind, owner_id, level FROM told_log
-                          WHERE owner_kind IN ('assertion','episode','intention') AND at >= ? ORDER BY at DESC, id DESC LIMIT ?`, now - TELL_DAYS * DAY, TELL_ROWS).reverse()) {
+                          WHERE id IN (SELECT id FROM told_log WHERE owner_kind IN ('assertion','episode','intention') AND at >= ?
+                                       ORDER BY at DESC, id DESC LIMIT ?)
+                          ORDER BY at DESC, id DESC`, now - TELL_DAYS * DAY, TELL_ROWS).reverse()) {
     const i = idxOf(ok, id);
     if (i != null) tellsRaw.push([at, k, i, level === 'full' ? 1 : 0]);
   }

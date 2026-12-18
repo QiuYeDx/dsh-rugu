@@ -31,6 +31,34 @@ function data(core) {
   return { sk, A, B, p1, p2, w, a1, a2, a3, e };
 }
 
+test('列表摘要按种类批读，媒体、隐藏、墓碑和缺失行沿用详情口径，详情仍查注入会话', withCore('adm-preview', (core) => {
+  const d = data(core);
+  const a = `a${d.a2}`;
+  const p = `p${d.p1}`;
+  const e = `e${d.e}`;
+  core.store.run("UPDATE percepts SET media_json = '[]' WHERE id = ?", d.p1);
+  core.store.run("INSERT INTO tombstones(kind, ref, at) VALUES ('assertion','a9999',?)", core.now());
+  const all = core.store.all.bind(core.store);
+  const sql = [];
+  core.store.all = (s, ...args) => { sql.push(s); return all(s, ...args); };
+  const refs = [a, p, e, `a${d.a3}`, 'a9999', 'a9998', 'bad', ...Array(100).fill(a)];
+  const map = core.mods.admin.previews(core, refs);
+  assert.equal(sql.length, 4);
+  assert.ok(sql.every((s) => !/injections|sources|told_log/.test(s)));
+  assert.equal(map.size, 5);
+  assert.deepEqual(map.get('a9999'), { kind: 'assertion', purged: true });
+  assert.equal(map.get(`a${d.a3}`).row.text, '小红周末去爬山');
+  assert.equal(map.get(p).row.text, '媒体摘要');
+  assert.equal(map.get(e).row.narrative, core.mods.admin.get(core, e).row.narrative);
+  assert.equal(map.get(p).row.text, core.mods.admin.get(core, p).row.text);
+  seedInjection(core, { sessionId: 'escaped', refs: [a] });
+  core.store.run("UPDATE injections SET items_json = ? WHERE session_id = 'escaped'", '[{"id":"\\u0061' + d.a2 + '"}]');
+  seedInjection(core, { sessionId: 'similar', refs: [a + '0'] });
+  const detail = core.mods.admin.get(core, a);
+  assert.deepEqual(detail.injectedIn.map((x) => x.sessionId).sort(), ['escaped', 'sess-9']);
+  assert.equal(map.get(a).row.text, detail.row.text);
+}, { mods: { intake: { seenMedia: () => ({ kind: 'image' }), mediaText: () => '媒体摘要' } } }));
+
 test('list：各类列表、筛选、分页游标；隐藏的照样列出来并标明状态', withCore('adm-list', (core) => {
   const d = data(core);
   const all = core.mods.admin.list(core, { view: 'memories' });

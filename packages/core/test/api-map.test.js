@@ -34,6 +34,8 @@ export const API_MAP = [
   ['fix', [{ triggerObsId: 'm1', speaker: ACTOR, op: 'forget', target: 'a1', evidenceQuote: 'x' }], 'encode.fix'],
   ['admin.list', [{}], 'admin.list'],
   ['admin.get', ['a1'], 'admin.get'],
+  ['admin.previews', [['a1', 'p1']], 'admin.previews'],
+  ['admin.pendingSummary', [], 'admin.pendingSummary'],
   ['admin.simulate', [{ settingId: 'S1', as: ACTOR, text: 'x' }], 'admin.simulate'],
   ['admin.review.list', [], 'admin.listReview'],
   ['admin.review.decide', [1, 'approve'], 'admin.decideReview'],

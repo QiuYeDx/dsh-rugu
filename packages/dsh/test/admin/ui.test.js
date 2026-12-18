@@ -14,6 +14,25 @@ const BASE_SRC = fs.readFileSync(new URL('../../src/admin/ui/base.js', import.me
 const UI_DIR = new URL('../../src/admin/ui/', import.meta.url);
 const MODULES = ['home', 'memory', 'pending', 'places', 'settings', 'wizard'];
 
+test('只合并正在执行的相同读取，写操作、错误、旧请求的完成都不会留下过期结果', async () => {
+  const pending = [];
+  const { R } = loadBase({ fetch: () => new Promise((resolve, reject) => pending.push({ resolve, reject })) });
+  const done = (i) => pending[i].resolve({ ok: true, json: async () => ({ ok: true, data: i, result: i }) });
+  const first = R.api.get('places');
+  assert.equal(R.api.get('places'), first);
+  const write = R.api.act('example');
+  done(1); await write;
+  const fresh = R.api.get('places');
+  done(0); await first;
+  assert.equal(R.api.get('places'), fresh);
+  done(2); assert.equal(await fresh, 2);
+  const failed = R.api.get('places');
+  pending[3].reject(new Error());
+  await assert.rejects(failed);
+  const retry = R.api.get('places');
+  done(4); assert.equal(await retry, 4);
+});
+
 /** vm 里的对象换成本 realm 的（deepStrictEqual 会比原型）。 */
 const plain = (x) => JSON.parse(JSON.stringify(x));
 /** 在 vm 里加载 base.js（不碰 DOM：加载时只定义东西），返回 Rugu。 */

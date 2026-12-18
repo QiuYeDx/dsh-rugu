@@ -349,6 +349,20 @@ export function createViews(deps) {
     return { names: entityNames(pick), pickable: pick };
   }
   const config = () => configParts(host);
+
+  // 批量读这一页要用的摘要。旧核心没有批量接口时沿用单条读取，一条坏数据不影响其他条目。
+  function previews(refs) {
+    const keys = [...new Set(refs.filter(Boolean))];
+    if (!keys.length) return new Map();
+    if (typeof pm.admin.previews === 'function') {
+      try { return pm.admin.previews(keys); } catch { /* 逐条兼容 */ }
+    }
+    const byRef = new Map();
+    for (const ref of keys) {
+      try { byRef.set(ref, pm.admin.get(ref)); } catch { /* 缺一条摘要 */ }
+    }
+    return byRef;
+  }
   /** 宿主状态：只留管理页要的数字和短状态（§13.3）。 */
   async function hostStatus() {
     const fn = hostOf('status');
@@ -373,7 +387,30 @@ export function createViews(deps) {
     });
   }
 
+  function blockedPage(q) {
+    const basis = q.basis ? oneOf(q.basis, ['guard', 'public', 'legacy', 'error', 'current'], 'basis') : 'current';
+    const blocked = pm.admin.list({ view: 'blocked', basis, ...pageOf(q) });
+    let legacy = null;
+    if (basis !== 'legacy') {
+      try {
+        const l = pm.admin.list({ view: 'blocked', basis: 'legacy', limit: 1 });
+        const total = Number(l?.total ?? l?.items?.length ?? 0);
+        if (total > 0) legacy = { total, lastAt: l.items?.[0]?.at ?? null };
+      } catch { /* 旧记录不可用 */ }
+    }
+    return { blocked, basis, legacy };
+  }
+
   const VIEWS = {
+    pendingBadge() {
+      if (typeof pm.admin.pendingSummary === 'function') {
+        const s = pm.admin.pendingSummary();
+        return { total: s.reviews + s.needToKnow };
+      }
+      const open = countOf({ view: 'needToKnow', status: 'open' });
+      const review = countOf({ view: 'review', status: 'pending' });
+      return { total: open == null || review == null ? null : open + review };
+    },
     // ── 首次设置（D128）和两张接入卡片（D127、D129）：设置模式下也能用 ─────────
     setup() { return hostOf('setup')?.status?.() ?? { needed: false }; },
     async embeddingSetup(q) { return part(() => hostOf('embeddingSetup').status({ url: typeof q?.url === 'string' ? q.url : '' }), 8000); },
@@ -547,16 +584,7 @@ export function createViews(deps) {
     // ── 分寸（D113）：被拦下的话（只写依据、不显示原文）、她在守的叮嘱（可以解除）────────────────
     discretion(q) {
       // 默认只列现在的规则拦下的（D119）：D113 以前旧规则拦下的折成一行摘要（legacy），主人点开才列
-      const basis = q.basis ? oneOf(q.basis, ['guard', 'public', 'legacy', 'error', 'current'], 'basis') : 'current';
-      const blocked = pm.admin.list({ view: 'blocked', basis, ...pageOf(q) });
-      let legacy = null;
-      if (basis !== 'legacy') {
-        try {
-          const l = pm.admin.list({ view: 'blocked', basis: 'legacy', limit: 1 });
-          const total = Number(l?.total ?? l?.items?.length ?? 0);
-          if (total > 0) legacy = { total, lastAt: l.items?.[0]?.at ?? null };
-        } catch { legacy = null; }
-      }
+      const { blocked, basis, legacy } = blockedPage(q);
       const limits = pm.admin.list({ view: 'limits', limit: 100 });
       return { blocked, basis, legacy, limits, settings: settingLabels(), names: entityNames() };
     },
@@ -568,9 +596,10 @@ export function createViews(deps) {
       const p = pm.admin.list(query);
       // 隐藏 / 忘掉的列表只有引用：给每条补上种类和开头一段文字，主人才认得出是哪条
       if (view === 'suppressed' || view === 'forgotten') {
+        const byRef = previews((p.items ?? []).map((x) => x.ref));
         p.items = (p.items ?? []).map((x) => {
           try {
-            const d = pm.admin.get(x.ref);
+            const d = byRef.get(x.ref);
             const row = d?.row ?? {};
             return { ...x, kind: d?.kind ?? null, preview: clip(row.text ?? row.narrative ?? row.title ?? row.display_name ?? null, 400) };
           } catch { return x; }
@@ -744,22 +773,22 @@ export function createViews(deps) {
       const rv = VIEWS.review({ limit: 200 });
       // 批准过、驳回过的（D190）：最近 20 条；老核心不认这个状态就没有
       const past = await part(() => pm.admin.list({ view: 'review', status: 'decided', limit: 20 }));
-      const memo = (ref) => {
-        try {
-          const d = ref ? pm.admin.get(ref) : null;
-          const row = d?.row ?? null;
-          return row ? { ref, text: clip(row.text ?? row.narrative ?? row.title ?? row.display_name ?? null, 400) } : null;
-        } catch { return null; }
-      };
       // 忘掉请求、分寸要改：那条记忆的一句话；只有你能做的操作：那条消息的原话（核心批准时也是从这条消息取文字）
-      const withMemo = (r) => {
+      const memoRef = (r) => {
         const p = r.payload ?? {};
-        if ((r.kind === 'forget_request' || r.kind === 'norm_change') && typeof p.ref === 'string') return { ...r, memo: memo(p.ref) };
-        if (r.kind === 'owner_op' && Number.isSafeInteger(p.perceptId)) return { ...r, memo: memo(`p${p.perceptId}`) };
-        return r;
+        if ((r.kind === 'forget_request' || r.kind === 'norm_change') && typeof p.ref === 'string') return p.ref;
+        if (r.kind === 'owner_op' && Number.isSafeInteger(p.perceptId)) return `p${p.perceptId}`;
+        return null;
+      };
+      const byRef = previews([...(rv.items ?? []), ...(past?.items ?? [])].map(memoRef));
+      const withMemo = (r) => {
+        const ref = memoRef(r);
+        if (ref == null) return r;
+        const row = byRef.get(ref)?.row;
+        return { ...r, memo: row ? { ref, text: clip(row.text ?? row.narrative ?? row.title ?? row.display_name ?? null, 400) } : null };
       };
       const items = (rv.items ?? []).map(withMemo);
-      const disc = await part(() => VIEWS.discretion({ limit: 50 }));
+      const disc = await part(() => blockedPage({ limit: 50 }));
       const off = tz * 60_000;
       const today = Math.floor((now() + off) / DAY) * DAY - off;
       return {
@@ -794,11 +823,11 @@ export function createViews(deps) {
       const rules = VIEWS.rules({ limit: 200 });
       const lim = await part(() => pm.admin.list({ view: 'limits', limit: 100 }));
       // 叮嘱在哪儿说的、什么时候、那件事是什么（核心的 limits 只给引用、原话、谁叮嘱的、别告诉谁）
+      const byRef = previews((lim?.items ?? []).map((x) => x.ref));
       const limits = lim?.error ? lim : {
         total: Number(lim.total ?? 0),
         items: (lim.items ?? []).map((x) => {
-          let row = null;
-          try { row = pm.admin.get(x.ref)?.row ?? null; } catch { row = null; }
+          const row = byRef.get(x.ref)?.row;
           return { ...x, settingKey: row?.settingKey ?? row?.setting_key ?? null, at: num(row?.at ?? row?.recordedAt ?? row?.recorded_at ?? row?.created_at),
             about: clip(row?.text ?? row?.narrative ?? row?.title ?? null, 400) };
         }),
