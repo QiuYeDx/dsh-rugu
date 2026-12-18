@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { makeWorld, HOUR } from './recall-world.js';
 import { opaqueFrom } from '../../src/contract/ids.js';
 import { guardMemo } from '../../src/discretion/norms.js';
-import { limitedPoints, prepareGuardBatch } from '../../src/discretion/points.js';
+import { limitedPoints, ownLimit, prepareGuardBatch, prepareGuardScan } from '../../src/discretion/points.js';
 
 const REMIND = /其中「他在学吹唢呐」，[^」]*叮嘱过别外传：「这事千万别往外说」。别的照常/;
 
@@ -72,10 +72,14 @@ test('外发批读和逐条核对得到同样的叮嘱，下一次检查立刻�
   function check(expected) {
     const memo = guardMemo();
     prepareGuardBatch(w.core, [episode, window, fact], memo);
+    const scan = guardMemo();
+    prepareGuardScan(w.core, [episode, window, fact], scan);
+    assert.deepEqual(ownLimit(w.core, window, null, scan), ownLimit(w.core, window, null, new Map()));
     for (const m of [episode, window]) {
       const plain = limitedPoints(w.core, m, new Map());
       assert.equal(plain.some((x) => x.ref === `a${fact.id}`), expected);
       assert.deepEqual(limitedPoints(w.core, m, memo), plain);
+      assert.deepEqual(limitedPoints(w.core, m, scan), plain);
     }
   }
   check(false);

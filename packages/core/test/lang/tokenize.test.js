@@ -5,6 +5,15 @@ import assert from 'node:assert/strict';
 import { createZhAnalyzer, createUnicodeAnalyzer } from '../../src/lang/index.js';
 import { ensurePerceptShard, ftsInsert, ftsSearch, normalizeToken, entityToken } from '../../src/store/fts.js';
 import { withLang, AT } from './helpers.js';
+import { scriptCounts } from '../../src/lang/text.js';
+
+test('中日韩混排、兼容字与组合符的文字计数和查询词规范化不变', () => withLang((core) => {
+  assert.deepEqual(scriptCounts('天𠀀あカ한Xñ9！🙂'), { han: 2, kana: 2, hangul: 1, otherLetters: 2, total: 7 });
+  const tokens = ['今天', 'ascii123', 'ＡＢＣ', 'ABC', 'e\u0301', '神', '𠀀', 'ent_42', 'a\n', '🙂'];
+  const stub = { state: { lang: { registry: { tokenize: () => tokens } } } };
+  const expected = [...new Set(tokens.map((s) => normalizeToken(s).replaceAll('_', '')).filter(Boolean))];
+  assert.deepEqual(core.mods.lang.queryTerms(stub, '测试'), expected);
+}));
 
 test('区分性词复用同一段文字的查询词，规范化改变文字时仍独立分词', () => withLang((core) => {
   const lang = core.mods.lang;

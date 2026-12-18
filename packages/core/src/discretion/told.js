@@ -4,7 +4,7 @@ import { parseRef, refOf, enqueueJob, completeJob } from '../store/index.js';
 import { dcfg, clip, parseJson, hkey, metric, warn, errCode, soft, softAsync, raceDeadline, newToken, TURN_TAINT_MARK, HOUR } from './util.js';
 import { matchTexts, memoryFacts, selfId, settingInfo, descriptorTraits, rightsEquivalents } from './facts.js';
 import { circleOf, presenceMembers, audienceOf, audiencePeople, recordKnowledge, firstSeen } from './knowledge.js';
-import { features, overlapScore, coverage, idfFor, sentenceVector, storedVectors, cosine } from './match.js';
+import { features, addMentions, overlapScore, coverage, idfFor, sentenceVector, storedVectors, cosine } from './match.js';
 import { expireMemoryCache } from './norms.js';
 
 const LOG_KINDS = ['aware_private', 'omit', 'pending', 'reconsider', 'hold', 'unappraised'];
@@ -209,12 +209,16 @@ export function matchSync(core, p, cands, memo) {
   // 以下候选的名字和实体只参与集合交集、覆盖率，不挑第一个命中，不需要激活排序。
   batch.unordered = true;
   const texts = cands.size >= 8 ? soft(core, 'told.texts', () => matchTexts(core, cands.values()), null) : null;
+  // 发言没有区分性词、也没提到实体时，两项交集必为空。先只算词元重合，
+  // 达标且要核对覆盖率时再认名字，仍然排除被代词替换的名字词元。
+  const termsOnly = !!texts && !uf.distinct.size && !uf.entities.size;
   for (const [ref, c] of cands) {
     const text = texts?.has(ref) ? texts.get(ref) : memoryFacts(core, c.mref, memo).text;
     if (!text) continue;
-    const mf = features(core, text, { memo, batch });
+    const mf = features(core, text, { memo, batch, termsOnly });
     const s = overlapScore(core, uf, mf, { memo });
     if (s < cfg.told.minOverlap) continue;
+    if (termsOnly && c.verdict !== 'share_vague' && s < cfg.told.minOverlap * 2) addMentions(core, String(text), mf, { memo, batch });
     const full = c.verdict !== 'share_vague' && (s >= cfg.told.minOverlap * 2 || coverage(uf, mf) >= cfg.told.fullCoverage);
     matched.push({ mref: c.mref, level: full ? 'full' : 'vague', ...(c.byContent ? { byContent: 'sync' } : {}) });
   }

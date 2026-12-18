@@ -39,11 +39,17 @@ function readNorm(core, m, memo) {
 }
 
 // explicitLimit 已单独核对过第一眼、名单、原话和后续收紧。剩下只认这条自己的 strict。
-// 窗口会继承成员的严格规范，不能跳过。场合规矩单独抬高的 strict 由 strictPlace 排除。
+// 窗口会继承成员的严格规范，必须连同成员一起检查。场合规矩单独抬高的 strict 由 strictPlace 排除。
 export function mayHaveOwnStrict(core, m, memo) {
-  if (m.kind === 'window' || !memo?.has(GUARD_READS)) return true;
-  const row = readNorm(core, m, memo);
-  return !!row && row.restriction !== 'none' && row.restriction !== 'soft';
+  if (!memo?.has(GUARD_READS)) return true;
+  const possible = (row) => !!row && row.restriction !== 'none' && row.restriction !== 'soft';
+  if (possible(readNorm(core, m, memo))) return true;
+  if (m.kind !== 'window') return false;
+  const rows = memo.get(GUARD_READS).norms;
+  return memoryFacts(core, m, memo).perceptIds.some((id) => {
+    const key = refOf('percept', id);
+    return !rows.has(key) || possible(rows.get(key));
+  });
 }
 
 /** 同一次守护里，一段经历的来源消息一起读。未命中也只查一次。 */

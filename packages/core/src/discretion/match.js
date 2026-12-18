@@ -16,6 +16,20 @@ export function features(core, text, opt = {}) {
     tokens = undefined;
     for (const w of fallbackTerms(t)) out.terms.add(w);
   }
+  if (opt.termsOnly) return out;
+  const names = addMentions(core, t, out, opt);
+  try {
+    for (const w of core.mods.lang.distinctiveTerms(core, t, { idf: opt.idf, names, exclude: opt.exclude, minIdf: opt.minIdf, tokens }) ?? []) out.distinct.add(String(w));
+  } catch {
+    for (const d of t.match(/\d{2,}/g) ?? []) out.distinct.add(d);
+    for (const n of names) out.distinct.add(n);
+  }
+  for (const x of opt.exclude ?? []) out.distinct.delete(x);
+  return out;
+}
+
+/** 按原文补齐名字和档案。只算过词元的回流候选达标后，不必重新分词。 */
+export function addMentions(core, t, out, opt) {
   let names = [];
   try {
     const matcher = core.mods.entities.nameMatcher(core);
@@ -28,14 +42,7 @@ export function features(core, text, opt = {}) {
       if (h.name) { names.push(h.name); out.names.add(String(h.name).normalize('NFKC').toLowerCase()); }
     }
   } catch { names = []; }
-  try {
-    for (const w of core.mods.lang.distinctiveTerms(core, t, { idf: opt.idf, names, exclude: opt.exclude, minIdf: opt.minIdf, tokens }) ?? []) out.distinct.add(String(w));
-  } catch {
-    for (const d of t.match(/\d{2,}/g) ?? []) out.distinct.add(d);
-    for (const n of names) out.distinct.add(n);
-  }
-  for (const x of opt.exclude ?? []) out.distinct.delete(x);
-  return out;
+  return names;
 }
 
 /** 语言模块不可用时的退路：CJK 二元组 + 其他文字的词（只用来算重合度，不做判断）。 */

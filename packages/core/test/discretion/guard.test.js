@@ -7,7 +7,7 @@ import { makeWorld } from './world.js';
 import { FakeLLM, FakeEmbedding } from '../fakes/index.js';
 import { GUARD_REPLY } from '../../src/discretion/egress.js';
 import { GUARD_READS, guardMemo } from '../../src/discretion/norms.js';
-import { limitedPoints, ownLimit, prepareGuardBatch } from '../../src/discretion/points.js';
+import { limitedPoints, ownLimit, prepareGuardBatch, prepareGuardScan, sourcesOf } from '../../src/discretion/points.js';
 import { sensitivityFact } from '../../src/discretion/stage1.js';
 import { memoryFacts, matchTexts } from '../../src/discretion/facts.js';
 
@@ -66,6 +66,71 @@ test('长会话按批取来源，保留同一原话的不同用途、第一眼�
     assert.ok(reads <= 2, '来源按种类读取');
     const texts = matchTexts(W.core, refs.map((mref) => ({ mref })));
     for (const m of refs) assert.equal(texts.get(m.kind[0] + m.id), memoryFacts(W.core, m, plain).text);
+  } finally { await W.cleanup(); }
+});
+
+test('守护的经历摘要按段合并成员、去重后倒序取 400 条，不污染完整事实', async () => {
+  const { W, dm, owner } = await scene('guard-compact');
+  try {
+    const db = W.core.store;
+    const a = W.episode({ settingKey: dm.key, title: '只有标题' });
+    const b = W.episode({ settingKey: dm.key, header: '只有小结' });
+    const empty = W.episode({ settingKey: dm.key });
+    const ps = [];
+    db.tx(() => {
+      for (let i = 0; i < 402; i++) {
+        const pid = W.percept({ settingKey: dm.key, actor: owner, text: '排练' + i });
+        ps.push(pid);
+        if (i % 2 === 0) db.run('UPDATE percepts SET episode_id = ? WHERE id = ?', a.id, pid);
+        if (i % 3 !== 0 || i % 2 === 1) db.run("INSERT INTO sources(owner_kind,owner_id,percept_id,mode,confidence,at) VALUES ('episode',?,?,'overheard',1,?)", a.id, pid, W.now());
+      }
+      db.run("INSERT INTO sources(owner_kind,owner_id,percept_id,mode,confidence,at) VALUES ('episode',?,?,'overheard',1,?)", b.id, ps[0], W.now());
+    });
+    W.assess(ps[0], { restriction: 'strict' });
+    const simple = W.assertion({ text: '普通事实' });
+    const inferred = W.assertion({ text: '推断', certainty: 'inferred', sources: [{ percept: ps[0], speaker: owner }] });
+    const memo = guardMemo();
+    const scan = prepareGuardScan(W.core, [a, b, empty, simple, inferred], memo);
+    assert.ok(scan.skip.has(W.ref(empty)) && scan.skip.has(W.ref(simple)));
+    assert.ok(!scan.skip.has(W.ref(inferred)));
+    assert.ok(scan.pointsOnly.has(W.ref(a)) && scan.pointsOnly.has(W.ref(b)));
+    assert.deepEqual(sourcesOf(W.core, a, memo).percepts, ps.slice(2).reverse());
+    assert.equal(limitedPoints(W.core, a, memo).length, 0);
+    assert.equal(limitedPoints(W.core, b, memo)[0].m.id, ps[0]);
+    assert.equal(limitedPoints(W.core, inferred, memo)[0].m.id, ps[0]);
+    for (const m of [a, b]) {
+      assert.equal(memo.has(`facts:episode:${m.id}`), false);
+      assert.deepEqual(sourcesOf(W.core, m, memo), sourcesOf(W.core, m, new Map()));
+      assert.deepEqual(memoryFacts(W.core, m, memo), memoryFacts(W.core, m, new Map()));
+    }
+  } finally { await W.cleanup(); }
+});
+
+test('整段限制和段内叮嘱分别生效，摘要读取失败仍逐条核对', async () => {
+  const { W, dm, y, owner, pal, say, reasons } = await scene('guard-projection');
+  try {
+    const text = '周末要去北边排练新曲目';
+    const episode = W.episode({ settingKey: dm.key, narrative: text });
+    W.D.writeNorm(W.core, episode, { restriction: 'strict', restrictedBy: owner });
+    const row = W.percept({ settingKey: dm.key, actor: owner, text: '下个月要去南边试音' });
+    const db = W.core.store;
+    db.run('UPDATE percepts SET episode_id = ? WHERE id = ?', episode.id, row);
+    const ledger = [W.ref(episode), ...Array.from({ length: 8 }, (_, i) => W.ref(W.assertion({ text: '普通事实' + i })))];
+    W.session('songs', y.key, { ledger });
+    W.turn('songs', [pal]);
+    const check = async (words) => reasons(await say(words, y, 'songs')).slice(0, 2);
+    assert.deepEqual(await check(text), ['guard:secret', W.ref(episode)]);
+    W.assess(row, { restriction: 'strict' });
+    assert.deepEqual(await check('下个月要去南边试音'), ['guard:secret', 'p' + row]);
+    assert.equal((await say(text, y, 'songs')).verdict, 'speak');
+    const all = db.all.bind(db);
+    let tried = false;
+    db.all = (sql, ...args) => {
+      if (sql.includes('json_group_array(id)')) { tried = true; throw Error('摘要不可用'); }
+      return all(sql, ...args);
+    };
+    assert.deepEqual(await check('下个月要去南边试音'), ['guard:secret', 'p' + row]);
+    assert.ok(tried);
   } finally { await W.cleanup(); }
 });
 

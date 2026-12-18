@@ -28,6 +28,24 @@ test('回流批读和逐条比对完全一致，保留次序、说了多少和�
   } finally { await W.cleanup(); }
 });
 
+test('发言没有名字时仍按候选的名字核对覆盖率，带名字或数字时仍比对完整特征', async () => {
+  const { W, group } = await scene('t-late-names');
+  try {
+    const all = new Map();
+    for (const text of ['阿明 周末 去公园', '他 周末 去公园', '周末 去公园', '阿明 1234', '１２３４ 5678',
+      '天气不错', '小红明天去上课', '小红 周末 去公园', '周末 去公园']) {
+      const m = W.assertion({ text });
+      all.set(W.ref(m), { mref: m, verdict: all.size % 3 === 1 ? 'share_vague' : 'share' });
+    }
+    for (const text of ['周末 去公园', '他 周末 去公园', '阿明 1234', '１２３４ 5678', '陌生词']) {
+      const p = { text, setting_key: group.key };
+      const expected = [...all].flatMap((entry) => matchSync(W.core, p, new Map([entry]), new Map()).matched);
+      if (text === '周末 去公园') assert.ok(expected.length >= 2);
+      assert.deepEqual(matchSync(W.core, p, all, new Map()).matched, expected);
+    }
+  } finally { await W.cleanup(); }
+});
+
 async function scene(name, opt = {}) {
   const W = await makeWorld({ name, llm: opt.llm });
   const owner = W.person('主人', { closeness: 1, authority: 'principal' });

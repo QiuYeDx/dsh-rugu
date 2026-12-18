@@ -311,7 +311,8 @@ export function distinctiveTerms(core, text, opt = {}) {
 
 // ── 内部 ──────────────────────────────────────────────────────────────────
 /** 分析器出的词再规范化一次；下划线去掉（用户文字切不出 ent_<id>，实体词元只能按 id 加）。 */
-const cleanToken = (t) => normalizeToken(t).replaceAll('_', '');
+// 常用汉字、半角小写字母和数字已经是规范形。兼容汉字、全角、组合符和下划线等仍走完整规范化。
+const cleanToken = (t) => typeof t === 'string' && /^[a-z0-9\u4e00-\u9fff]+$/.test(t) ? t : normalizeToken(t).replaceAll('_', '');
 const UNSEGMENTED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 function isDistinctiveShape(term) {
   if (/^\p{N}+$/u.test(term)) return false;   // 数字另算

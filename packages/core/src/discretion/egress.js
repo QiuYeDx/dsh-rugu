@@ -21,7 +21,7 @@ import { evaluate, sensitivityFact } from './stage1.js';
 import { features, overlapScore, coverage, idfFor, cosine } from './match.js';
 import { logDecision } from './told.js';
 import { GUARD_READS, guardMemo, normOf, plainQuote } from './norms.js';
-import { limitedPoints, ownLimit, prepareGuardBatch } from './points.js';
+import { limitedPoints, ownLimit, prepareGuardScan } from './points.js';
 import { glancesOf } from './glance.js';
 
 export const REVIEW_PROMPT_VERSION = 'review-3';
@@ -401,17 +401,21 @@ export async function guardUtterance(core, q) {
   };
   // 先读一批观察候选密度。候选稀疏时合并后面的批次，接近上限时不要预读过多。
   let nextBatch = 0;
+  let batchScan;
   for (let i = 0; i < refs.length; i++) {
     if (cands.length >= scan) break;
     if (i === nextBatch) {
       const size = i > 0 && cands.length * 2 < scan ? 1280 : 512;
       nextBatch = Math.min(refs.length, i + size);
-      if (nextBatch - i >= 8) soft(core, 'guard.batch', () => prepareGuardBatch(core, refs.slice(i, nextBatch), memo), null);
+      batchScan = nextBatch - i >= 8 ? soft(core, 'guard.batch', () => prepareGuardScan(core, refs.slice(i, nextBatch), memo), null) : null;
     }
     const m = refs[i];
-    const f = memoryFacts(core, m, memo);
-    if (!f?.exists || !f.text) continue;
-    const p = f.percept ?? null;
+    const key = refOf(m.kind, m.id);
+    if (batchScan?.skip.has(key)) continue;
+    const pointsOnly = batchScan?.pointsOnly.has(key);
+    const f = pointsOnly ? null : memoryFacts(core, m, memo);
+    if (!pointsOnly && (!f?.exists || !f.text)) continue;
+    const p = f?.percept ?? null;
     const g = m.kind === 'percept' ? glances.get(m.id) ?? null : null;
     // 一段经历、一段聊天里只有其中几点被叮嘱过的（D186）：守的是那几点，比对的是那几点的文字，聊这段经历别的部分不拦
     const points = limitedPoints(core, m, memo);
@@ -420,6 +424,7 @@ export async function guardUtterance(core, q) {
       if (!pt.quote && pt.deny.length && !incomplete && !denyReaches(core, pt.deny, people, me, memo)) continue;
       add(pt.m, memoryFacts(core, pt.m, memo).percept ?? null, 'secret', pt.by, pt.text);
     }
+    if (pointsOnly) continue;
     const lim = points.length ? null : ownLimit(core, m, g, memo);
     if (lim) {
       // 只点了名不让谁知道的（名单，没有原话）：只有这里有被点名的人（或他的关系人）、或者这里的人看不全时才算往外说

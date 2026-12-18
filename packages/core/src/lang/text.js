@@ -135,13 +135,12 @@ export class DictMatcher {
  */
 export function scriptCounts(text) {
   const c = { han: 0, kana: 0, hangul: 0, otherLetters: 0, total: 0 };
-  for (const m of String(text ?? '').matchAll(/\p{Script=Han}|[\p{Script=Hiragana}\p{Script=Katakana}]|\p{Script=Hangul}|\p{L}/gu)) {
-    const ch = m[0];
-    c.total += 1;
+  for (const ch of String(text ?? '')) {
     if (HAN_RE.test(ch)) c.han += 1;
     else if (/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(ch)) c.kana += 1;
     else if (/\p{Script=Hangul}/u.test(ch)) c.hangul += 1;
-    else c.otherLetters += 1;
+    else if (/\p{L}/u.test(ch)) c.otherLetters += 1;
   }
+  c.total = c.han + c.kana + c.hangul + c.otherLetters;
   return c;
 }
