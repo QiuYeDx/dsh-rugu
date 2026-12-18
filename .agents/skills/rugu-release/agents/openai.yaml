@@ -1,0 +1,4 @@
+interface:
+  display_name: "如故发版"
+  short_description: "核对如故封版条件，验证核心包与插件包，按顺序发布并复核安装"
+  default_prompt: "使用 $rugu-release 检查如故本次发版准备，按本次授权范围执行并报告验证结果。"

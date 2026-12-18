@@ -24,6 +24,8 @@
 
 ## 检查
 
+- 准备发版、核对发布条件或续发时，先读项目技能 [rugu-release](.agents/skills/rugu-release/SKILL.md)。只做发布检查时不改远端状态。
+
 - Node ≥ 22.16。全量测试 `node scripts/run-tests.mjs`；结构检查 `node scripts/check-boundaries.mjs`；签名 `node scripts/gen-signatures.mjs --check`。三样都绿才提交。
 
 ## 不要做的
