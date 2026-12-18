@@ -161,6 +161,9 @@ test('名字匹配器：一次扫描只批量读一次激活，同名的按激�
         const opt = { at: T0 + 5 * DAY };
         assert.deepEqual(m.mentions(text, opt, batch), m.scan(text, opt).map(({ name, entityId }) => ({ name, entityId })));
         assert.deepEqual(new Set(m.mentions(text, opt, { unordered: true })), new Set(m.mentions(text, opt, batch)));
+        const names = m.mentions(text, opt, { many: true, nameOrderOnly: true });
+        assert.deepEqual(names.map((r) => r.name), m.scan(text, opt).map((r) => r.name));
+        assert.deepEqual(new Set(names), new Set(m.mentions(text, opt, batch)));
       }
       const n0 = rec.activationBatches;
       const hits = m.scan('阿明和老王', { at: T0 + 5 * DAY });

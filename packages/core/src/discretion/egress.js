@@ -16,11 +16,11 @@ import {
   TURN_TAINT_MARK, HOUR, DAY,
 } from './util.js';
 import { selfId, isIndividual, actorEntity, settingInfo, settingChain, memoryFacts, displayName, rightsEquivalents, relatedEntities } from './facts.js';
-import { audienceOf, unknownAudience, audiencePeople, managerOnly, circleOf, newKnowers } from './knowledge.js';
+import { audienceOf, unknownAudience, audiencePeople, managerOnly, circleOf, audienceCovered } from './knowledge.js';
 import { evaluate, sensitivityFact } from './stage1.js';
 import { features, overlapScore, coverage, idfFor, cosine } from './match.js';
 import { logDecision } from './told.js';
-import { guardMemo, normOf, plainQuote } from './norms.js';
+import { GUARD_READS, guardMemo, normOf, plainQuote } from './norms.js';
 import { limitedPoints, ownLimit, prepareGuardBatch } from './points.js';
 import { glancesOf } from './glance.js';
 
@@ -370,6 +370,8 @@ export async function guardUtterance(core, q) {
   const answered = answeredPeople(core, q, memo);
   const me = selfId(core, memo);
   const glances = glancesOf(core, refs.filter((m) => m.kind === 'percept').map((m) => m.id));
+  const cache = memo.get(GUARD_READS).glances;
+  for (const [id, g] of glances) cache.set(id, g);
   const relaySens = cfg.thresholds?.notTellerShareMaxSensitivity ?? 0.5;
   const people = aud.known ? new Set(audiencePeople(core, aud, memo)) : new Set();
   const incomplete = !aud.known || !!aud.unknownObservers || aud.completeness !== 'exact';
@@ -381,7 +383,7 @@ export async function guardUtterance(core, q) {
     if (answered.only(by)) { metric(core, 'egress.guard.skipped.answered'); return; }
     // 目标受众本来就都知道（目标 ⊆ 原受众）：不是往外说
     if (p && p.setting_key === q.targetKey) return;
-    if (aud.known && newKnowers(core, circleOf(core, cm, memo), aud, memo).empty) return;
+    if (aud.known && audienceCovered(core, circleOf(core, cm, memo), aud, memo)) return;
     seen.add(ref);
     cands.push({ m: cm, ref, kind, by, text: String(text) });
   };
@@ -393,14 +395,18 @@ export async function guardUtterance(core, q) {
     if ((n.originExposure?.exposureRank ?? 3) > 0) return false;
     // G2 只守不平常的私话（评审：「我下周三要去杭州出差」这种平常话原样转一句，挡下来就是误拦）：敏感度（D135：规范的和第一眼的取大，
     // stage1.sensitivityFact）≥ notTellerShareMaxSensitivity，或者这一轮带污点（转来的、网页、子代理读进来的内容可能在套话）。都读不到的平常话不守
+    if (q.tainted) return true;
     const sens = sensitivityFact(core, pm, memo).value;
-    return !!q.tainted || (sens != null && sens >= relaySens);
+    return sens != null && sens >= relaySens;
   };
-  const batchSize = 192;
+  // 先读一批观察候选密度。候选稀疏时合并后面的批次，接近上限时不要预读过多。
+  let nextBatch = 0;
   for (let i = 0; i < refs.length; i++) {
     if (cands.length >= scan) break;
-    if (i % batchSize === 0 && refs.length - i >= 8) {
-      soft(core, 'guard.batch', () => prepareGuardBatch(core, refs.slice(i, i + batchSize), memo), null);
+    if (i === nextBatch) {
+      const size = i > 0 && cands.length * 2 < scan ? 1280 : 512;
+      nextBatch = Math.min(refs.length, i + size);
+      if (nextBatch - i >= 8) soft(core, 'guard.batch', () => prepareGuardBatch(core, refs.slice(i, nextBatch), memo), null);
     }
     const m = refs[i];
     const f = memoryFacts(core, m, memo);
@@ -435,7 +441,8 @@ export async function guardUtterance(core, q) {
   if (Array.isArray(q.trace)) q.trace.push({ candidates: cands.length, g1: cands.filter((c) => c.kind === 'secret').length, g2: cands.filter((c) => c.kind === 'relay').length });
   if (!cands.length) { metric(core, 'egress.candidates.empty'); return { verdict: 'speak', reasons: [] }; }
   const idf = await idfFor(core, [q.text, ...cands.map((c) => c.text)], ecfg.prescreenMs);
-  const batch = {};
+  // 比对只用名字的先后次序，同一位置同一字面的多个档案仍全部保留。
+  const batch = { nameOrderOnly: true, many: cands.length >= 32 };
   const uf = features(core, q.text, { idf, settingKey: q.targetKey, memo, batch });
   const minOverlap = Math.max(1, Math.floor(ecfg.minOverlap ?? 2));
   const relayMin = Math.max(1, Math.floor(ecfg.relayMinTerms ?? 4));

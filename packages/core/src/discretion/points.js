@@ -6,8 +6,8 @@
 //   - 只读、同步、零 LLM；一次判定里用 memo 缓存。
 import { parseRef, refOf } from '../store/index.js';
 import { clip, soft } from './util.js';
-import { loadFacts, loadPointPercepts, memoryFacts, selfId } from './facts.js';
-import { GUARD_READS, loadPointNorms, normOf, explicitLimit, plainQuote } from './norms.js';
+import { loadFacts, loadGuardActors, loadPointPercepts, memoryFacts, selfId } from './facts.js';
+import { GUARD_READS, loadPointNorms, mayHaveOwnStrict, normOf, explicitLimit, plainQuote } from './norms.js';
 import { glancesOf } from './glance.js';
 import { loadKnowledge } from './knowledge.js';
 
@@ -29,7 +29,7 @@ export function prepareGuardBatch(core, refs, memo) {
     loadPointNorms(core, ids, memo, kind);
   };
   for (const m of refs) {
-    if (!['assertion', 'episode', 'window', 'percept'].includes(m.kind)) continue;
+    if (!['assertion', 'episode', 'window', 'percept', 'entity', 'impression'].includes(m.kind)) continue;
     if (!groups.has(m.kind)) groups.set(m.kind, []);
     groups.get(m.kind).push(m.id);
   }
@@ -46,6 +46,14 @@ export function prepareGuardBatch(core, refs, memo) {
   }
 
   const parts = [];
+  const rawIds = new Set(groups.get('percept') ?? []);
+  const own = (kind) => (groups.get(kind) ?? []).filter((id) => {
+    const r = guard.norms.get(refOf(kind, id));
+    return r && (r.restriction !== 'none' || r.allow_json != null || r.deny_json != null);
+  });
+  const ownEpisodes = own('episode');
+  loadKnowledge(core, 'episode', ownEpisodes, memo);
+  const ownAssertions = own('assertion');
   for (const m of refs) {
     if (!isWhole(core, m, memo)) continue;
     const { percepts, facts } = sourcesOf(core, m, memo);
@@ -61,7 +69,7 @@ export function prepareGuardBatch(core, refs, memo) {
     for (const r of rows) parts[r.part].rows.push(r);
     const assertions = [...new Set(rows.map((r) => r.id))];
     load('assertion', assertions);
-    loadKnowledge(core, 'assertion', assertions, memo);
+    loadKnowledge(core, 'assertion', [...assertions, ...ownAssertions], memo);
     const ids = [...new Set(parts.flatMap((x) => x.percepts))];
     // 只筛「段里哪句原话有自己的叮嘱」。ownLimit 对感知只可能来自第一眼、限制或名单。
     // 仅由场合规矩变严的原话在 ownLimit 里本来就被 strictPlace 排除。
@@ -74,19 +82,29 @@ export function prepareGuardBatch(core, refs, memo) {
       arg, arg).map((r) => r.id));
     const need = new Set(possible);
     for (const id of groups.get('window') ?? []) {
-      for (const pid of memoryFacts(core, { kind: 'window', id }, memo).perceptIds) need.add(pid);
+      for (const pid of memoryFacts(core, { kind: 'window', id }, memo).perceptIds) {
+        need.add(pid);
+        rawIds.add(pid);
+      }
     }
     load('percept', [...need]);
     const missing = [...possible].filter((id) => !guard.glances.has(id));
     const gs = glancesOf(core, missing, { strict: true });
     for (const id of missing) guard.glances.set(id, gs.get(id) ?? null);
     for (const part of parts) guard.points.set(part.key, { rows: part.rows, ids: part.percepts.filter((id) => possible.has(id)) });
+  } else loadKnowledge(core, 'assertion', ownAssertions, memo);
+  const actors = [];
+  for (const id of rawIds) {
+    const p = memoryFacts(core, { kind: 'percept', id }, memo).percept;
+    if (p && !p.actor_self && p.actor_entity_id != null) actors.push(p.actor_entity_id);
   }
+  loadGuardActors(core, actors, memo);
   const src = new Set();
-  for (const id of [...(groups.get('assertion') ?? []), ...parts.flatMap((x) => x.rows.map((r) => r.id))]) {
+  // 只有要合并派生规范的条目才预取来源评估状态。其余需要时仍由 hasUnassessedSource 查库。
+  for (const id of [...ownAssertions, ...parts.flatMap((x) => x.rows.map((r) => r.id))]) {
     for (const pid of memoryFacts(core, { kind: 'assertion', id }, memo).perceptIds.slice(0, 500)) src.add(pid);
   }
-  for (const id of episodes ?? []) {
+  for (const id of ownEpisodes) {
     for (const pid of memoryFacts(core, { kind: 'episode', id }, memo).perceptIds.slice(0, 500)) src.add(pid);
   }
   const missing = [...src].filter((id) => !guard.assessed.has(id));
@@ -113,6 +131,7 @@ export const strictPlace = (norm) => (norm?.settingRules ?? []).some((r) => r.re
 export function ownLimit(core, m, g, memo) {
   const lim = explicitLimit(core, m, g, memo);
   if (lim) return lim;
+  if (!mayHaveOwnStrict(core, m, memo)) return null;
   const n = normOf(core, m, memo);
   if (n.restriction !== 'strict' || strictPlace(n)) return null;
   return { kind: 'strict', quote: null, by: n.restrictedBy ?? null, deny: n.deny ?? [], source: 'norm' };
@@ -144,8 +163,8 @@ export function sourcesOf(core, m, memo) {
   };
   if (m.kind === 'episode') addEpisodes([m.id]);
   else if (m.kind === 'impression') {
-    const row = core.store.get('SELECT evidence_ids_json AS ev FROM entity_impressions WHERE id = ?', m.id);
-    addRefs(soft(core, 'points.evidence', () => JSON.parse(row?.ev ?? '[]'), []));
+    const ev = memo?.get(`evidence:impression:${m.id}`) ?? core.store.get('SELECT evidence_ids_json AS ev FROM entity_impressions WHERE id = ?', m.id)?.ev;
+    addRefs(soft(core, 'points.evidence', () => JSON.parse(ev ?? '[]'), []));
   } else if (m.kind === 'storyline' || m.kind === 'community') {
     addRefs(soft(core, 'consolidate.topicEvidence', () => core.mods.consolidate.topicEvidence(core, m), []) ?? []);
   } else for (const id of (memoryFacts(core, m, memo).perceptIds ?? []).slice(0, PERCEPTS_MAX)) percepts.add(id);

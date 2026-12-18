@@ -203,7 +203,7 @@ function expireSubjectCache(core, mref, settingKey, memo) {
  */
 export function matchSync(core, p, cands, memo) {
   const cfg = dcfg(core);
-  const batch = {};
+  const batch = { many: cands.size >= 32 };
   const uf = features(core, p.text, { settingKey: p.setting_key, memo, batch });
   const matched = [];
   // 以下候选的名字和实体只参与集合交集、覆盖率，不挑第一个命中，不需要激活排序。

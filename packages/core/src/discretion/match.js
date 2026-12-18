@@ -8,7 +8,12 @@ export function features(core, text, opt = {}) {
   const t = String(text ?? '');
   const out = { terms: new Set(), distinct: new Set(), entities: new Set(), names: new Set() };
   if (!t.trim()) return out;
-  try { for (const w of core.mods.lang.queryTerms(core, t) ?? []) out.terms.add(String(w)); } catch {
+  let tokens;
+  try {
+    tokens = core.mods.lang.queryTerms(core, t);
+    for (const w of tokens ?? []) out.terms.add(String(w));
+  } catch {
+    tokens = undefined;
     for (const w of fallbackTerms(t)) out.terms.add(w);
   }
   let names = [];
@@ -24,7 +29,7 @@ export function features(core, text, opt = {}) {
     }
   } catch { names = []; }
   try {
-    for (const w of core.mods.lang.distinctiveTerms(core, t, { idf: opt.idf, names, exclude: opt.exclude, minIdf: opt.minIdf }) ?? []) out.distinct.add(String(w));
+    for (const w of core.mods.lang.distinctiveTerms(core, t, { idf: opt.idf, names, exclude: opt.exclude, minIdf: opt.minIdf, tokens }) ?? []) out.distinct.add(String(w));
   } catch {
     for (const d of t.match(/\d{2,}/g) ?? []) out.distinct.add(d);
     for (const n of names) out.distinct.add(n);

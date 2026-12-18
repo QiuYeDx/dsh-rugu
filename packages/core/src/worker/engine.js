@@ -478,10 +478,16 @@ export class Engine {
           this.main.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS temp."${v}" USING fts5vocab(main, '${t}', 'row')`);
           this.vocab.add(v);
         }
-        // 每张分表一次。保留 term 的等值约束，让 fts5vocab 按词查，未命中的仍计零。
+        // 大量词逐个定位比顺序读短词表慢。用 FTS 的索引块条目估算规模，探测最多 1025 条。
+        // 一元 + 只让 SQLite 不把 IN 下推成逐词查找。仍精确比较同一批词，不改统计口径。
         let rows;
         if (batch) {
-          try { rows = this.main.all(`SELECT term, doc FROM temp."${v}" WHERE term IN (SELECT value FROM json_each(?))`, batch); }
+          let scan = false;
+          if (norm.length >= 256) {
+            const bound = Math.min(1024, Math.floor(norm.length / 2));
+            try { scan = !this.main.get(`SELECT 1 FROM "${t}_idx" LIMIT 1 OFFSET ?`, bound); } catch { /* 估计不了时按词查 */ }
+          }
+          try { rows = this.main.all(`SELECT term, doc FROM temp."${v}" WHERE ${scan ? '+' : ''}term IN (SELECT value FROM json_each(?))`, batch); }
           catch { /* 旧的查询句柄或批读失败时逐词查 */ }
         }
         if (rows) {

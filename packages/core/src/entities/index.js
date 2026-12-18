@@ -295,8 +295,18 @@ function scanText(core, built, text, opt, batch) {
     && !nameHits.some((n) => n.start <= h.start && n.end >= h.end && n.end - n.start > h.end - h.start));
   // 外发与回流一次同步扫描中的多段文字共用在用档案。
   // batch 由调用者当场创建，不保存在 matcher 上，不跨 await 或写入。
+  if (batch?.many && !batch.live) {
+    batch.live = new Map();
+    try {
+      // 只读 id，小库一次读齐。超过上限时未知 id 必须按原来的方式单独确认。
+      const rows = core.store.all("SELECT id FROM entities WHERE status <> 'retracted' LIMIT 513");
+      for (const r of rows) batch.live.set(r.id, true);
+      batch.complete = rows.length < 513;
+    } catch { /* 预读失败仍逐个确认 */ }
+  }
   const liveCache = batch ? (batch.live ??= new Map()) : new Map();
   const live = (id) => {
+    if (batch?.complete) return liveCache.has(id);
     if (!liveCache.has(id)) liveCache.set(id, core.store.get("SELECT 1 AS x FROM entities WHERE id = ? AND status <> 'retracted'", id) != null);
     return liveCache.get(id);
   };
@@ -346,7 +356,8 @@ function scanText(core, built, text, opt, batch) {
   if (batch) {
     const rows = [...out.values()];
     if (batch.unordered) return rows;
-    if (new Set(rows.map((r) => r.start)).size === rows.length) return rows.sort((a, b) => a.start - b.start);
+    rows.sort((a, b) => a.start - b.start);
+    if (rows.every((r, i) => !i || rows[i - 1].start !== r.start || (batch.nameOrderOnly && rows[i - 1].name === r.name))) return rows;
   }
   const W = activationWeights(core, [...new Set([...out.values()].map((r) => r.entityId))], at, M);
   const hits = [...out.values()].map(({ raw, ...r }) => ({ ...r, score: Math.round(raw * W.get(r.entityId) * 1000) / 1000 }));
@@ -596,11 +607,12 @@ export function bondOf(core, entityId) {
  * 她自己返回 false（这两处都只关心「她以外的具体的人」）；不认识的种类、查不到的 id 按「是」算（宁严）。
  * @param {import('../core-types.js').CoreContext} core
  * @param {number} entityId
+ * @param {{id:number, individual:number, is_self:number, authority:string}} [row] 同步批读的同一条档案
  * @returns {boolean}
  */
-export function isIndividual(core, entityId) {
+export function isIndividual(core, entityId, row) {
   if (!Number.isInteger(entityId) || entityId <= 0) return false;
-  const r = core.store.get('SELECT individual, is_self, authority FROM entities WHERE id = ?', entityId);
+  const r = row?.id === entityId ? row : core.store.get('SELECT individual, is_self, authority FROM entities WHERE id = ?', entityId);
   if (!r) return true;
   if (r.is_self) return false;
   if (r.authority !== 'none') return true;

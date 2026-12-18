@@ -6,6 +6,16 @@ import { createZhAnalyzer, createUnicodeAnalyzer } from '../../src/lang/index.js
 import { ensurePerceptShard, ftsInsert, ftsSearch, normalizeToken, entityToken } from '../../src/store/fts.js';
 import { withLang, AT } from './helpers.js';
 
+test('区分性词复用同一段文字的查询词，规范化改变文字时仍独立分词', () => withLang((core) => {
+  const lang = core.mods.lang;
+  const text = 'luna 42 quartz ruby';
+  const opt = { names: ['luna'], idf: () => 12, exclude: ['ruby'] };
+  const expected = lang.distinctiveTerms(core, text, opt);
+  assert.deepEqual(expected, ['42', 'luna', 'quartz']);
+  assert.deepEqual(lang.distinctiveTerms(core, text, { ...opt, tokens: lang.queryTerms(core, text) }), expected);
+  assert.deepEqual(lang.distinctiveTerms(core, 'ｌｕｎａ 42 quartz ruby', { ...opt, tokens: [] }), expected);
+}));
+
 test('zh（没有 jieba）：中文二元组 + 单字 + 字母数字词，字母数字交界处再切开', async () => {
   const zh = await createZhAnalyzer({ jieba: false });
   assert.equal(zh.jieba, false);

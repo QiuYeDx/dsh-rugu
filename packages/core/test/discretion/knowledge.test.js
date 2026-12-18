@@ -2,6 +2,42 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeWorld } from './world.js';
+import { audienceCovered, newKnowers } from '../../src/discretion/knowledge.js';
+import { guardMemo } from '../../src/discretion/norms.js';
+
+test('外发只问是否全员知情，与完整受众判断一致，名单不全不能放行', async () => {
+  const W = await makeWorld({ name: 'k-covered' });
+  try {
+    const a = W.person('甲'), b = W.person('乙'), other = W.person('别名');
+    W.link(a, other);
+    const group = W.setting('书会', 'group');
+    const elsewhere = W.setting('社团', 'group');
+    const child = W.setting('讨论串', 'group', { parentKey: group.key });
+    const at = W.now();
+    W.presence(group.key, [W.me, a], at, 'exact');
+    W.presence(elsewhere.key, [W.me, b], at, 'exact');
+    W.clock.advance(1000);
+    W.presence(group.key, [W.me, a, b], W.now(), 'exact');
+    for (const key of [group.key, child.key, elsewhere.key]) {
+      const base = W.D.audienceOf(W.core, key, W.now());
+      for (const target of [base, { ...base, members: [a, b], completeness: 'exact', unknownObservers: false },
+        { ...base, members: [a, b], completeness: 'exact', unknownObservers: true }]) {
+        for (const ids of [[], [a], [a, b], [other, b]]) for (const settings of [[], [[group.key, at]], [[elsewhere.key, at]], [[group.key, W.now()]]]) {
+          const circle = { entities: new Set(ids), settings: new Map(settings) };
+          const expected = newKnowers(W.core, circle, target, new Map()).empty;
+          assert.equal(audienceCovered(W.core, circle, target, guardMemo()), expected);
+        }
+      }
+    }
+    const target = W.D.audienceOf(W.core, elsewhere.key, W.now());
+    const db = W.core.store;
+    const all = db.all.bind(db);
+    let lookups = 0;
+    db.all = (sql, ...args) => { if (sql.includes('DISTINCT actor_entity_id')) lookups++; return all(sql, ...args); };
+    assert.equal(audienceCovered(W.core, { entities: new Set([a,b]), settings: new Map([[group.key, at]]) }, target, guardMemo()), false);
+    assert.equal(lookups, 0);
+  } finally { await W.cleanup(); }
+});
 
 test('recordPresence：同样的名单复用上一行；名单、完整程度、旁观者任一变了就新建', async () => {
   const W = await makeWorld({ name: 'k-presence' });

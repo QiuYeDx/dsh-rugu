@@ -265,7 +265,7 @@ export function placeRef(core, text, opt) {
  * @param {import('../core-types.js').CoreContext} core
  * @param {string} text
  * @param {{lang?: string, idf?: (term: string) => (number|{idf: number, docs?: number}|undefined), minIdf?: number, names?: string[],
- *          exclude?: Iterable<string>}} [opt]
+ *          exclude?: Iterable<string>, tokens?: string[]}} [opt] tokens 只用于同一次同步比对，必须是对原文刚做的 queryTerms。
  * @returns {string[]}
  */
 export function distinctiveTerms(core, text, opt = {}) {
@@ -280,7 +280,8 @@ export function distinctiveTerms(core, text, opt = {}) {
   for (const m of src.matchAll(/\p{Nd}{2,}/gu)) push(cleanToken(m[0]));
 
   // 同步的发言比对通常只有数字和中文名。只有按整词核对字母名、查 IDF 时才需要分词。
-  let tokens;
+  // 规范化改变了输入、替换过分词器或指定了语言时，沿用原有的独立分词。
+  let tokens = src === text && opt.lang == null && core.mods?.lang?.queryTerms === queryTerms && Array.isArray(opt.tokens) ? opt.tokens : undefined;
   const terms = () => (tokens ??= queryTerms(core, src, { lang: opt.lang }));
   if (Array.isArray(opt.names) && opt.names.length) {
     const flat = normalizeToken(src);

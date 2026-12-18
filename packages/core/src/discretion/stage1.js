@@ -9,7 +9,7 @@ import {
   identityEvidenceLinks, memorySides, seenOnSide, repliedToTrigger,
 } from './facts.js';
 import { circleOf, newKnowers, managerOnly, audiencePeople, firstSeen, unionCircles, strictTarget } from './knowledge.js';
-import { normOf } from './norms.js';
+import { GUARD_READS, normOf } from './norms.js';
 import { glancesOf } from './glance.js';
 import { limitedPoints, isWhole, strictPlace } from './points.js';
 import { ownerVerdict } from './owner-rules.js';
@@ -63,8 +63,14 @@ export function sensitivityFact(core, m, memo) {
   let glance = null;
   const ids = sourcePercepts(core, m, memoryFacts(core, m, memo), memo);
   if (ids.length) {
-    const gs = soft(core, 'stage1.glance', () => glancesOf(core, ids), new Map()) ?? new Map();
-    for (const g of gs.values()) if (g?.state === 'done' && Number.isFinite(g.sens) && (glance == null || g.sens > glance)) glance = g.sens;
+    const cache = memo?.get(GUARD_READS)?.glances;
+    const gs = cache && ids.every((id) => cache.has(id)) ? cache
+      : soft(core, 'stage1.glance', () => glancesOf(core, ids), new Map()) ?? new Map();
+    // 守护的缓存里还有别的记忆，敏感度只取当前这条自己的来源。
+    for (const id of ids) {
+      const g = gs.get(id);
+      if (g?.state === 'done' && Number.isFinite(g.sens) && (glance == null || g.sens > glance)) glance = g.sens;
+    }
   }
   const value = base == null ? glance : glance == null ? base : Math.max(base, glance);
   const out = { value, byGlance: glance != null && (base == null || glance > base) };

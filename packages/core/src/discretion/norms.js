@@ -38,6 +38,14 @@ function readNorm(core, m, memo) {
   return rows.get(k);
 }
 
+// explicitLimit 已单独核对过第一眼、名单、原话和后续收紧。剩下只认这条自己的 strict。
+// 窗口会继承成员的严格规范，不能跳过。场合规矩单独抬高的 strict 由 strictPlace 排除。
+export function mayHaveOwnStrict(core, m, memo) {
+  if (m.kind === 'window' || !memo?.has(GUARD_READS)) return true;
+  const row = readNorm(core, m, memo);
+  return !!row && row.restriction !== 'none' && row.restriction !== 'soft';
+}
+
 /** 同一次守护里，一段经历的来源消息一起读。未命中也只查一次。 */
 export function loadPointNorms(core, ids, memo, kind = 'percept') {
   const rows = memo.get(GUARD_READS).norms;
@@ -799,6 +807,8 @@ function readExplicitLimit(core, m, g, memo) {
   }
   const row = readNorm(core, m, memo);
   if (!row) return null;
+  // 第一眼已核对。以下四种情况都要求规范有限制或名单，普通行不必再解析历史 JSON。
+  if (row.restriction === 'none' && row.allow_json == null && row.deny_json == null) return null;
   const n = rowToNorm(row);
   const deny = n.deny ?? [];
   // (b) 规范里的叮嘱原话真在来源原文里，说那句原文的不是她
@@ -806,7 +816,9 @@ function readExplicitLimit(core, m, g, memo) {
     const q = plainQuote(n.restrictionQuote);
     const ids = [...new Set([...(f.perceptIds ?? []), ...(p ? [p.id] : [])])].filter((x) => Number.isSafeInteger(x)).slice(0, 50);
     if (ids.length) {
-      for (const r of core.store.all(`SELECT id, actor_self, actor_entity_id, text FROM percepts WHERE id IN (${ids.map(() => '?').join(',')})`, ...ids)) {
+      const rows = p && ids.length === 1 && ids[0] === p.id ? [p]
+        : core.store.all(`SELECT id, actor_self, actor_entity_id, text FROM percepts WHERE id IN (${ids.map(() => '?').join(',')})`, ...ids);
+      for (const r of rows) {
         if (r.actor_self || r.text == null) continue;
         if (plainQuote(r.text).includes(q)) {
           return { kind: n.restriction === 'strict' ? 'strict' : 'soft', quote: clip(n.restrictionQuote, 80), by: n.restrictedBy ?? r.actor_entity_id ?? null, deny, source: 'quote' };

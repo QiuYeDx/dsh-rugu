@@ -422,14 +422,8 @@ function settingKnowers(core, key, since, memo) {
   return s;
 }
 
-/**
- * 新知情者 N = 知情圈(目标) − 已知圈(这条记忆)（§9.3.1）。
- * 已知判断走权利层：同一个人的另一个经确认的身份也算知道（§5.2「计算谁已经知道」）。
- * @returns {{people: number[], unknown: number[], unknownRemainder: boolean, empty: boolean, count: number,
- *            sameSetting: {settingKey: string, since: number, reachGrew: boolean}|null, lateMembers: number[], knownCount: number}}
- */
-export function newKnowers(core, circle, a, memo) {
-  const people = audiencePeople(core, a, memo);
+// 先判场合级覆盖。旧快照、祖先场合和可见范围增长必须与完整的新知情者计算一致。
+function audienceScope(core, circle, a, memo) {
   const chain = a.known ? settingChain(core, a.settingKey, memo) : [];
   let same = null;
   for (const key of chain) {
@@ -444,6 +438,31 @@ export function newKnowers(core, circle, a, memo) {
     const nowD = settingInfo(core, a.settingKey, memo)?.snapshot?.descriptor;
     same.reachGrew = !then || !nowD ? true : (() => { try { return reachGrew(then, nowD); } catch { return true; } })();
   }
+  const coveredAsWhole = !!(same && !same.reachGrew);
+  const unknownRemainder = !coveredAsWhole && (!a.known || a.completeness !== 'exact' || a.unknownObservers || !a.members);
+  return { same, unknownRemainder };
+}
+
+/** 外发守护只需要 newKnowers(...).empty。还有不明听众时必不为空，不能据此放行。 */
+export function audienceCovered(core, circle, a, memo) {
+  const scope = audienceScope(core, circle, a, memo);
+  if (scope.unknownRemainder) return false;
+  const people = audiencePeople(core, a, memo);
+  if (people.every((id) => circle.entities.has(id))) return true;
+  return expandKnowers(core, circle, a, memo, scope, people).empty;
+}
+
+/**
+ * 新知情者 N = 知情圈(目标) − 已知圈(这条记忆)（§9.3.1）。
+ * 已知判断走权利层：同一个人的另一个经确认的身份也算知道（§5.2「计算谁已经知道」）。
+ * @returns {{people: number[], unknown: number[], unknownRemainder: boolean, empty: boolean, count: number,
+ *            sameSetting: {settingKey: string, since: number, reachGrew: boolean}|null, lateMembers: number[], knownCount: number}}
+ */
+export function newKnowers(core, circle, a, memo) {
+  return expandKnowers(core, circle, a, memo, audienceScope(core, circle, a, memo), audiencePeople(core, a, memo));
+}
+
+function expandKnowers(core, circle, a, memo, { same, unknownRemainder }, people) {
   const known = new Set(circle.entities);
   for (const [key, since] of circle.settings) {
     if (same && key === same.settingKey && !same.reachGrew) continue;
@@ -461,8 +480,6 @@ export function newKnowers(core, circle, a, memo) {
     }
     unknown.push(p);
   }
-  const coveredAsWhole = !!(same && !same.reachGrew);
-  const unknownRemainder = !coveredAsWhole && (!a.known || a.completeness !== 'exact' || a.unknownObservers || !a.members);
   const knownCount = people.length - unknown.length - lateMembers.length;
   let count = unknown.length + lateMembers.length;
   if (unknownRemainder) count = typeof a.size === 'number' ? Math.max(count + 1, a.size - 1 - knownCount) : Infinity;

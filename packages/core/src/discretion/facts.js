@@ -52,6 +52,19 @@ export function isIndividual(core, id, memo) {
   });
 }
 
+// 只在守护的本次同步筛选里用。档案是否算个人仍由 entities 判定；预读失败沿用单人查询。
+export function loadGuardActors(core, ids, memo) {
+  const need = [...new Set(ids)].filter((id) => Number.isSafeInteger(id) && id > 0 && !memo.has(`ind:${id}`));
+  if (need.length < 2) return;
+  const rows = core.store.all('SELECT id, individual, is_self, authority FROM entities WHERE id IN (SELECT value FROM json_each(?))', JSON.stringify(need));
+  for (const r of rows) {
+    const individual = !r.is_self && !!core.mods.entities.isIndividual(core, r.id, r);
+    memo.set(`ind:${r.id}`, individual);
+  }
+  // 只复用直接的权利关系，不做传递合并。限制一次绑定的参数数目。
+  for (let i = 0; i < need.length; i += 256) rightsEquivalents(core, need.slice(i, i + 256), memo);
+}
+
 /**
  * 权利层的等价：同一个实体，或者 rel='same' 且 decided_by 在权利集合里的直接链接（§5.2）。
  * @returns {Map<number, Set<number>>} 每个 id → 包含它自己在内的等价集合
@@ -375,9 +388,20 @@ export function loadFacts(core, kind, ids, memo) {
   const db = core.store;
   const arg = JSON.stringify(missing);
   const inIds = 'IN (SELECT value FROM json_each(?))';
-  const table = { percept: 'percepts', window: 'raw_windows', episode: 'episodes', assertion: 'assertions' }[kind];
-  const fields = { percept: PERCEPT_FIELDS, window: '*', episode: EPISODE_FIELDS, assertion: ASSERTION_FIELDS }[kind];
+  const table = { percept: 'percepts', window: 'raw_windows', episode: 'episodes', assertion: 'assertions',
+    impression: 'entity_impressions', entity: 'entities' }[kind];
+  const fields = { percept: PERCEPT_FIELDS, window: '*', episode: EPISODE_FIELDS, assertion: ASSERTION_FIELDS,
+    impression: 'id, entity_id, layer, text, built_at, evidence_ids_json', entity: 'id, kind, display_name, is_self, setting_key' }[kind];
   const byId = new Map(db.all(`SELECT ${fields} FROM ${table} WHERE id ${inIds}`, arg).map((row) => [row.id, { row, sources: [], roles: [] }]));
+  if (kind === 'impression') {
+    for (const [id, b] of byId) memo.set(`evidence:impression:${id}`, b.row.evidence_ids_json ?? '[]');
+  }
+  if (kind === 'entity') {
+    for (const b of byId.values()) b.descriptors = [];
+    for (const { entity_id, ...r } of db.all(`SELECT entity_id, anchor_entity_id, relation, source_json FROM entity_descriptors WHERE entity_id ${inIds}`, arg)) {
+      byId.get(entity_id)?.descriptors.push(r);
+    }
+  }
   if (kind === 'window') {
     const all = new Set();
     for (const b of byId.values()) {
@@ -475,9 +499,9 @@ function readFacts(core, m, batch) {
       break;
     }
     case 'entity': {
-      const e = st.get('SELECT id, kind, display_name, is_self, setting_key FROM entities WHERE id = ?', m.id);
+      const e = batch?.row ?? st.get('SELECT id, kind, display_name, is_self, setting_key FROM entities WHERE id = ?', m.id);
       if (!e) return f;
-      const ds = st.all('SELECT anchor_entity_id, relation, source_json FROM entity_descriptors WHERE entity_id = ?', m.id);
+      const ds = batch?.descriptors ?? st.all('SELECT anchor_entity_id, relation, source_json FROM entity_descriptors WHERE entity_id = ?', m.id);
       Object.assign(f, { exists: true, settingKey: e.setting_key ?? null, descriptors: ds });
       f.involved.add(e.id);
       f.subjects.add(e.id);
@@ -489,7 +513,7 @@ function readFacts(core, m, batch) {
       break;
     }
     case 'impression': {
-      const i = st.get('SELECT id, entity_id, layer, text, built_at FROM entity_impressions WHERE id = ?', m.id);
+      const i = batch?.row ?? st.get('SELECT id, entity_id, layer, text, built_at FROM entity_impressions WHERE id = ?', m.id);
       if (!i) return f;
       Object.assign(f, { exists: true, text: i.text, at: i.built_at, layer: i.layer });
       f.involved.add(i.entity_id);

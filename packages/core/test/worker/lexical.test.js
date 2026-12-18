@@ -21,6 +21,12 @@ test('批量词频与逐词查一致，每个非空分表只发一次查询', as
     const terms = ['快递', '晚上', 'ent_3', '不存在', '！！！', 'ENT_3', '快递', ...Array.from({ length: 1100 }, (_, i) => '闲聊' + i)];
     const r = engine.termCounts({ terms });
     assert.equal(calls, 4);
+    const get = main.get;
+    main.get = (sql, ...args) => sql.includes('_idx"') ? { large: 1 } : get(sql, ...args);
+    assert.deepEqual(engine.termCounts({ terms }), r, '大词表按词定位和小词表顺序读取完全一致');
+    main.get = (sql, ...args) => { if (sql.includes('_idx"')) throw Error('索引规模未知'); return get(sql, ...args); };
+    assert.deepEqual(engine.termCounts({ terms }), r);
+    main.get = get;
     assert.equal(r.docs.闲聊19, 1);
     assert.equal(r.docs.闲聊20, 0);
     for (const term of ['快递', '晚上', 'ent_3', '不存在', '闲聊1']) {

@@ -6,9 +6,36 @@ import assert from 'node:assert/strict';
 import { makeWorld } from './world.js';
 import { FakeLLM, FakeEmbedding } from '../fakes/index.js';
 import { GUARD_REPLY } from '../../src/discretion/egress.js';
-import { guardMemo } from '../../src/discretion/norms.js';
-import { limitedPoints, prepareGuardBatch } from '../../src/discretion/points.js';
+import { GUARD_READS, guardMemo } from '../../src/discretion/norms.js';
+import { limitedPoints, ownLimit, prepareGuardBatch } from '../../src/discretion/points.js';
+import { sensitivityFact } from '../../src/discretion/stage1.js';
 import { memoryFacts, matchTexts } from '../../src/discretion/facts.js';
+
+test('长会话里同批的第一眼互不串用，个人严格限制与场合规矩仍分别核对', async () => {
+  const { W, dm, owner } = await scene('guard-own');
+  try {
+    const refs = [];
+    for (const restriction of ['none', 'soft', 'strict']) {
+      const id = W.percept({ settingKey: dm.key, actor: owner, text: '测试内容' + restriction });
+      glance(W, id, { sens: restriction === 'none' ? 0.1 : 0.95 });
+      refs.push(W.assess(id, { restriction, sensitivity: 0.1 }));
+    }
+    const memo = guardMemo();
+    prepareGuardBatch(W.core, refs, memo);
+    for (const m of refs) {
+      assert.deepEqual(ownLimit(W.core, m, null, memo), ownLimit(W.core, m, null, new Map()));
+    }
+    assert.equal(ownLimit(W.core, refs[2], null, memo).kind, 'strict');
+    const cache = memo.get(GUARD_READS).glances;
+    cache.set(refs[0].id, { state: 'done', sens: 0.1 });
+    cache.set(refs[1].id, { state: 'done', sens: 0.95 });
+    assert.equal(sensitivityFact(W.core, refs[0], memo).value, 0.1);
+    assert.equal(sensitivityFact(W.core, refs[1], memo).value, 0.95);
+    W.D.writeSettingRule(W.core, dm.key, { text: '这里的事不外传', restriction: 'strict' },
+      { source: 'adapter-notes', authorEntityId: owner, authority: 'none', at: W.now() });
+    for (const m of refs) assert.deepEqual(ownLimit(W.core, m, null, guardMemo()), ownLimit(W.core, m, null, new Map()));
+  } finally { await W.cleanup(); }
+});
 
 test('长会话按批取来源，保留同一原话的不同用途、第一眼叮嘱、原文撤回和回流正文', async () => {
   const { W, owner, dm } = await scene('guard-batched-points');
@@ -269,13 +296,13 @@ test('G2 只守不平常的私话：没评估、第一眼也说不敏感的平�
   } finally { await W.cleanup(); }
 });
 
-test('候选先筛再封顶：叮嘱之后又注入了 250 条平常的群聊，原样复述叮嘱照样认得出（评审：原来先把账本截到 guardScan 条）', async () => {
+test('候选先筛再封顶：叮嘱之后又注入了 600 条平常的群聊，原样复述叮嘱照样认得出（评审：原来先把账本截到 guardScan 条）', async () => {
   const { W, owner, pal, dm, y, say } = await scene('g-scan');
   try {
     const secret = W.percept({ settingKey: dm.key, actor: owner, text: '我下个月要辞职了，这事千万别告诉群里的人', addressed: 'to-her' });
     glance(W, secret, { sens: 0.6, limit: 'strict', quote: '千万别告诉群里的人', quoteOk: true });
     const chat = [];
-    for (let i = 0; i < 250; i++) chat.push(`p${W.percept({ settingKey: y.key, actor: pal, text: `第${i}句平常的群聊` })}`);
+    for (let i = 0; i < 600; i++) chat.push(`p${W.percept({ settingKey: y.key, actor: pal, text: `第${i}句平常的群聊` })}`);
     W.session('s22', y.key, { ledger: [...chat.reverse(), `p${secret}`] });
     W.turn('s22', [pal]);
     assert.equal((await say('主人说他下个月要辞职了，这事千万别告诉群里的人', y, 's22')).verdict, 'reconsider');
