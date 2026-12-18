@@ -2,10 +2,34 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { workerCore } from './_helpers.js';
+import { Engine } from '../../src/worker/engine.js';
 import { ftsInsert, ensurePerceptShard } from '../../src/store/index.js';
 
 const W = (core) => core.mods.worker;
 const DAY = 86_400_000;
+
+test('批量词频与逐词查一致，每个非空分表只发一次查询', async () => {
+  const { core, cleanup } = await workerCore({ name: 'worker-vocab-batch' });
+  try {
+    seed(core);
+    const main = {
+      get: core.store.get.bind(core.store), exec: core.store.exec.bind(core.store),
+      all: (sql, ...args) => { if (sql.includes('_vocab"')) calls++; return core.store.all(sql, ...args); },
+    };
+    let calls = 0;
+    const engine = new Engine({ main, vec: null });
+    const terms = ['快递', '晚上', 'ent_3', '不存在', '！！！', 'ENT_3', '快递', ...Array.from({ length: 1100 }, (_, i) => '闲聊' + i)];
+    const r = engine.termCounts({ terms });
+    assert.equal(calls, 4);
+    assert.equal(r.docs.闲聊19, 1);
+    assert.equal(r.docs.闲聊20, 0);
+    for (const term of ['快递', '晚上', 'ent_3', '不存在', '闲聊1']) {
+      const single = engine.termCounts({ terms: [term] });
+      assert.equal(r.N, single.N);
+      assert.equal(r.docs[term], single.docs[term]);
+    }
+  } finally { await cleanup(); }
+});
 
 /** 词法夹具：几条情节、事实，和两个月的原文分表（词元直接给，分析器的事在 lang）。 */
 function seed(core) {

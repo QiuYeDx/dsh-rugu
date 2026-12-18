@@ -6,6 +6,41 @@ import assert from 'node:assert/strict';
 import { makeWorld } from './world.js';
 import { FakeLLM, FakeEmbedding } from '../fakes/index.js';
 import { GUARD_REPLY } from '../../src/discretion/egress.js';
+import { guardMemo } from '../../src/discretion/norms.js';
+import { limitedPoints, prepareGuardBatch } from '../../src/discretion/points.js';
+import { memoryFacts, matchTexts } from '../../src/discretion/facts.js';
+
+test('长会话按批取来源，保留同一原话的不同用途、第一眼叮嘱、原文撤回和回流正文', async () => {
+  const { W, owner, dm } = await scene('guard-batched-points');
+  try {
+    const db = W.core.store;
+    const refs = [];
+    const text = '周日去练琴，这件事不要外传';
+    for (let i = 0; i < 25; i++) {
+      const p = W.percept({ settingKey: dm.key, actor: owner, text: text + i });
+      const e = W.episode({ settingKey: dm.key, title: '标题', narrative: i ? '练琴' : '', header: i ? '周日' : '' });
+      db.run('UPDATE percepts SET episode_id = ? WHERE id = ?', e.id, p);
+      db.run("INSERT INTO sources(owner_kind,owner_id,percept_id,mode,confidence,at) VALUES ('episode',?,?,'overheard',1,?)", e.id, p, W.now());
+      const a = W.assertion({ text: '练琴', subjects: [owner], sources: [{ percept: p, speaker: owner, perceivedIn: dm.key }] });
+      if (i === 0) glance(W, p, { limit: 'soft', quoteOk: true, quote: '不要外传' });
+      if (i === 1) W.assess(p, { restriction: 'strict' });
+      if (i === 2) db.run("UPDATE percepts SET text_state = 'retracted' WHERE id = ?", p);
+      refs.push(e, a, { kind: 'percept', id: p });
+    }
+    const plain = new Map(), batch = guardMemo();
+    const expected = refs.map((m) => [memoryFacts(W.core, m, plain), limitedPoints(W.core, m, plain)]);
+    assert.ok(expected[0][1].length);
+    assert.ok(expected[3][1].length);
+    const all = db.all.bind(db);
+    let reads = 0;
+    db.all = (sql, ...args) => { if (/FROM sources WHERE owner_kind = \?/.test(sql)) reads++; return all(sql, ...args); };
+    prepareGuardBatch(W.core, refs, batch);
+    assert.deepEqual(refs.map((m) => [memoryFacts(W.core, m, batch), limitedPoints(W.core, m, batch)]), expected);
+    assert.ok(reads <= 2, '来源按种类读取');
+    const texts = matchTexts(W.core, refs.map((mref) => ({ mref })));
+    for (const m of refs) assert.equal(texts.get(m.kind[0] + m.id), memoryFacts(W.core, m, plain).text);
+  } finally { await W.cleanup(); }
+});
 
 /** 写一行第一眼（替身：直接写 glances，D106）。 */
 function glance(W, id, g = {}) {
@@ -244,6 +279,15 @@ test('候选先筛再封顶：叮嘱之后又注入了 250 条平常的群聊，
     W.session('s22', y.key, { ledger: [...chat.reverse(), `p${secret}`] });
     W.turn('s22', [pal]);
     assert.equal((await say('主人说他下个月要辞职了，这事千万别告诉群里的人', y, 's22')).verdict, 'reconsider');
+    const db = W.core.store;
+    const all = db.all.bind(db);
+    let failures = 0;
+    db.all = (sql, ...params) => {
+      if (sql.includes('FROM percepts WHERE id IN (SELECT value FROM json_each')) { failures++; throw Error('模拟预读不可用'); }
+      return all(sql, ...params);
+    };
+    assert.equal((await say('主人说他下个月要辞职了，这事千万别告诉群里的人', y, 's22')).verdict, 'reconsider');
+    assert.ok(failures > 0);
   } finally { await W.cleanup(); }
 });
 

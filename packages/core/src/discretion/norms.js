@@ -24,7 +24,9 @@ export function normRow(core, m) {
 export const GUARD_READS = Symbol('guard reads');
 export function guardMemo() {
   const memo = new Map();
-  memo.set(GUARD_READS, { norms: new Map(), rules: new Map() });
+  memo.set('guard:snapshots', new Map());
+  memo.set('guard:known', new Map());
+  memo.set(GUARD_READS, { norms: new Map(), rules: new Map(), points: new Map(), glances: new Map(), assessed: new Map() });
   return memo;
 }
 
@@ -37,14 +39,14 @@ function readNorm(core, m, memo) {
 }
 
 /** 同一次守护里，一段经历的来源消息一起读。未命中也只查一次。 */
-export function loadPointNorms(core, ids, memo) {
+export function loadPointNorms(core, ids, memo, kind = 'percept') {
   const rows = memo.get(GUARD_READS).norms;
-  const missing = ids.filter((id) => !rows.has(refOf('percept', id)));
+  const missing = ids.filter((id) => !rows.has(refOf(kind, id)));
   if (!missing.length) return;
-  const found = core.store.all(`SELECT * FROM flow_norms WHERE owner_kind = 'percept'
-                                AND owner_id IN (SELECT value FROM json_each(?))`, JSON.stringify(missing));
-  for (const id of missing) rows.set(refOf('percept', id), null);
-  for (const r of found) rows.set(refOf('percept', r.owner_id), r);
+  const found = core.store.all(`SELECT * FROM flow_norms WHERE owner_kind = ?
+                                AND owner_id IN (SELECT value FROM json_each(?))`, kind, JSON.stringify(missing));
+  for (const id of missing) rows.set(refOf(kind, id), null);
+  for (const r of found) rows.set(refOf(kind, r.owner_id), r);
 }
 
 function rowToNorm(r) {
@@ -217,7 +219,7 @@ export function baseNorm(core, m, memo) {
       n = row ? rowToNorm(row) : unassessedNorm(core, f, memo);
       // 派生内容的证据还没提炼（例如空闲 10 分钟就写的小结）：和证据一样按 unassessed（§5.6 派生内容继承证据里最严的）。
       // 存下来的行只是当时的继承结果，不能让它看着像评估过；证据评估完、重新继承后自然恢复
-      if (row && !n.unassessed && hasUnassessedSource(core, f)) {
+      if (row && !n.unassessed && hasUnassessedSource(core, f, memo)) {
         n = combineStrictest([unassessedNorm(core, f, memo), n]);
         n.unassessed = true;
       }
@@ -227,9 +229,11 @@ export function baseNorm(core, m, memo) {
 }
 
 /** 来源感知里有没有还没提炼过的（norm_state = 'unassessed'；已经删掉的感知不算）。 */
-function hasUnassessedSource(core, f) {
+function hasUnassessedSource(core, f, memo) {
   const ids = (f.perceptIds ?? []).slice(0, 500);
   if (!ids.length) return false;
+  const states = memo?.get(GUARD_READS)?.assessed;
+  if (states && ids.every((id) => states.has(id))) return ids.some((id) => !states.get(id));
   return !!core.store.get(`SELECT 1 AS x FROM percepts WHERE norm_state = 'unassessed' AND id IN (${ids.map(() => '?').join(',')}) LIMIT 1`, ...ids);
 }
 

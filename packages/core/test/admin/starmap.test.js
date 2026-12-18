@@ -2,6 +2,7 @@
 // 心境 / 听到多少话 / 夜间整理、maxStars、实时增量、看一眼、空库、参数。名字、场合都是编的。
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import { ContractError } from '../../src/contract/errors.js';
 import { adminCore, seedSetting, seedEntity, seedPercept, seedAssertion, seedEpisode, descriptors } from './fixtures.js';
 
@@ -14,6 +15,46 @@ const withCore = (name, fn) => async () => {
   try { await fn(t.core, t); } finally { await t.cleanup(); }
 };
 const S = (core, q) => core.mods.admin.starmap(core, q);
+
+test('重复快照重新核对可见性、滚动边界和其他连接的提交，不共用返回数组', withCore('sm-reuse', (core) => {
+  const { sk1, now, a1 } = world(core);
+  const db = core.store;
+  inject(core, { at: now - DAY, settingKey: sk1, items: [{ id: `a${a1}`, verdict: 'share' }] });
+  tell(core, { id: a1, settingKey: sk1, at: now - 60 * DAY });
+  const original = S(core, { recallDays: 1 });
+  assert.equal(original.recalls.length, 1);
+  assert.equal(original.tells.length, 1);
+  original.recalls[0][2].length = 0;
+  original.tells.length = 0;
+  assert.equal(S(core, { recallDays: 1 }).recalls[0][2].length, 1);
+  assert.equal(S(core, {}).tells.length, 1);
+  core.ports.clock.advance(1);
+  assert.equal(S(core, { recallDays: 1 }).recalls.length, 0);
+  assert.equal(S(core, {}).tells.length, 0);
+  assert.equal(S(core, { recallDays: 2 }).recalls.length, 1);
+  assert.throws(() => db.tx(() => {
+    db.run('DELETE FROM injections');
+    assert.equal(S(core, {}).recalls.length, 0);
+    throw Error('rollback');
+  }), /rollback/);
+  assert.equal(S(core, {}).recalls.length, 1);
+  const writer = new DatabaseSync(db.file);
+  try { writer.exec('DELETE FROM injections'); } finally { writer.close(); }
+  assert.equal(S(core, {}).recalls.length, 0);
+}));
+
+test('说起按时间和 id 全局归并，保留同毫秒顺序、回填和场合许多时的退路', withCore('sm-merge', (core) => {
+  const { now, sk1, sk2, a1, a2 } = world(core);
+  const add = (k, id, t) => tell(core, { settingKey: k, id, at: t });
+  add(sk2, a2, now);
+  add(sk1, a1, now);
+  add(sk2, a2, now - 1);
+  const visible = (s) => s.tells.map((r) => s.stars.rows[r[2]][0]);
+  const expected = [`a${a2}`, `a${a2}`, `a${a1}`];
+  assert.deepEqual(visible(S(core, {})), expected);
+  for (let i = 0; i < 20; i++) add('other-' + i, a1, now - 61 * DAY);
+  assert.deepEqual(visible(S(core, {})), expected);
+}));
 /** 快照里一颗星的列 → 对象。 */
 const starOf = (snap, ref) => {
   const r = snap.stars.rows.find((x) => x[0] === ref);

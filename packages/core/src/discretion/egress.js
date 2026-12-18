@@ -21,7 +21,7 @@ import { evaluate, sensitivityFact } from './stage1.js';
 import { features, overlapScore, coverage, idfFor, cosine } from './match.js';
 import { logDecision } from './told.js';
 import { guardMemo, normOf, plainQuote } from './norms.js';
-import { limitedPoints, ownLimit } from './points.js';
+import { limitedPoints, ownLimit, prepareGuardBatch } from './points.js';
 import { glancesOf } from './glance.js';
 
 export const REVIEW_PROMPT_VERSION = 'review-3';
@@ -396,8 +396,13 @@ export async function guardUtterance(core, q) {
     const sens = sensitivityFact(core, pm, memo).value;
     return !!q.tainted || (sens != null && sens >= relaySens);
   };
-  for (const m of refs) {
+  const batchSize = 192;
+  for (let i = 0; i < refs.length; i++) {
     if (cands.length >= scan) break;
+    if (i % batchSize === 0 && refs.length - i >= 8) {
+      soft(core, 'guard.batch', () => prepareGuardBatch(core, refs.slice(i, i + batchSize), memo), null);
+    }
+    const m = refs[i];
     const f = memoryFacts(core, m, memo);
     if (!f?.exists || !f.text) continue;
     const p = f.percept ?? null;
@@ -430,7 +435,8 @@ export async function guardUtterance(core, q) {
   if (Array.isArray(q.trace)) q.trace.push({ candidates: cands.length, g1: cands.filter((c) => c.kind === 'secret').length, g2: cands.filter((c) => c.kind === 'relay').length });
   if (!cands.length) { metric(core, 'egress.candidates.empty'); return { verdict: 'speak', reasons: [] }; }
   const idf = await idfFor(core, [q.text, ...cands.map((c) => c.text)], ecfg.prescreenMs);
-  const uf = features(core, q.text, { idf, settingKey: q.targetKey, memo });
+  const batch = {};
+  const uf = features(core, q.text, { idf, settingKey: q.targetKey, memo, batch });
   const minOverlap = Math.max(1, Math.floor(ecfg.minOverlap ?? 2));
   const relayMin = Math.max(1, Math.floor(ecfg.relayMinTerms ?? 4));
   const full = cfg.told?.fullCoverage ?? 0.6;
@@ -438,7 +444,7 @@ export async function guardUtterance(core, q) {
   let hit = null;
   const said = plainQuote(q.text);
   for (const c of cands) {
-    const cf = features(core, c.text, { idf, memo });
+    const cf = features(core, c.text, { idf, memo, batch });
     // 叮嘱过的那件事一字不差地说了出来（开头的称呼不算，D186）：短短一句凑不够区分性词，也是原样说出去
     const bare = plainQuote(c.kind === 'secret' ? [...cf.names].reduce((t, n) => t.replaceAll(n, ''), c.text.normalize('NFKC').toLowerCase()) : '').replace(/^[他她它我你您]+/u, '');
     if ([...bare].length >= 4 && said.includes(bare)) { hit = c; break; }

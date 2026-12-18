@@ -146,8 +146,72 @@ function localDay(core, at) {
 
 // ── 快照 ──────────────────────────────────────────────────────────────────
 
+// 只复用同一连接、库未变时的中间结果。自己的写入看 total_changes，别的连接提交看 data_version。
+// 事务内不读写缓存（可能回滚）。不缓存正文、可见性判断、返回给调用方的数组或星的下标。
+const projections = new WeakMap();
+function projectionFor(db) {
+  if (db.inTransaction) return {};
+  const { changes, version } = db.get('SELECT total_changes() AS changes, data_version AS version FROM pragma_data_version');
+  const last = projections.get(db);
+  if (last && last.changes === changes && last.version === version) return last;
+  const fresh = { changes, version };
+  projections.set(db, fresh);
+  return fresh;
+}
+
+// 滚动窗口只能向前挪到最早一条，时间回拨或扩大范围都要重读。
+function windowOf(cache, name, from, read) {
+  const old = cache[name];
+  if (old && from >= old.from && from <= old.first) return old.rows;
+  const rows = read();
+  const first = rows.reduce((min, row) => Math.min(min, row[0]), Infinity);
+  cache[name] = { from, first, rows };
+  return rows;
+}
+
+function recentTells(db, from) {
+  // 逐次跳到下一个场合键，包括 settings 里已不存在的键。少量场合时每路按 (setting_key, at, rowid)
+  // 倒着走，让 SQLite 用 UNION ALL 归并，到总上限就停。场合很多时退回原来的两段查询。
+  const keys = A(db, `WITH RECURSIVE places(k) AS (
+    SELECT min(setting_key) FROM told_log
+    UNION ALL SELECT (SELECT min(setting_key) FROM told_log WHERE setting_key > k) FROM places WHERE k IS NOT NULL LIMIT 17
+  ) SELECT k FROM places WHERE k IS NOT NULL`);
+  if (!keys.length) return [];
+  if (keys.length <= 16) {
+    const branch = `SELECT at, setting_key, owner_kind, owner_id, level, id FROM told_log
+      WHERE setting_key = ? AND at >= ? AND +owner_kind IN ('assertion','episode','intention')`;
+    return A(db, keys.map(() => branch).join(' UNION ALL ') + ' ORDER BY at DESC, id DESC LIMIT ?',
+      ...keys.flatMap(([k]) => [k, from]), TELL_ROWS).reverse();
+  }
+  return A(db, `SELECT at, setting_key, owner_kind, owner_id, level FROM told_log
+    WHERE id IN (SELECT id FROM told_log WHERE owner_kind IN ('assertion','episode','intention') AND at >= ?
+                 ORDER BY at DESC, id DESC LIMIT ?)
+    ORDER BY at DESC, id DESC`, from, TELL_ROWS).reverse();
+}
+
+function recallEvents(db, from) {
+  const rows = A(db, "SELECT ts, setting_key, layer, items_json FROM injections WHERE layer <> 'resident' AND ts >= ? ORDER BY ts DESC, id DESC LIMIT ?",
+    from, RECALL_ROWS).reverse();
+  const out = [];
+  for (const [ts, key, layer, raw] of rows) {
+    const items = j(raw, []);
+    if (!Array.isArray(items)) continue;
+    const refs = [];
+    let rawN = 0;
+    for (const it of items) {
+      if (!it || it.verdict === 'omit') continue;
+      const m = parseRef(it.id);
+      if (m && STAR_KINDS.includes(m.kind)) refs.push([m.kind, m.id, layerCode(it.layer ?? layer)]);
+      else rawN++;
+    }
+    out.push([ts, key, refs, rawN]);
+  }
+  return out;
+}
+
 function snapshot(core, o) {
   const db = core.store;
+  const cache = projectionFor(db);
   const now = core.now();
   const rev = revOf(db);
   const cursor = cursorNow(db);
@@ -201,8 +265,7 @@ function snapshot(core, o) {
 
   // 事实：最早一条来源（SQLite 的 min() 带出同一行的裸列）
   /** @type {Map<number, any[]>} 事实 id → [id, at, 场合键, speaker] */
-  const firstSrc = new Map();
-  for (const r of A(db, "SELECT owner_id, min(at), perceived_in, speaker FROM sources WHERE owner_kind = 'assertion' GROUP BY owner_id")) firstSrc.set(r[0], r);
+  const firstSrc = cache.firstSrc ??= new Map(A(db, "SELECT owner_id, min(at), perceived_in, speaker FROM sources WHERE owner_kind = 'assertion' GROUP BY owner_id").map((r) => [r[0], r]));
   const roles = new Map();
   const ROLE = { subject: 0, object: 1, speaker: 2 };
   for (const [a, e, role] of A(db, "SELECT assertion_id, entity_id, role FROM assertion_entities WHERE role IN ('subject','object','speaker')")) {
@@ -314,35 +377,24 @@ function snapshot(core, o) {
   traces.sort((x, y) => x[1] - y[1]);   // 稳定排序：同一时刻按读出来的次序
 
   // 想起：注入日志（不含常驻区），最近 recallDays 天、最多 8000 行
-  const isStarRef = (m) => m && (m.kind === 'assertion' || m.kind === 'intention' || m.kind === 'episode');
-  const epKind = new Map(db.all('SELECT id, ep_kind FROM episodes').map((r) => [r.id, r.ep_kind]));
-  const starKindUnit = (m) => m.kind !== 'episode' || STAR_EP_KINDS.includes(epKind.get(m.id));
-  const recallRows = A(db, "SELECT ts, setting_key, layer, items_json FROM injections WHERE layer <> 'resident' AND ts >= ? ORDER BY ts DESC, id DESC LIMIT ?",
-    now - o.recallDays * DAY, RECALL_ROWS).reverse().map(([ts, k, layer, items]) => ({ ts, k, layer, items_json: items }));
+  const epKind = cache.epKind ??= new Map(A(db, 'SELECT id, ep_kind FROM episodes'));
+  const recallFrom = now - o.recallDays * DAY;
+  const recallRows = windowOf(cache, 'recalls', recallFrom, () => recallEvents(db, recallFrom));
   const recallsRaw = [];
-  for (const r of recallRows) {
-    const items = j(r.items_json, []);
-    if (!Array.isArray(items)) continue;
+  for (const [ts, k, refs, raw] of recallRows) {
     const hits = [];
-    let rawN = 0;
-    for (const it of items) {
-      if (!it || it.verdict === 'omit') continue;
-      const m = parseRef(it.id);
-      if (isStarRef(m) && starKindUnit(m)) {
-        const i = idxOf(m.kind, m.id);
-        if (i != null) hits.push([i, layerCode(it.layer ?? r.layer)]);
-        // 隐藏 / 删掉 / 省掉的星：不算进任何一样
-      } else rawN++;
+    let rawN = raw;
+    for (const [kind, id, code] of refs) {
+      if (kind === 'episode' && !STAR_EP_KINDS.includes(epKind.get(id))) { rawN++; continue; }
+      const i = idxOf(kind, id);
+      if (i != null) hits.push([i, code]);
     }
-    if (hits.length || rawN) recallsRaw.push([r.ts, r.k, hits, rawN]);
+    if (hits.length || rawN) recallsRaw.push([ts, k, hits, rawN]);
   }
 
-  // 先只在 told_log_owner 覆盖索引上取最近的 id，限量后才回表读场合和程度。外层重排保证同毫秒的次序。
+  const tellFrom = now - TELL_DAYS * DAY;
   const tellsRaw = [];
-  for (const [at, k, ok, id, level] of A(db, `SELECT at, setting_key, owner_kind, owner_id, level FROM told_log
-                          WHERE id IN (SELECT id FROM told_log WHERE owner_kind IN ('assertion','episode','intention') AND at >= ?
-                                       ORDER BY at DESC, id DESC LIMIT ?)
-                          ORDER BY at DESC, id DESC`, now - TELL_DAYS * DAY, TELL_ROWS).reverse()) {
+  for (const [at, k, ok, id, level] of windowOf(cache, 'tells', tellFrom, () => recentTells(db, tellFrom))) {
     const i = idxOf(ok, id);
     if (i != null) tellsRaw.push([at, k, i, level === 'full' ? 1 : 0]);
   }
@@ -352,10 +404,10 @@ function snapshot(core, o) {
   // 听到多少话：别人的话（不含她自己的），按场合、整点。percepts 没有覆盖这几列的索引：按 percepts_at 走要逐行回表（很慢），
   // 所以先用 percepts_at（覆盖）找出窗口里最小的 id，再顺着主键从那里往后读（感知只追加，id 大致按时间），在内存里计数
   const heardFrom = now - HEARD_DAYS * DAY;
-  const minId = A(db, 'SELECT min(id) FROM percepts INDEXED BY percepts_at WHERE at >= ?', heardFrom)[0]?.[0];
-  /** @type {Map<string, Map<number, number[]>>} 场合 → 整点 → [n, nToHer] */
-  const heardMap = new Map();
-  if (minId != null) {
+  const heardRaw = windowOf(cache, 'heard', heardFrom, () => {
+    const minId = A(db, 'SELECT min(id) FROM percepts INDEXED BY percepts_at WHERE at >= ?', heardFrom)[0]?.[0];
+    if (minId == null) return [];
+    const heardMap = new Map();
     for (const [k, at, toHer] of A(db, `SELECT setting_key, at, addressed IN ('to-her','mentions-her') FROM percepts
                                         WHERE id >= ? AND +at >= ? AND actor_self = 0 AND kind IN ('utterance','action','content')`, minId, heardFrom)) {
       const h = at - (at % HOUR);
@@ -364,9 +416,10 @@ function snapshot(core, o) {
       const c = byH.get(h);
       if (c) { c[0]++; if (toHer) c[1]++; } else byH.set(h, [1, toHer ? 1 : 0]);
     }
-  }
-  const heardRaw = [];
-  for (const [k, byH] of heardMap) for (const [h, c] of byH) heardRaw.push({ k, h, n: c[0], toHer: c[1] });
+    const rows = [];
+    for (const [k, byH] of heardMap) for (const [h, c] of byH) rows.push([h, k, c[0], c[1]]);
+    return rows;
+  });
 
   // 场合：被星、想起、说起、听到引用到的（settings 里有的）；按星数多的在前
   const used = new Map();
@@ -374,7 +427,7 @@ function snapshot(core, o) {
   for (const s of kept) touch(s.place, 1);
   for (const r of recallsRaw) touch(r[1], 0);
   for (const r of tellsRaw) touch(r[1], 0);
-  for (const r of heardRaw) touch(r.k, 0);
+  for (const [, k] of heardRaw) touch(k, 0);
   const places = [];
   const placeIdx = new Map();
   if (used.size) {
@@ -432,7 +485,7 @@ function snapshot(core, o) {
     recalls: recallsRaw.map((r) => [r[0], pIdx(r[1]), r[2], r[3]]),
     tells: tellsRaw.map((r) => [r[0], pIdx(r[1]), r[2], r[3]]),
     mood,
-    heard: heardRaw.filter((r) => placeIdx.has(r.k)).map((r) => [placeIdx.get(r.k), Number(r.h), Number(r.n), Number(r.toHer)])
+    heard: heardRaw.filter((r) => placeIdx.has(r[1])).map(([h, k, n, toHer]) => [placeIdx.get(k), h, n, toHer])
       .sort((a, b) => a[1] - b[1] || a[0] - b[0]),
     nights, dropped, counts,
   };

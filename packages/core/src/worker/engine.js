@@ -457,6 +457,7 @@ export class Engine {
     const tables = ['episodes_fts', 'assertions_fts', ...this.#shards()];
     const norm = [...new Set((terms ?? []).map((t) => normalizeToken(t)).filter(Boolean))];
     const docs = Object.fromEntries(norm.map((t) => [t, 0]));
+    const batch = norm.length > 1 ? JSON.stringify(norm) : null;
     const excluded = this.#excludedHits(norm, excludePercepts);
     let N = 0;
     const now = wallNow();
@@ -477,7 +478,17 @@ export class Engine {
           this.main.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS temp."${v}" USING fts5vocab(main, '${t}', 'row')`);
           this.vocab.add(v);
         }
-        for (const term of norm) docs[term] += Number(this.main.get(`SELECT doc FROM temp."${v}" WHERE term = ?`, term)?.doc ?? 0);
+        // 每张分表一次。保留 term 的等值约束，让 fts5vocab 按词查，未命中的仍计零。
+        let rows;
+        if (batch) {
+          try { rows = this.main.all(`SELECT term, doc FROM temp."${v}" WHERE term IN (SELECT value FROM json_each(?))`, batch); }
+          catch { /* 旧的查询句柄或批读失败时逐词查 */ }
+        }
+        if (rows) {
+          for (const row of rows) docs[row.term] += Number(row.doc);
+        } else {
+          for (const term of norm) docs[term] += Number(this.main.get(`SELECT doc FROM temp."${v}" WHERE term = ?`, term)?.doc ?? 0);
+        }
       } catch { /* 这张表的统计拿不到：当没有 */ }
     }
     return excluded ? { N, docs, excluded } : { N, docs };

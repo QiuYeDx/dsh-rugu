@@ -252,6 +252,17 @@ export function platformNamed(core, key, memo) {
 
 /** 某个时刻那个场合的快照（at 之前最新的一份；at 比第一份还早就用第一份）。 */
 export function snapshotAt(core, key, at, memo) {
+  // 同步守护按场合读取少量历史快照。同一时刻取 id 最大的，早于全部快照取最早一条。
+  const history = memo?.get('guard:snapshots');
+  if (history && Number.isFinite(at)) {
+    if (!history.has(key)) {
+      const rows = soft(core, 'guard.snapshots', () => core.store.all(
+        'SELECT * FROM setting_snapshots WHERE setting_key = ? ORDER BY at, id LIMIT 129', key), null);
+      history.set(key, rows && rows.length <= 128 ? rows.map(snapshotOut) : null);
+    }
+    const rows = history.get(key);
+    if (rows) return rows.findLast((r) => r.at <= at) ?? rows[0] ?? null;
+  }
   return memoGet(memo, `snapAt:${key}:${at}`, () => snapshotOut(
     core.store.get('SELECT * FROM setting_snapshots WHERE setting_key = ? AND at <= ? ORDER BY at DESC, id DESC LIMIT 1', key, at)
     ?? core.store.get('SELECT * FROM setting_snapshots WHERE setting_key = ? ORDER BY at, id LIMIT 1', key)));
@@ -302,9 +313,38 @@ function blank(m) {
   };
 }
 
-function addSources(core, f, ownerKind, id) {
-  const rows = core.store.all(
-    'SELECT percept_id, snapshot_id, perceived_in, speaker, asserter, mode, hop, at FROM sources WHERE owner_kind = ? AND owner_id = ? ORDER BY id',
+const SOURCE_FIELDS = 'percept_id, snapshot_id, perceived_in, speaker, asserter, mode, hop, at';
+const ASSERTION_FIELDS = 'id, text, kind_hint, certainty, predicate, superseded_by, recorded_at';
+const EPISODE_FIELDS = 'id, setting_key, ep_kind, title, header, narrative, t_start, participants_json';
+const episodeText = (e) => [e.header, e.narrative].filter(Boolean).join(' ') || e.title || '';
+const perceptText = (p) => p.text_state === 'retracted' ? null : p.text;
+
+// 回流比对只用正文。按种类批读，其他种类及预读不到的条目仍交给 memoryFacts。
+export function matchTexts(core, candidates) {
+  const out = new Map();
+  const groups = new Map();
+  for (const { mref: m } of candidates) {
+    if (!groups.has(m.kind)) groups.set(m.kind, []);
+    groups.get(m.kind).push(m.id);
+  }
+  for (const [kind, select, text] of [
+    ['assertion', 'id, text FROM assertions', (r) => r.text],
+    ['episode', 'id, header, narrative, title FROM episodes', episodeText],
+    ['percept', 'id, text, text_state FROM percepts', perceptText],
+    ['window', 'id, text FROM raw_windows', (r) => r.text],
+  ]) {
+    const ids = groups.get(kind);
+    if (!ids?.length) continue;
+    for (const r of core.store.all(`SELECT ${select} WHERE id IN (SELECT value FROM json_each(?))`, JSON.stringify(ids))) {
+      out.set(refOf(kind, r.id), text(r));
+    }
+  }
+  return out;
+}
+
+function addSources(core, f, ownerKind, id, batch) {
+  const rows = batch?.sources ?? core.store.all(
+    `SELECT ${SOURCE_FIELDS} FROM sources WHERE owner_kind = ? AND owner_id = ? ORDER BY id`,
     ownerKind, id);
   f.sources = rows;
   for (const r of rows) {
@@ -314,7 +354,7 @@ function addSources(core, f, ownerKind, id) {
   }
   if (!f.settingKey && rows.length) {
     const p = rows.find((r) => r.percept_id != null);
-    const pr = p ? core.store.get('SELECT setting_key, at FROM percepts WHERE id = ?', p.percept_id) : null;
+    const pr = p ? (batch ? batch.origin : core.store.get('SELECT setting_key, at FROM percepts WHERE id = ?', p.percept_id)) : null;
     f.settingKey = pr?.setting_key ?? rows[0].perceived_in ?? null;
     f.at = f.at ?? pr?.at ?? rows[0].at ?? null;
   }
@@ -324,64 +364,113 @@ function addSources(core, f, ownerKind, id) {
 const PERCEPT_FIELDS = `id, setting_key, perceived_in, snapshot_id, presence_set_id, visible_to, at, actor_entity_id, actor_self, addressed,
                         kind, text, text_state, norm_state, standing, evidential`;
 
-export function loadPointPercepts(core, ids, memo) {
-  const rows = core.store.all(`SELECT ${PERCEPT_FIELDS} FROM percepts WHERE id IN (SELECT value FROM json_each(?))
-                                AND actor_self = 0 AND text IS NOT NULL ORDER BY id`, JSON.stringify(ids));
-  for (const p of rows) {
-    const m = { kind: 'percept', id: p.id };
-    memoGet(memo, `facts:percept:${p.id}`, () => readFacts(core, m, p));
-  }
-  return rows;
+function members(w) {
+  return (parseJson(w.members_json, null) ?? []).map(Number).filter((x) => Number.isSafeInteger(x) && x > 0).slice(0, 50);
 }
 
-function readFacts(core, m, percept) {
+// 复用 readFacts 的解释，预读只替换逐条取行。每批独立构造，缺行和旧窗口沿用单条逻辑。
+export function loadFacts(core, kind, ids, memo) {
+  const missing = [...new Set(ids)].filter((id) => !memo.has(`facts:${kind}:${id}`));
+  if (!missing.length) return;
+  const db = core.store;
+  const arg = JSON.stringify(missing);
+  const inIds = 'IN (SELECT value FROM json_each(?))';
+  const table = { percept: 'percepts', window: 'raw_windows', episode: 'episodes', assertion: 'assertions' }[kind];
+  const fields = { percept: PERCEPT_FIELDS, window: '*', episode: EPISODE_FIELDS, assertion: ASSERTION_FIELDS }[kind];
+  const byId = new Map(db.all(`SELECT ${fields} FROM ${table} WHERE id ${inIds}`, arg).map((row) => [row.id, { row, sources: [], roles: [] }]));
+  if (kind === 'window') {
+    const all = new Set();
+    for (const b of byId.values()) {
+      b.ids = [...new Set(members(b.row))].sort((a, b) => a - b);
+      for (const id of b.ids) all.add(id);
+    }
+    const ps = new Map(db.all(`SELECT id, actor_entity_id FROM percepts WHERE id ${inIds}`, JSON.stringify([...all])).map((p) => [p.id, p]));
+    for (const b of byId.values()) if (b.ids.length) b.ps = b.ids.map((id) => ps.get(id)).filter(Boolean);
+  }
+  if (kind === 'assertion' || kind === 'episode') {
+    // 来源顺序影响第一位说话人和原话核对。按 owner_id、id 读取，保留同一个人的重复来源。
+    for (const r of db.all(`SELECT owner_id, ${SOURCE_FIELDS} FROM sources WHERE owner_kind = ? AND owner_id ${inIds} ORDER BY owner_id, id`, kind, arg)) {
+      const b = byId.get(r.owner_id);
+      if (!b) continue;
+      delete r.owner_id;
+      b.sources.push(r);
+    }
+    const first = new Set();
+    for (const b of byId.values()) {
+      if (b.row.setting_key) continue;
+      b.pid = b.sources.find((s) => s.percept_id != null)?.percept_id;
+      if (b.pid != null) first.add(b.pid);
+    }
+    if (first.size) {
+      const origins = new Map(db.all(`SELECT id, setting_key, at FROM percepts WHERE id ${inIds}`, JSON.stringify([...first])).map((r) => [r.id, r]));
+      for (const b of byId.values()) b.origin = origins.get(b.pid);
+    }
+  }
+  if (kind === 'assertion') {
+    for (const r of db.all(`SELECT assertion_id, entity_id, role FROM assertion_entities WHERE assertion_id ${inIds}`, arg)) {
+      byId.get(r.assertion_id)?.roles.push(r);
+    }
+  }
+  for (const id of missing) {
+    const m = { kind, id };
+    memo.set(`facts:${kind}:${id}`, byId.has(id) ? readFacts(core, m, byId.get(id)) : blank(m));
+  }
+}
+
+export function loadPointPercepts(core, ids, memo) {
+  loadFacts(core, 'percept', ids, memo);
+  return ids.map((id) => memo.get(`facts:percept:${id}`).percept)
+    .filter((p) => p && p.actor_self === 0 && p.text != null).sort((a, b) => a.id - b.id);
+}
+
+function readFacts(core, m, batch) {
   const f = blank(m);
   const st = core.store;
   switch (m.kind) {
     case 'percept': {
-      const p = percept ?? st.get(`SELECT ${PERCEPT_FIELDS} FROM percepts WHERE id = ?`, m.id);
+      const p = batch?.row ?? st.get(`SELECT ${PERCEPT_FIELDS} FROM percepts WHERE id = ?`, m.id);
       if (!p) return f;
       Object.assign(f, { exists: true, settingKey: p.setting_key, at: p.at, visibleTo: p.visible_to, normState: p.norm_state, percept: p });
-      f.text = p.text_state === 'retracted' ? null : p.text;
+      f.text = perceptText(p);
       if (p.actor_entity_id != null) { f.involved.add(p.actor_entity_id); f.speakers.add(p.actor_entity_id); }
       f.perceptIds = [p.id];
       f.derivedSelf = p.kind === 'self-thought';
       break;
     }
     case 'window': {
-      const w = st.get('SELECT * FROM raw_windows WHERE id = ?', m.id);
+      const w = batch?.row ?? st.get('SELECT * FROM raw_windows WHERE id = ?', m.id);
       if (!w) return f;
       Object.assign(f, { exists: true, settingKey: w.setting_key, at: w.t_start, text: w.text, visibleTo: w.visible_to ?? null });
       // 成员以 members_json 为准（同一段 id 里别的 visible_to、别的种类的感知不是成员，D10）；老数据没有就退回 id 范围
-      const ids = (parseJson(w.members_json, null) ?? []).map(Number).filter((x) => Number.isSafeInteger(x) && x > 0).slice(0, 50);
-      const ps = ids.length
+      const ids = batch?.ids ?? members(w);
+      const ps = batch?.ps ?? (ids.length
         ? st.all(`SELECT id, actor_entity_id FROM percepts WHERE id IN (${ids.map(() => '?').join(',')}) ORDER BY id`, ...ids)
         : st.all('SELECT id, actor_entity_id FROM percepts WHERE setting_key = ? AND id BETWEEN ? AND ? ORDER BY id',
-          w.setting_key, w.first_percept, w.last_percept);
+          w.setting_key, w.first_percept, w.last_percept));
       f.perceptIds = ps.map((r) => r.id);
       for (const r of ps) if (r.actor_entity_id != null) { f.involved.add(r.actor_entity_id); f.speakers.add(r.actor_entity_id); }
       break;
     }
     case 'episode': {
-      const e = st.get('SELECT id, setting_key, ep_kind, title, header, narrative, t_start, participants_json FROM episodes WHERE id = ?', m.id);
+      const e = batch?.row ?? st.get(`SELECT ${EPISODE_FIELDS} FROM episodes WHERE id = ?`, m.id);
       if (!e) return f;
       Object.assign(f, { exists: true, settingKey: e.setting_key, at: e.t_start, epKind: e.ep_kind });
-      f.text = [e.header, e.narrative].filter(Boolean).join(' ') || e.title || '';
+      f.text = episodeText(e);
       for (const id of parseJson(e.participants_json, [])) { f.involved.add(id); f.subjects.add(id); }
-      addSources(core, f, 'episode', m.id);
+      addSources(core, f, 'episode', m.id, batch);
       break;
     }
     case 'assertion': {
-      const a = st.get('SELECT id, text, kind_hint, certainty, predicate, superseded_by, recorded_at FROM assertions WHERE id = ?', m.id);
+      const a = batch?.row ?? st.get(`SELECT ${ASSERTION_FIELDS} FROM assertions WHERE id = ?`, m.id);
       if (!a) return f;
       Object.assign(f, { exists: true, text: a.text, at: a.recorded_at, certainty: a.certainty, kindHint: a.kind_hint });
-      for (const r of st.all('SELECT entity_id, role FROM assertion_entities WHERE assertion_id = ?', m.id)) {
+      for (const r of batch?.roles ?? st.all('SELECT entity_id, role FROM assertion_entities WHERE assertion_id = ?', m.id)) {
         f.involved.add(r.entity_id);
         if (r.role === 'subject') f.subjects.add(r.entity_id);
         if (r.role === 'speaker') f.speakers.add(r.entity_id);
         if (r.role === 'asserter') f.asserters.add(r.entity_id);
       }
-      addSources(core, f, 'assertion', m.id);
+      addSources(core, f, 'assertion', m.id, batch);
       f.derivedSelf = a.certainty === 'inferred';
       break;
     }

@@ -13,7 +13,9 @@ export function features(core, text, opt = {}) {
   }
   let names = [];
   try {
-    const hits = core.mods.entities.nameMatcher(core).scan(t, opt.settingKey ? { settingKey: opt.settingKey } : {}) ?? [];
+    const matcher = core.mods.entities.nameMatcher(core);
+    const scope = opt.settingKey ? { settingKey: opt.settingKey } : {};
+    const hits = (opt.batch && matcher.mentions ? matcher.mentions(t, scope, opt.batch) : matcher.scan(t, scope)) ?? [];
     const me = selfId(core, opt.memo);
     for (const h of hits) {
       if (h.entityId == null || h.entityId === me) continue;

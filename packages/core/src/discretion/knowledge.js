@@ -109,8 +109,30 @@ function addPresence(core, c, id, memo) {
   for (const m of ps.members) c.entities.add(m);
 }
 
+// 只预读同批待核对条目的知情依据和它们引用的出现集合。仍由 addRows 按原规则展开、核对场合。
+export function loadKnowledge(core, kind, ids, memo) {
+  const cache = memo.get('guard:known');
+  const byId = new Map(ids.filter((id) => !cache.has(`${kind}:${id}`)).map((id) => [id, []]));
+  if (!byId.size) return;
+  const ps = new Set();
+  for (const r of core.store.all(`SELECT owner_id, who_kind, who_ref, since, basis, claimant FROM known_by
+      WHERE owner_kind = ? AND owner_id IN (SELECT value FROM json_each(?)) ORDER BY owner_id, id`, kind, JSON.stringify([...byId.keys()]))) {
+    byId.get(r.owner_id).push(r);
+    if (r.who_kind === 'presence_set' && !memo.has(`ps:${r.who_ref}`)) ps.add(Number(r.who_ref));
+  }
+  for (const [id, rows] of byId) cache.set(`${kind}:${id}`, rows);
+  if (ps.size) {
+    for (const row of core.store.all(`SELECT id, setting_key, at, members_json, completeness, unknown_observers, private
+        FROM presence_sets WHERE id IN (SELECT value FROM json_each(?))`, JSON.stringify([...ps]))) {
+      memo.set(`ps:${row.id}`, { ...row, private: !!row.private, members: parseJson(row.members_json, []) });
+    }
+  }
+}
+
 function addRows(core, c, kind, id, memo) {
-  for (const r of core.store.all('SELECT who_kind, who_ref, since, basis, claimant FROM known_by WHERE owner_kind = ? AND owner_id = ?', kind, id)) {
+  const rows = memo?.get('guard:known')?.get(`${kind}:${id}`)
+    ?? core.store.all('SELECT who_kind, who_ref, since, basis, claimant FROM known_by WHERE owner_kind = ? AND owner_id = ?', kind, id);
+  for (const r of rows) {
     if (r.basis === 'claimed') { c.claimed.push({ claimant: r.claimant ?? null, who: r.who_kind === 'entity' ? Number(r.who_ref) : null }); continue; }
     if (r.basis === 'public') { c.publicAvailable = true; continue; }
     if (r.who_kind === 'entity') c.entities.add(Number(r.who_ref));
@@ -389,11 +411,14 @@ export function joinedAfter(core, entityId, settingKey, since, memo) {
 
 /** 一个场合级的「知道」展开成那一刻在场的人（下限：名单不全时只算看得见的）。 */
 function settingKnowers(core, key, since, memo) {
+  const k = `settingKnowers:${key}:${since}`;
+  if (memo?.has(k)) return memo.get(k);
   const ps = presenceAt(core, key, since, memo);
   const s = new Set(ps?.members ?? []);
   // 同一时刻亲自发过言的人（名单不全的场合）
   for (const r of core.store.all(`SELECT DISTINCT actor_entity_id AS id FROM percepts WHERE setting_key = ? AND at <= ? AND at >= ? AND actor_entity_id IS NOT NULL AND ${IN_SETTING}`,
     key, since, since - 30 * 60_000)) s.add(r.id);
+  if (memo?.has('guard:known')) memo.set(k, s);
   return s;
 }
 

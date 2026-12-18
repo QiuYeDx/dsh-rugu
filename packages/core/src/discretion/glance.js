@@ -622,7 +622,7 @@ function namesIn(core, s) {
  *   applies: number[], addressee: string|null, raised: string|null, version: number}>}  version：看它的提示词是 glance-几（1 是 D110 以前的旧行，没有 follows；读不出是 0）；
  *   addressee：这句话是对谁说的（glance-3，D158；her / all / others / unclear，没判断是 null）；raised：据此把 addressed 抬到了什么（没抬是 null）
  */
-export function glancesOf(core, ids) {
+export function glancesOf(core, ids, { strict = false } = {}) {
   const out = new Map();
   const list = [...new Set((ids ?? []).filter((x) => Number.isSafeInteger(x) && x > 0))];
   if (!list.length) return out;
@@ -637,7 +637,10 @@ export function glancesOf(core, ids) {
         });
       }
     }
-  } catch { /* 表还没有（只读的旧库）：当成没看过 */ }
+  } catch (e) {
+    if (strict) throw e;   // 大批预读失败时回退到逐段读取，不缓存不完整的结果
+    // 表还没有（只读的旧库）：当成没看过
+  }
   return out;
 }
 

@@ -36,6 +36,7 @@ export { ENTITY_DEFAULTS } from './params.js';
  * 名字匹配器（Aho-Corasick，零 LLM、亚毫秒级，§5.2、§8.1）。
  * @typedef {object} NameMatcher
  * @property {number} version
+ * @property {(text: string, opt: object, batch: object) => {entityId: number, name: string}[]} mentions 同步比对专用，只取名字和 id，默认顺序同 scan。只做集合运算时可传 batch.unordered。
  * @property {(text: string, opt?: {settingKey?: string, anchors?: number[], at?: number}) => {entityId: number, name: string, start: number, end: number, score: number, via?: 'name'|'relation', anchor?: number}[]} scan
  *           同名的几个档案都返回（score 按作用域和激活加权），由融合打分区分。
  *           【补】anchors：可选的锚点（通常是这句话的说话人）——正文里的关系词（数据里学到的「表哥」）挂在紧挨着的名字
@@ -264,7 +265,10 @@ export function nameMatcher(core) {
   const version = st.namesVersion;
   syncDictionaryOnce(core);   // 只读模式不跑启动步骤：第一次建匹配器时也交一次用户词典
   /** @type {NameMatcher} */
-  const api = Object.freeze({ version, scan: (text, opt) => scanText(core, built, text, opt ?? {}) });
+  const api = Object.freeze({
+    version, scan: (text, opt) => scanText(core, built, text, opt ?? {}),
+    mentions: (text, opt, batch) => scanText(core, built, text, opt, batch).map(({ entityId, name }) => ({ entityId, name })),
+  });
   // 事务进行中建的可能含有还没提交的名字：不缓存（回滚了就会过时）
   if (!core.store.inTransaction) st.matcher = { version, cfgKey, api };
   return api;
@@ -279,7 +283,7 @@ function scopeWeight(n, settingKey, S) {
   }
 }
 
-function scanText(core, built, text, opt) {
+function scanText(core, built, text, opt, batch) {
   if (typeof text !== 'string' || !text || !built.keys.length) return [];
   const P = entityParams(core);
   const M = P.matcher;
@@ -289,7 +293,9 @@ function scanText(core, built, text, opt) {
   const nameHits = dropContained(all.filter((h) => built.info[h.key].names.length));
   const relHits = all.filter((h) => built.info[h.key].relation
     && !nameHits.some((n) => n.start <= h.start && n.end >= h.end && n.end - n.start > h.end - h.start));
-  const liveCache = new Map();
+  // 外发与回流一次同步扫描中的多段文字共用在用档案。
+  // batch 由调用者当场创建，不保存在 matcher 上，不跨 await 或写入。
+  const liveCache = batch ? (batch.live ??= new Map()) : new Map();
   const live = (id) => {
     if (!liveCache.has(id)) liveCache.set(id, core.store.get("SELECT 1 AS x FROM entities WHERE id = ? AND status <> 'retracted'", id) != null);
     return liveCache.get(id);
@@ -336,6 +342,12 @@ function scanText(core, built, text, opt) {
     }
   }
   if (!out.size) return [];
+  // 只有同一位置的多个命中才需要激活分决定次序。常规 scan 的分数、排序完全保留。
+  if (batch) {
+    const rows = [...out.values()];
+    if (batch.unordered) return rows;
+    if (new Set(rows.map((r) => r.start)).size === rows.length) return rows.sort((a, b) => a.start - b.start);
+  }
   const W = activationWeights(core, [...new Set([...out.values()].map((r) => r.entityId))], at, M);
   const hits = [...out.values()].map(({ raw, ...r }) => ({ ...r, score: Math.round(raw * W.get(r.entityId) * 1000) / 1000 }));
   return hits.sort((a, b) => a.start - b.start || b.score - a.score || a.entityId - b.entityId);

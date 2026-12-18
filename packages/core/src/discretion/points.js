@@ -6,13 +6,96 @@
 //   - 只读、同步、零 LLM；一次判定里用 memo 缓存。
 import { parseRef, refOf } from '../store/index.js';
 import { clip, soft } from './util.js';
-import { loadPointPercepts, memoryFacts, selfId } from './facts.js';
+import { loadFacts, loadPointPercepts, memoryFacts, selfId } from './facts.js';
 import { GUARD_READS, loadPointNorms, normOf, explicitLimit, plainQuote } from './norms.js';
 import { glancesOf } from './glance.js';
+import { loadKnowledge } from './knowledge.js';
 
 /** 一段记忆最多看几条来源消息、最多列几点。 */
 const PERCEPTS_MAX = 400;
 const POINTS_MAX = 20;
+
+// 批读和单条核对共用这一段条件。每段内部按重要程度和 id 排，不能把不同段的名额混在一起。
+const POINT_JOIN = `CROSS JOIN flow_norms n ON n.owner_kind = 'assertion' AND n.owner_id = x.id AND (n.restriction <> 'none' OR n.allow_json IS NOT NULL OR n.deny_json IS NOT NULL
+          OR EXISTS (SELECT 1 FROM setting_rules sr WHERE sr.setting_key = n.setting_rule_ref AND sr.status = 'active' AND json_extract(sr.rule_json, '$.restriction') = 'strict'))
+      CROSS JOIN assertions a ON a.id = x.id`;
+
+// 外发守护的一小批候选。只预取原始行，限制、听众、例外、去重和截断仍在原来的遍历中判断。
+export function prepareGuardBatch(core, refs, memo) {
+  const guard = memo.get(GUARD_READS);
+  const groups = new Map();
+  const load = (kind, ids) => {
+    loadFacts(core, kind, ids, memo);
+    loadPointNorms(core, ids, memo, kind);
+  };
+  for (const m of refs) {
+    if (!['assertion', 'episode', 'window', 'percept'].includes(m.kind)) continue;
+    if (!groups.has(m.kind)) groups.set(m.kind, []);
+    groups.get(m.kind).push(m.id);
+  }
+  for (const [kind, ids] of groups) load(kind, ids);
+
+  // 经历的成员是 episode_id 与来源的并集。每段分别去重、倒序，沿用单段的上限。
+  const episodes = groups.get('episode');
+  if (episodes) {
+    const sets = new Map(episodes.map((id) => [id, new Set(memoryFacts(core, { kind: 'episode', id }, memo).perceptIds)]));
+    for (const r of core.store.all('SELECT episode_id, id FROM percepts WHERE episode_id IN (SELECT value FROM json_each(?))', JSON.stringify(episodes))) {
+      sets.get(r.episode_id).add(r.id);
+    }
+    for (const [id, set] of sets) memo.set(`pointSources:episode:${id}`, { percepts: [...set].sort((a, b) => b - a).slice(0, PERCEPTS_MAX), facts: [] });
+  }
+
+  const parts = [];
+  for (const m of refs) {
+    if (!isWhole(core, m, memo)) continue;
+    const { percepts, facts } = sourcesOf(core, m, memo);
+    if (percepts.length || facts.length) parts.push({ key: refOf(m.kind, m.id), percepts, facts, rows: [] });
+  }
+  if (parts.length) {
+    const rows = core.store.all(`SELECT DISTINCT x.part, a.id, a.text, a.imp FROM (
+        SELECT j.key AS part, s.owner_id AS id FROM json_each(?) j CROSS JOIN json_each(j.value) v
+        CROSS JOIN sources s ON s.percept_id = v.value AND s.owner_kind = 'assertion' AND s.mode NOT IN ('inferred','self_generated')
+        UNION ALL SELECT j.key AS part, v.value AS id FROM json_each(?) j CROSS JOIN json_each(j.value) v
+      ) x ${POINT_JOIN} ORDER BY x.part, a.imp DESC, a.id DESC`,
+    JSON.stringify(parts.map((x) => x.percepts)), JSON.stringify(parts.map((x) => x.facts)));
+    for (const r of rows) parts[r.part].rows.push(r);
+    const assertions = [...new Set(rows.map((r) => r.id))];
+    load('assertion', assertions);
+    loadKnowledge(core, 'assertion', assertions, memo);
+    const ids = [...new Set(parts.flatMap((x) => x.percepts))];
+    // 只筛「段里哪句原话有自己的叮嘱」。ownLimit 对感知只可能来自第一眼、限制或名单。
+    // 仅由场合规矩变严的原话在 ownLimit 里本来就被 strictPlace 排除。
+    // 事实那一路已在上面用全部来源查过。窗口本身与 G2 转述仍然逐条核对全部成员。
+    const arg = JSON.stringify(ids);
+    const possible = new Set(core.store.all(`SELECT percept_id AS id FROM glances
+        WHERE percept_id IN (SELECT value FROM json_each(?)) AND state = 'done' AND quote_ok <> 0 AND limit_kind IN ('soft','strict')
+        UNION ALL SELECT owner_id AS id FROM flow_norms WHERE owner_kind = 'percept'
+        AND owner_id IN (SELECT value FROM json_each(?)) AND (restriction <> 'none' OR allow_json IS NOT NULL OR deny_json IS NOT NULL)`,
+      arg, arg).map((r) => r.id));
+    const need = new Set(possible);
+    for (const id of groups.get('window') ?? []) {
+      for (const pid of memoryFacts(core, { kind: 'window', id }, memo).perceptIds) need.add(pid);
+    }
+    load('percept', [...need]);
+    const missing = [...possible].filter((id) => !guard.glances.has(id));
+    const gs = glancesOf(core, missing, { strict: true });
+    for (const id of missing) guard.glances.set(id, gs.get(id) ?? null);
+    for (const part of parts) guard.points.set(part.key, { rows: part.rows, ids: part.percepts.filter((id) => possible.has(id)) });
+  }
+  const src = new Set();
+  for (const id of [...(groups.get('assertion') ?? []), ...parts.flatMap((x) => x.rows.map((r) => r.id))]) {
+    for (const pid of memoryFacts(core, { kind: 'assertion', id }, memo).perceptIds.slice(0, 500)) src.add(pid);
+  }
+  for (const id of episodes ?? []) {
+    for (const pid of memoryFacts(core, { kind: 'episode', id }, memo).perceptIds.slice(0, 500)) src.add(pid);
+  }
+  const missing = [...src].filter((id) => !guard.assessed.has(id));
+  if (missing.length) {
+    const pending = core.store.all("SELECT id FROM percepts WHERE norm_state = 'unassessed' AND id IN (SELECT value FROM json_each(?))", JSON.stringify(missing));
+    for (const id of missing) guard.assessed.set(id, true);
+    for (const r of pending) guard.assessed.set(r.id, false);
+  }
+}
 
 /** 单独的一件事、一句话（它自己就是那一点）；其余的是「一段」。她从一片消息里归纳出来的（推断）也算一段。 */
 export function isWhole(core, m, memo) {
@@ -109,29 +192,29 @@ function findPoints(core, m, memo) {
       ...(lim.place ? { place: lim.place } : {}), ...(hidden.has(`${x.kind}:${x.id}`) ? { hidden: true } : {}) });
   };
   // CROSS JOIN：固定从这些消息往外找（SQLite 自己会选成先扫全部规范）
-  const rows = core.store.all(`SELECT DISTINCT a.id, a.text FROM (
+  const batchPoints = guard?.points.get(refOf(m.kind, m.id));
+  const rows = batchPoints?.rows ?? core.store.all(`SELECT DISTINCT a.id, a.text FROM (
         SELECT s.owner_id AS id FROM json_each(?) v CROSS JOIN sources s ON s.percept_id = v.value AND s.owner_kind = 'assertion' AND s.mode NOT IN ('inferred','self_generated')
         UNION SELECT value AS id FROM json_each(?)) x
-      CROSS JOIN flow_norms n ON n.owner_kind = 'assertion' AND n.owner_id = x.id AND (n.restriction <> 'none' OR n.allow_json IS NOT NULL OR n.deny_json IS NOT NULL
-          OR EXISTS (SELECT 1 FROM setting_rules sr WHERE sr.setting_key = n.setting_rule_ref AND sr.status = 'active' AND json_extract(sr.rule_json, '$.restriction') = 'strict'))
-      CROSS JOIN assertions a ON a.id = x.id ORDER BY a.imp DESC, a.id DESC`, j, JSON.stringify(facts));
+      ${POINT_JOIN} ORDER BY a.imp DESC, a.id DESC`, j, JSON.stringify(facts));
   for (const r of rows) {
     const x = { kind: /** @type {const} */ ('assertion'), id: r.id };
     const lim = ownLimit(core, x, null, memo) ?? placeLimit(core, x, memo);
     if (!lim) continue;
     add(x, r.text, lim, normOf(core, x, memo));
-    for (const s of core.store.all("SELECT percept_id AS id FROM sources WHERE owner_kind = 'assertion' AND owner_id = ? AND percept_id IS NOT NULL", r.id)) said.add(s.id);
+    for (const pid of memoryFacts(core, x, memo).perceptIds) said.add(pid);
   }
-  if (!percepts.length) return out;
+  const candidates = batchPoints?.ids ?? percepts;
+  if (!candidates.length) return out;
   // 批量预读出错时仍沿用原来的逐条核对，不让预读故障跳过一段里的叮嘱。
-  const batch = guard ? soft(core, 'points.percepts', () => loadPointPercepts(core, percepts, memo), null) : null;
+  const batch = guard ? soft(core, 'points.percepts', () => loadPointPercepts(core, candidates, memo), null) : null;
   const ps = batch ?? core.store.all(`SELECT p.id, p.text, p.actor_entity_id FROM json_each(?) v CROSS JOIN percepts p ON p.id = v.value
       WHERE p.actor_self = 0 AND p.text IS NOT NULL ORDER BY p.id`, j);
   const remaining = ps.filter((p) => !said.has(p.id) && p.actor_entity_id !== me);
   if (!remaining.length) return out;
   const ids = remaining.map((p) => p.id);
   if (guard) soft(core, 'points.norms', () => loadPointNorms(core, ids, memo), null);
-  const glances = glancesOf(core, ids);
+  const glances = guard && ids.every((id) => guard.glances.has(id)) ? guard.glances : glancesOf(core, ids);
   for (const p of remaining) {
     const x = { kind: /** @type {const} */ ('percept'), id: p.id };
     const lim = ownLimit(core, x, glances.get(p.id) ?? null, memo);

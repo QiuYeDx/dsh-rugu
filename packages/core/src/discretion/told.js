@@ -2,7 +2,7 @@
 // 「告诉过谁」唯一的真相来源是她自己说出去的那条感知（outcome 'failed' 的从来不会生成感知，所以不算）。
 import { parseRef, refOf, enqueueJob, completeJob } from '../store/index.js';
 import { dcfg, clip, parseJson, hkey, metric, warn, errCode, soft, softAsync, raceDeadline, newToken, TURN_TAINT_MARK, HOUR } from './util.js';
-import { memoryFacts, selfId, settingInfo, descriptorTraits, rightsEquivalents } from './facts.js';
+import { matchTexts, memoryFacts, selfId, settingInfo, descriptorTraits, rightsEquivalents } from './facts.js';
 import { circleOf, presenceMembers, audienceOf, audiencePeople, recordKnowledge, firstSeen } from './knowledge.js';
 import { features, overlapScore, coverage, idfFor, sentenceVector, storedVectors, cosine } from './match.js';
 import { expireMemoryCache } from './norms.js';
@@ -201,14 +201,18 @@ function expireSubjectCache(core, mref, settingKey, memo) {
  *（重合分的高低只说明对得上，不说明细节——同步比对拿不到 IDF 和向量，换个代词复述的整句话分数也到不了 2 倍门槛）。
  * 注入时给的是「说个大概」的，照样只算说了个大概。
  */
-function matchSync(core, p, cands, memo) {
+export function matchSync(core, p, cands, memo) {
   const cfg = dcfg(core);
-  const uf = features(core, p.text, { settingKey: p.setting_key, memo });
+  const batch = {};
+  const uf = features(core, p.text, { settingKey: p.setting_key, memo, batch });
   const matched = [];
-  for (const [, c] of cands) {
-    const f = memoryFacts(core, c.mref, memo);
-    if (!f.exists || !f.text) continue;
-    const mf = features(core, f.text, { memo });
+  // 以下候选的名字和实体只参与集合交集、覆盖率，不挑第一个命中，不需要激活排序。
+  batch.unordered = true;
+  const texts = cands.size >= 8 ? soft(core, 'told.texts', () => matchTexts(core, cands.values()), null) : null;
+  for (const [ref, c] of cands) {
+    const text = texts?.has(ref) ? texts.get(ref) : memoryFacts(core, c.mref, memo).text;
+    if (!text) continue;
+    const mf = features(core, text, { memo, batch });
     const s = overlapScore(core, uf, mf, { memo });
     if (s < cfg.told.minOverlap) continue;
     const full = c.verdict !== 'share_vague' && (s >= cfg.told.minOverlap * 2 || coverage(uf, mf) >= cfg.told.fullCoverage);

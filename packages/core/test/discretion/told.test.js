@@ -5,6 +5,28 @@ import { makeWorld } from './world.js';
 import { runJobs } from '../../src/maintenance.js';
 import { JOB_POSTCHECK, JOB_TOLD_SCAN } from '../../src/discretion/index.js';
 import { FakeLLM, FakeEmbedding } from '../fakes/index.js';
+import { matchSync } from '../../src/discretion/told.js';
+
+test('回流批读和逐条比对完全一致，保留次序、说了多少和正文预读失败时的退路', async () => {
+  const { W, group } = await scene('t-match-batch');
+  try {
+    const p = { text: '周三 1234 去面试，周末 5678 去公园', setting_key: group.key };
+    const all = new Map();
+    for (let i = 0; i < 12; i++) {
+      const m = i % 2 ? W.assertion({ text: p.text }) : W.episode({ settingKey: group.key, title: p.text });
+      all.set(W.ref(m), { mref: m, verdict: i % 3 ? 'share' : 'share_vague' });
+    }
+    const expected = [...all].flatMap((entry) => matchSync(W.core, p, new Map([entry]), new Map()).matched);
+    assert.equal(expected.length, all.size);
+    assert.deepEqual(matchSync(W.core, p, all, new Map()).matched, expected);
+    const read = W.core.store.all.bind(W.core.store);
+    W.core.store.all = (sql, ...args) => {
+      if (sql.startsWith('SELECT id, text FROM assertions WHERE id IN')) throw Error('模拟批读失败');
+      return read(sql, ...args);
+    };
+    assert.deepEqual(matchSync(W.core, p, all, new Map()).matched, expected);
+  } finally { await W.cleanup(); }
+});
 
 async function scene(name, opt = {}) {
   const W = await makeWorld({ name, llm: opt.llm });
