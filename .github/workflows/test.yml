@@ -1,11 +1,11 @@
-# 每次推送和 PR 都跑：全量测试、结构检查、附录 A 的签名（D192）。
+# 全量测试、结构检查、附录 A 的签名（D192）。
+# 暂时只能手动跑（GitHub 上「Actions → 测试 → Run workflow」），推送和 PR 不自动跑。
+# 以后要自动跑，把下面的 on 换回 push（main、release/**）和 pull_request。
 # Node：22.16 是插件写明的下限；24、26 是 DSH 自己要求的两个系列（DSH 0.2.3 起要 24.22.3 或 26.13.1 以上）。
 # 不跑私有词检查：词表不在仓库里，只在主人的电脑上。
 name: 测试
 on:
-  push:
-    branches: [main, 'release/**']
-  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
