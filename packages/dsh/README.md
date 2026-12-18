@@ -27,6 +27,10 @@
 
 现在是公开 beta。
 
+<p align="center">
+  <a href="https://github.com/QiuYeDx/dsh-rugu/blob/main/CHANGELOG.md"><img src="https://raw.githubusercontent.com/QiuYeDx/dsh-rugu/main/packages/dsh/assets/update-021.webp" width="480" alt="如故更新一览：管理页提速、长会话优化、后台整理与对话恢复。点击查看更新日志。"></a>
+</p>
+
 ## 功能
 
 **记得**
