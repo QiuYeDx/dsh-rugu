@@ -166,6 +166,39 @@ test('迁移：已有数据的库先调备份钩子；钩子失败就不迁移',
   } finally { ok.close(); }
 }));
 
+test('迁移 026 只增加守护索引，旧版只读不升级，退回旧代码仍按新库只读', withDir('mig-guard', async (dir) => {
+  const file = path.join(dir, 'm.db');
+  const old = MIGRATIONS.slice(0, 25);
+  const previous = await openStore({ file, migrations: old });
+  const rows = (s) => s.all('SELECT * FROM sources ORDER BY id');
+  let before;
+  try {
+    for (const mode of ['inferred', 'overheard', 'self_generated']) {
+      previous.run("INSERT INTO sources(owner_kind,owner_id,percept_id,mode,at) VALUES ('assertion',1,2,?,123)", mode);
+    }
+    previous.run("INSERT INTO sources(owner_kind,owner_id,percept_id,mode,at) VALUES ('episode',3,2,'overheard',456)");
+    before = rows(previous);
+  } finally { previous.close(); }
+  const ro = await openStore({ file, readOnly: true });
+  try { assert.equal(schemaVersionOf(ro), 25); } finally { ro.close(); }
+  const upgraded = await openStore({ file, migrations: MIGRATIONS.slice(0, 26), backup: () => 'snap.db' });
+  try {
+    assert.deepEqual(upgraded.migration.applied, [26]);
+    assert.equal(upgraded.migration.backup, 'snap.db');
+    assert.deepEqual(rows(upgraded), before);
+    const plan = upgraded.all(`EXPLAIN QUERY PLAN SELECT s.percept_id FROM sources s JOIN percepts p ON p.id = s.percept_id
+        WHERE s.owner_kind = 'episode' AND s.owner_id = ?`, 3);
+    assert.ok(plan.every((r) => !r.detail.includes('guard_')), '普通证据查询不走守护专用索引');
+    assert.equal(upgraded.get("SELECT count(*) AS n FROM sqlite_schema WHERE type='index' AND name GLOB 'guard_*'").n, 6);
+    assert.equal(upgraded.pragma('quick_check'), 'ok');
+  } finally { upgraded.close(); }
+  const fallback = await openStore({ file, migrations: old });
+  try {
+    assert.equal(fallback.readOnlyReason, 'newer-schema');
+    assert.deepEqual(rows(fallback), before);
+  } finally { fallback.close(); }
+}));
+
 test('迁移：一个迁移失败，整体回滚', withDir('mig-fail', async (dir) => {
   const file = path.join(dir, 'm.db');
   const broken = [...MIGRATIONS, { version: SCHEMA_VERSION + 1, name: 'broken', owner: 'store', tables: ['x'], up(db) { db.exec('CREATE TABLE x (a)'); db.exec('THIS IS NOT SQL'); } }];

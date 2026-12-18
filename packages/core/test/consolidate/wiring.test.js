@@ -30,7 +30,11 @@ test('接线（真模块）：第 1 步切出原文窗口，第 9 步夜里嵌�
     const lines = [['friend', '周末一起去爬山吗'], ['her', '好呀，我也想去'], ['friend', '那就周六早上集合']];
     lines.forEach(([who, text], i) => fp.say('smallGroup', who, text, { at: t0 + i * 10_000, perceivedAt: t0 + i * 10_000 }));
     clock.set(t0 + 30_000);   // 离第一条才半分钟（< 空闲 2 分钟、不到 5 条）：白天的切窗口不会切它
-    core.mods.intake.drain(core);
+    // 一次 drain 达到时间预算会让出执行权。三次独立提交最多各用一次，断言前先排完队。
+    for (let i = 0; i < lines.length; i++) {
+      const result = core.mods.intake.drain(core);
+      if (!result.waiting) break;
+    }
     assert.ok(core.store.get('SELECT count(*) AS n FROM percepts').n >= 3);
     assert.equal(core.store.get('SELECT count(*) AS n FROM raw_windows').n, 0, '窗口还没切');
 

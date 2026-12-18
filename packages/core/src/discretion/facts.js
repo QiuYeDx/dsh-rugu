@@ -382,7 +382,7 @@ function members(w) {
 }
 
 // 复用 readFacts 的解释，预读只替换逐条取行。每批独立构造，缺行和旧窗口沿用单条逻辑。
-export function loadFacts(core, kind, ids, memo) {
+export function loadFacts(core, kind, ids, memo, nonRelay) {
   const missing = [...new Set(ids)].filter((id) => !memo.has(`facts:${kind}:${id}`));
   if (!missing.length) return;
   const db = core.store;
@@ -408,7 +408,20 @@ export function loadFacts(core, kind, ids, memo) {
       b.ids = [...new Set(members(b.row))].sort((a, b) => a - b);
       for (const id of b.ids) all.add(id);
     }
-    const ps = new Map(db.all(`SELECT id, actor_entity_id FROM percepts WHERE id ${inIds}`, JSON.stringify([...all])).map((p) => [p.id, p]));
+    const arg = JSON.stringify([...all]);
+    const rows = nonRelay ? db.all(`SELECT p.id, p.actor_entity_id, p.actor_self,
+        (p.text IS NULL OR p.text_state = 'retracted') AS unavailable,
+        CASE WHEN p.norm_state = 'assessed' THEN n.origin_exposure_json END AS origin
+        FROM percepts p LEFT JOIN flow_norms n ON n.owner_kind = 'percept' AND n.owner_id = p.id
+        WHERE p.id ${inIds}`, arg) : db.all(`SELECT id, actor_entity_id FROM percepts WHERE id ${inIds}`, arg);
+    const ps = new Map();
+    for (const p of rows) {
+      ps.set(p.id, p);
+      if (!nonRelay) continue;
+      // G2 只认别人私下的原话。仅已评估感知直接使用存下来的来源等级，未评估或未知仍完整核对。
+      const rank = parseJson(p.origin, null)?.exposureRank;
+      if (p.actor_self || p.actor_entity_id == null || p.unavailable || (Number.isFinite(rank) && rank > 0)) nonRelay.add(p.id);
+    }
     for (const b of byId.values()) if (b.ids.length) b.ps = b.ids.map((id) => ps.get(id)).filter(Boolean);
   }
   if (kind === 'assertion' || kind === 'episode') {

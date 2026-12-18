@@ -425,7 +425,7 @@ export async function guardUtterance(core, q) {
       add(pt.m, memoryFacts(core, pt.m, memo).percept ?? null, 'secret', pt.by, pt.text);
     }
     if (pointsOnly) continue;
-    const lim = points.length ? null : ownLimit(core, m, g, memo);
+    const lim = points.length || (m.kind === 'window' && batchScan?.plainWindows.has(m.id)) ? null : ownLimit(core, m, g, memo);
     if (lim) {
       // 只点了名不让谁知道的（名单，没有原话）：只有这里有被点名的人（或他的关系人）、或者这里的人看不全时才算往外说
       if (lim.source === 'list' && (lim.deny ?? []).length && !incomplete && !denyReaches(core, lim.deny, people, me, memo)) continue;
@@ -437,6 +437,7 @@ export async function guardUtterance(core, q) {
       // 情节、事实是转写过的，不在「几乎原样转述」的守护范围里
       for (const id of f.perceptIds.slice(0, GUARD_WINDOW_MEMBERS)) {
         if (cands.length >= scan) break;
+        if (batchScan?.nonRelay.has(id)) continue;
         const pm = { kind: 'percept', id };
         const mp = memoryFacts(core, pm, memo).percept ?? null;
         if (relayable(pm, mp)) add(pm, mp, 'relay', mp.actor_entity_id, mp.text);

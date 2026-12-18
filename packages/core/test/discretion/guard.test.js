@@ -87,6 +87,7 @@ test('守护的经历摘要按段合并成员、去重后倒序取 400 条，不
       db.run("INSERT INTO sources(owner_kind,owner_id,percept_id,mode,confidence,at) VALUES ('episode',?,?,'overheard',1,?)", b.id, ps[0], W.now());
     });
     W.assess(ps[0], { restriction: 'strict' });
+    W.assess(ps[1], { restriction: 'strict' });
     const simple = W.assertion({ text: '普通事实' });
     const inferred = W.assertion({ text: '推断', certainty: 'inferred', sources: [{ percept: ps[0], speaker: owner }] });
     const memo = guardMemo();
@@ -98,11 +99,66 @@ test('守护的经历摘要按段合并成员、去重后倒序取 400 条，不
     assert.equal(limitedPoints(W.core, a, memo).length, 0);
     assert.equal(limitedPoints(W.core, b, memo)[0].m.id, ps[0]);
     assert.equal(limitedPoints(W.core, inferred, memo)[0].m.id, ps[0]);
+    // 排第 401 的感知不能补进来。第 400 条同时从两条路径命中也只算一次。
+    db.run("INSERT INTO sources(owner_kind,owner_id,percept_id,mode,confidence,at) VALUES ('episode',?,?,'overheard',1,?)", a.id, ps[2], W.now());
+    glance(W, ps[2], { limit: 'soft', quoteOk: true, quote: '不外传' });
+    const fact = W.assertion({ text: '要去参加演出', sources: [{ percept: ps[3], speaker: owner }] });
+    W.D.writeNorm(W.core, fact, { restriction: 'strict' });
+    const extras = Array.from({ length: 126 }, () => W.episode({ settingKey: dm.key, title: '空白经历' }));
+    const large = [a, b, ...extras];
+    const expected = limitedPoints(W.core, a, new Map());
+    assert.ok(expected.some((point) => point.ref === W.ref(fact)));
+    const all = db.all.bind(db);
+    let reversed = 0;
+    db.all = (sql, ...args) => { if (sql.includes('guard_reverse')) reversed++; return all(sql, ...args); };
+    for (const batch of [[a, b], large]) {
+      const local = guardMemo();
+      const projection = prepareGuardScan(W.core, batch, local);
+      assert.deepEqual(projection.members.get(a.id), [ps[3], ps[2]]);
+      assert.deepEqual(projection.members.get(b.id), [ps[0]]);
+      assert.deepEqual(limitedPoints(W.core, a, local), expected);
+      assert.deepEqual(limitedPoints(W.core, b, local), limitedPoints(W.core, b, new Map()));
+      assert.equal(local.has(`pointSources:episode:${a.id}`), false);
+      assert.deepEqual(sourcesOf(W.core, a, local).percepts, ps.slice(2).reverse());
+    }
+    assert.equal(reversed, 1);
+    db.run("UPDATE glances SET limit_kind = 'none' WHERE percept_id = ?", ps[2]);
+    db.run("UPDATE sources SET mode = 'inferred' WHERE owner_kind = 'assertion' AND owner_id = ?", fact.id);
+    assert.deepEqual(prepareGuardScan(W.core, large, guardMemo()).members.get(a.id), []);
     for (const m of [a, b]) {
       assert.equal(memo.has(`facts:episode:${m.id}`), false);
       assert.deepEqual(sourcesOf(W.core, m, memo), sourcesOf(W.core, m, new Map()));
       assert.deepEqual(memoryFacts(W.core, m, memo), memoryFacts(W.core, m, new Map()));
     }
+  } finally { await W.cleanup(); }
+});
+
+test('原文窗口省去不可能转述的正文，仍守住私话、未评估成员和来自公开场合的叮嘱', async () => {
+  const { W, dm, y, owner, pal, say, reasons } = await scene('guard-window-reads');
+  try {
+    const db = W.core.store;
+    const ps = ['一起去吃晚饭', '准备去参加周末的比赛', '刚刚约好了下个月去旅行', '要去参加秋季音乐会'].map(
+      (text) => W.percept({ settingKey: dm.key, actor: owner, text }));
+    const window = { kind: 'window', id: Number(db.run(`INSERT INTO raw_windows(setting_key, visible_to, members_json,
+        first_percept, last_percept, n_percepts, t_start, t_end, text, created_at)
+        VALUES (?, 'setting-audience', ?, ?, ?, 4, ?, ?, '上周的聊天', ?)`,
+    dm.key, JSON.stringify(ps), ps[0], ps[3], W.now(), W.now(), W.now()).lastInsertRowid) };
+    for (const id of ps.slice(0, 3)) W.assess(id, { sensitivity: 0.95, originExposure: { exposureRank: id === ps[1] ? 0 : 2, persistenceRank: 1 } });
+    const memo = guardMemo();
+    const scan = prepareGuardScan(W.core, [window], memo);
+    assert.ok(scan.plainWindows.has(window.id));
+    assert.deepEqual([...scan.nonRelay].sort((a, b) => a - b), [ps[0], ps[2]]);
+    assert.ok(!memo.has('facts:percept:' + ps[0]));
+    assert.deepEqual(memoryFacts(W.core, window, memo), memoryFacts(W.core, window, new Map()));
+    assert.deepEqual(memoryFacts(W.core, { kind: 'percept', id: ps[0] }, memo), memoryFacts(W.core, { kind: 'percept', id: ps[0] }, new Map()));
+    const ledger = [W.ref(window), ...Array.from({ length: 8 }, (_, i) => W.ref(W.assertion({ text: '普通内容' + i })))];
+    W.session('trip', y.key, { ledger });
+    W.turn('trip', [pal]);
+    glance(W, ps[2], { limit: 'strict', quoteOk: true, quote: '别外传' });
+    const next = guardMemo();
+    assert.ok(!prepareGuardScan(W.core, [window], next).plainWindows.has(window.id));
+    assert.deepEqual(limitedPoints(W.core, window, next), limitedPoints(W.core, window, new Map()));
+    assert.deepEqual(reasons(await say('刚刚约好了下个月去旅行', y, 'trip')).slice(0, 2), ['guard:secret', 'p' + ps[2]]);
   } finally { await W.cleanup(); }
 });
 
@@ -126,7 +182,7 @@ test('整段限制和段内叮嘱分别生效，摘要读取失败仍逐条核�
     const all = db.all.bind(db);
     let tried = false;
     db.all = (sql, ...args) => {
-      if (sql.includes('json_group_array(id)')) { tried = true; throw Error('摘要不可用'); }
+      if (sql.includes('json_group_array(member)')) { tried = true; throw Error('摘要不可用'); }
       return all(sql, ...args);
     };
     assert.deepEqual(await check('下个月要去南边试音'), ['guard:secret', 'p' + row]);

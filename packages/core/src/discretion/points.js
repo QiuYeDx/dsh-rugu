@@ -22,8 +22,56 @@ const POINT_JOIN = `CROSS JOIN flow_norms n ON n.owner_kind = 'assertion' AND n.
 
 // 经历的成员取直接归属和来源的并集。每段独立去重、倒序、截断，和单条查询共用一套条件。
 const episodeMembers = (ids) => `SELECT id FROM percepts WHERE episode_id IN (${ids})
-    UNION SELECT percept_id AS id FROM sources WHERE owner_kind = 'episode' AND owner_id IN (${ids}) AND percept_id IS NOT NULL
+    UNION SELECT percept_id AS id FROM sources WHERE owner_kind = 'episode' AND owner_id IN (${ids}) AND +percept_id IS NOT NULL
     ORDER BY id DESC LIMIT ?`;
+
+// 只有这三类成员可能命中 findPoints。事实暂不判断限制，后面仍会核对场合规矩、时点和全部来源。
+// 和迁移 026 的部分索引条件一致。INDEXED BY 避免 SQLite 改走宽表主键逐条取正文。
+const MEMBER_INPUTS = [
+  ['percept_id', "glances INDEXED BY guard_glances WHERE state = 'done' AND quote_ok <> 0 AND limit_kind IN ('soft','strict')"],
+  ['owner_id', "flow_norms INDEXED BY guard_limits WHERE owner_kind = 'percept' AND (restriction <> 'none' OR allow_json IS NOT NULL OR deny_json IS NOT NULL)"],
+  ['percept_id', "sources INDEXED BY guard_fact WHERE owner_kind = 'assertion' AND +percept_id IS NOT NULL AND mode NOT IN ('inferred','self_generated')"],
+];
+const memberCandidates = MEMBER_INPUTS.map(([key, src]) => `SELECT ${key} AS pid FROM ${src}`).join(' UNION ALL ');
+const memberTest = MEMBER_INPUTS.map(([key, src]) => `EXISTS (SELECT 1 FROM ${src} AND ${key} = member)`).join(' OR ');
+const episodeSummary = `SELECT e.id,
+    (e.header <> '' OR e.narrative <> '' OR e.title <> '') AS has_text,
+    (n.owner_id IS NOT NULL AND (n.restriction IS NOT 'none' OR n.allow_json IS NOT NULL OR n.deny_json IS NOT NULL)) AS restricted`;
+const episodeTable = `FROM episodes e LEFT JOIN flow_norms n ON n.owner_kind = 'episode' AND n.owner_id = e.id`;
+
+// 反查只展开命中的经历。第 400 个编号取自未筛选的完整并集，不能把原本排在界外的叮嘱补进来。
+// 一元 + 让 SQLite 先按原话编号查覆盖索引，再用本批经历集合过滤，避免两组编号做笛卡尔积。
+const reverseMembers = `WITH wanted AS (SELECT value FROM json_each(?)),
+    candidates AS MATERIALIZED (SELECT DISTINCT pid FROM (${memberCandidates})),
+    hits AS MATERIALIZED (
+      SELECT p.episode_id AS ep, c.pid FROM candidates c CROSS JOIN percepts p INDEXED BY guard_direct
+        ON p.id = c.pid AND +p.episode_id IS NOT NULL AND +p.episode_id IN wanted
+      UNION
+      SELECT s.owner_id, c.pid FROM candidates c CROSS JOIN sources s INDEXED BY guard_reverse
+        ON s.percept_id = c.pid AND s.owner_kind = 'episode' AND +s.percept_id IS NOT NULL AND +s.owner_id IN wanted
+    ), bounds AS MATERIALIZED (
+      SELECT e.id, (SELECT id FROM (${episodeMembers('e.id')}) LIMIT 1 OFFSET ?) AS cutoff
+      FROM (SELECT DISTINCT ep AS id FROM hits) e
+    ), selected AS (
+      SELECT h.ep, json_group_array(h.pid ORDER BY h.pid DESC) AS members FROM hits h JOIN bounds b ON b.id = h.ep
+      WHERE b.cutoff IS NULL OR h.pid >= b.cutoff GROUP BY h.ep
+    )
+    ${episodeSummary}, s.members ${episodeTable} LEFT JOIN selected s ON s.ep = e.id WHERE e.id IN wanted`;
+
+function episodeSummaries(db, episodes) {
+  const arg = JSON.stringify(episodes);
+  const indexed = db.migration?.to >= 26;
+  // 小批次或全库候选很多时，逐段走索引更省。探测有界，阈值只选读法，不截断结果。
+  if (indexed && episodes.length >= 128 &&
+      !db.get(`SELECT 1 FROM (${memberCandidates}) LIMIT 1 OFFSET ?`, episodes.length * 32)) {
+    return db.all(reverseMembers, arg, PERCEPTS_MAX, PERCEPTS_MAX - 1);
+  }
+  // 旧版只读库没有这些索引，仍按段返回所有成员。
+  const filter = indexed ? `WHERE ${memberTest}` : '';
+  return db.all(`${episodeSummary}, (SELECT json_group_array(member) FROM
+      (SELECT id AS member FROM (${episodeMembers('e.id')})) ${filter}) AS members
+      ${episodeTable} WHERE e.id IN (SELECT value FROM json_each(?))`, PERCEPTS_MAX, arg);
+}
 
 // 只给外发守护用。摘要不能放进 memoryFacts，后面核对原话、受众或撤回时间时仍要有完整的来源。
 export function prepareGuardScan(core, refs, memo) {
@@ -42,22 +90,18 @@ export function prepareGuardScan(core, refs, memo) {
     for (const r of rows) skip.add(refOf('assertion', r.id));
   }
   const restricted = [];
+  const members = new Map();
   if (episodes.length) {
-    const rows = core.store.all(`SELECT e.id,
-        (coalesce(e.header,'') <> '' OR coalesce(e.narrative,'') <> '' OR coalesce(e.title,'') <> '') AS has_text,
-        (n.owner_id IS NOT NULL AND (n.restriction IS NOT 'none' OR n.allow_json IS NOT NULL OR n.deny_json IS NOT NULL)) AS restricted,
-        (SELECT json_group_array(id) FROM (${episodeMembers('e.id')})) AS members
-        FROM episodes e LEFT JOIN flow_norms n ON n.owner_kind = 'episode' AND n.owner_id = e.id
-        WHERE e.id IN (SELECT value FROM json_each(?))`, PERCEPTS_MAX, JSON.stringify(episodes));
-    for (const r of rows) {
+    for (const r of episodeSummaries(core.store, episodes)) {
       const key = refOf('episode', r.id);
       if (!r.has_text) { skip.add(key); continue; }
-      memo.set(`pointSources:episode:${r.id}`, { percepts: JSON.parse(r.members), facts: [] });
+      members.set(r.id, JSON.parse(r.members ?? '[]'));
       pointsOnly.add(key);
       if (r.restricted) restricted.push(r.id);
     }
   }
-  prepareGuardBatch(core, refs.filter((m) => !skip.has(refOf(m.kind, m.id))), memo, pointsOnly);
+  const scan = { skip, pointsOnly, members, plainWindows: new Set(), nonRelay: new Set() };
+  prepareGuardBatch(core, refs.filter((m) => !skip.has(refOf(m.kind, m.id))), memo, scan);
   // 段内有叮嘱时守那几点。只有还要核对整段自身限制时，才展开原文、完整来源与知情依据。
   const whole = restricted.filter((id) => !limitedPoints(core, { kind: 'episode', id }, memo).length);
   if (whole.length) {
@@ -67,19 +111,19 @@ export function prepareGuardScan(core, refs, memo) {
     loadSourceStates(core, [], whole, memo);
     for (const id of whole) pointsOnly.delete(refOf('episode', id));
   }
-  return { skip, pointsOnly };
+  return scan;
 }
 
 // 外发守护的一小批候选。只预取原始行，限制、听众、例外、去重和截断仍在原来的遍历中判断。
-export function prepareGuardBatch(core, refs, memo, pointsOnly) {
+export function prepareGuardBatch(core, refs, memo, scan) {
   const guard = memo.get(GUARD_READS);
   const groups = new Map();
   const load = (kind, ids) => {
-    loadFacts(core, kind, ids, memo);
+    loadFacts(core, kind, ids, memo, kind === 'window' ? scan?.nonRelay : undefined);
     loadPointNorms(core, ids, memo, kind);
   };
   for (const m of refs) {
-    if (m.kind === 'episode' && pointsOnly?.has(refOf(m.kind, m.id))) continue;
+    if (m.kind === 'episode' && scan?.members.has(m.id)) continue;
     if (!['assertion', 'episode', 'window', 'percept', 'entity', 'impression'].includes(m.kind)) continue;
     if (!groups.has(m.kind)) groups.set(m.kind, []);
     groups.get(m.kind).push(m.id);
@@ -98,6 +142,7 @@ export function prepareGuardBatch(core, refs, memo, pointsOnly) {
 
   const parts = [];
   const rawIds = new Set(groups.get('percept') ?? []);
+  const actors = [];
   const own = (kind) => (groups.get(kind) ?? []).filter((id) => {
     const r = guard.norms.get(refOf(kind, id));
     return r && (r.restriction !== 'none' || r.allow_json != null || r.deny_json != null);
@@ -108,13 +153,18 @@ export function prepareGuardBatch(core, refs, memo, pointsOnly) {
   const toCheck = new Set(ownAssertions);
   for (const m of refs) {
     if (!isWhole(core, m, memo)) continue;
-    const { percepts, facts } = sourcesOf(core, m, memo);
-    if (percepts.length || facts.length) parts.push({ key: refOf(m.kind, m.id), percepts, facts, rows: [] });
+    // 局部候选不写入 sourcesOf 的完整来源缓存。空集也是一次成功的检查。
+    const projected = m.kind === 'episode' && scan?.members.get(m.id);
+    const { percepts, facts } = projected ? { percepts: projected, facts: [] } : sourcesOf(core, m, memo);
+    const key = refOf(m.kind, m.id);
+    if (percepts.length || facts.length) parts.push({ key, percepts, facts, rows: [] });
+    else if (projected) guard.points.set(key, { rows: [], ids: [] });
   }
   if (parts.length) {
+    const indexed = core.store.migration?.to >= 26;
     const rows = core.store.all(`SELECT DISTINCT x.part, a.id, a.imp FROM (
         SELECT j.key AS part, s.owner_id AS id FROM json_each(?) j CROSS JOIN json_each(j.value) v
-        CROSS JOIN sources s ON s.percept_id = v.value AND s.owner_kind = 'assertion' AND s.mode NOT IN ('inferred','self_generated')
+        CROSS JOIN sources s ${indexed ? 'INDEXED BY guard_fact' : ''} ON s.percept_id = v.value AND +s.percept_id IS NOT NULL AND s.owner_kind = 'assertion' AND s.mode NOT IN ('inferred','self_generated')
         UNION ALL SELECT j.key AS part, v.value AS id FROM json_each(?) j CROSS JOIN json_each(j.value) v
       ) x ${POINT_JOIN} ORDER BY x.part, a.imp DESC, a.id DESC`,
     JSON.stringify(parts.map((x) => x.percepts)), JSON.stringify(parts.map((x) => x.facts)));
@@ -126,16 +176,26 @@ export function prepareGuardBatch(core, refs, memo, pointsOnly) {
     const ids = [...new Set(parts.flatMap((x) => x.percepts))];
     // 只筛「段里哪句原话有自己的叮嘱」。ownLimit 对感知只可能来自第一眼、限制或名单。
     // 仅由场合规矩变严的原话在 ownLimit 里本来就被 strictPlace 排除。
-    // 事实那一路已在上面用全部来源查过。窗口本身与 G2 转述仍然逐条核对全部成员。
+    // 事实那一路已在上面查过。窗口的成员限制和 G2 转述分别核对。
     const arg = JSON.stringify(ids);
-    const possible = new Set(core.store.all(`SELECT g.percept_id AS id FROM json_each(?) j CROSS JOIN glances g ON g.percept_id = j.value
+    const possible = new Set(core.store.all(`SELECT g.percept_id AS id FROM json_each(?) j CROSS JOIN glances g ${indexed ? 'INDEXED BY guard_glances' : ''} ON g.percept_id = j.value
         WHERE g.state = 'done' AND g.quote_ok <> 0 AND g.limit_kind IN ('soft','strict')
         UNION ALL SELECT n.owner_id AS id FROM json_each(?) j CROSS JOIN flow_norms n ON n.owner_kind = 'percept' AND n.owner_id = j.value
         WHERE n.restriction <> 'none' OR n.allow_json IS NOT NULL OR n.deny_json IS NOT NULL`,
       arg, arg).map((r) => r.id));
     const need = new Set(possible);
+    const ownWindows = new Set(own('window'));
     for (const id of groups.get('window') ?? []) {
-      for (const pid of memoryFacts(core, { kind: 'window', id }, memo).perceptIds) {
+      const window = memoryFacts(core, { kind: 'window', id }, memo);
+      const pids = window.perceptIds;
+      // 即使不用读正文，判断叮嘱是否只回答了本人时仍可用到这些身份。
+      for (const speaker of window.speakers) actors.push(speaker);
+      // 只在所有成员都已筛过、窗口和成员均无自身限制时省去整窗规范合并。
+      // 仍保留上面的段内事实，原文转述也仍按原来的顺序与上限遍历。
+      const plain = scan && !ownWindows.has(id) && pids.length <= PERCEPTS_MAX && !pids.some((pid) => possible.has(pid));
+      if (plain) scan.plainWindows.add(id);
+      for (const pid of pids) {
+        if (plain && scan.nonRelay.has(pid)) continue;
         need.add(pid);
         rawIds.add(pid);
       }
@@ -146,7 +206,6 @@ export function prepareGuardBatch(core, refs, memo, pointsOnly) {
     for (const id of missing) guard.glances.set(id, gs.get(id) ?? null);
     for (const part of parts) guard.points.set(part.key, { rows: part.rows, ids: part.percepts.filter((id) => possible.has(id)) });
   }
-  const actors = [];
   for (const id of rawIds) {
     const p = memoryFacts(core, { kind: 'percept', id }, memo).percept;
     if (p && !p.actor_self && p.actor_entity_id != null) actors.push(p.actor_entity_id);
@@ -248,10 +307,10 @@ export function limitedPoints(core, m, memo = new Map()) {
 }
 
 function findPoints(core, m, memo) {
-  const { percepts, facts } = sourcesOf(core, m, memo);
-  if (!percepts.length && !facts.length) return [];
   const batchPoints = memo.get(GUARD_READS)?.points.get(refOf(m.kind, m.id));
   if (batchPoints && !batchPoints.rows.length && !batchPoints.ids.length) return [];
+  const { percepts, facts } = batchPoints ? { percepts: batchPoints.ids, facts: [] } : sourcesOf(core, m, memo);
+  if (!batchPoints && !percepts.length && !facts.length) return [];
   const me = selfId(core, memo);
   const out = [];
   const said = new Set();   // 已经由事实代表的原话

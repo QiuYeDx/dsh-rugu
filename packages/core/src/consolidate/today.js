@@ -161,7 +161,7 @@ function renormSummaries(core, at, p) {
     const ev = core.store.all(`SELECT s.percept_id AS pid, p.norm_state, fn.updated_at AS nat, fn.version AS nver
         FROM sources s JOIN percepts p ON p.id = s.percept_id
         LEFT JOIN flow_norms fn ON fn.owner_kind = 'percept' AND fn.owner_id = s.percept_id
-        WHERE s.owner_kind = 'episode' AND s.owner_id = ?`, id);
+        WHERE s.owner_kind = 'episode' AND s.owner_id = ? ORDER BY s.id`, id);
     if (!ev.length || ev.some((e) => e.norm_state !== 'assessed')) continue;
     // 证据的规范状态（版本 + 时间）没变就不重算；进程重启后最多每条再算一次（幂等）
     const stamp = ev.map((e) => `${e.pid}:${e.nver ?? 0}:${e.nat ?? 0}`).join(',');
