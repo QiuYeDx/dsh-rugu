@@ -40,15 +40,43 @@ node .agents/skills/rugu-release/scripts/smoke.mjs <安装目录> <版本>
 
 保存两个包的 integrity。核对文件清单、迁移、入口、UI、授权文件及私有内容。脚本检查模块确实来自独立安装目录、插件清单与核心版本一致、评测入口可载入、空库可写且星图能查询。它不替代宿主实机验证。源码改动后重新打包和试装。
 
-## 4. 仅在授权范围内发布
+## 4. 分两次验证和发布
 
-1. 推送候选分支，复核远端 SHA。发布前再次核对两个包的目标版本、登录身份和目标 registry，使用刚才验过的 tgz。稳定版用 latest，预发布版用约定的其他 dist-tag。
-2. **先发核心，再发插件**。用 `npm publish <核心tgz> --access public --tag <通道>`。从目标仓库读取 `npm view rugu-core@<版本> version dist.integrity`，确认版本可下载且摘要相同，再发布插件。核对 `npm view dsh-rugu@<版本> version dependencies dist.integrity` 和两个 dist-tag。
-3. 在另一个干净目录仅安装 `dsh-rugu@<版本>`，让 npm 自行解析核心，再运行同一冒烟脚本。检查用户安装说明。DSH 插件界面更新存在延迟时，可提示用户选精确版本并重启。
-4. 按仓库惯例让 main 和发布分支指向通过检查的提交，使用快进或已有的合并流程。创建附注标签 `v<版本>`，核对其解析后的提交，推送标签并发布 GitHub Release。说明用户可感知的变化、安装、备份、回退限制及兼容性。核实 Release 链接、预发布标记和版本。
+推送候选分支，复核远端 SHA、两个包的现有版本和维护者。使用第 3 步验过的原始 tgz，稳定版通道用 `latest`，预发布版明确指定其他通道。
+
+**提前告诉用户要分别确认两个包。** 登录、发布核心、发布插件可能各弹一次安全密钥验证。`npm whoami` 成功只证明登录有效，核心包的确认也不能代替插件包的确认。两次发布之间可能要等几分钟，提前提醒用户保留浏览器。
+
+- 用户就绪后再在交互终端中运行命令。出现 `Press ENTER to open in the browser` 时按回车，立即告知用户当前包名和版本，请本人在最新的 npm 页面验证。本次发布验证页约 5 分钟后失效，实际以 npm 提示为准。保留终端会话，等待命令退出。不要并行发包或在验证仍有效时重复打开页面。
+- 若 `npm whoami --registry=https://registry.npmjs.org/` 返回 401，先运行 `npm login --auth-type=web --registry=https://registry.npmjs.org/` 并复核账号。发布过程中出现认证挑战时先看当前终端的提示，避免误判为登录失效。
+
+**逐行执行以下命令。每次发布后均须等到该包通过核验，下一步才能开始。**
+
+```sh
+npm publish <核心tgz> --registry=https://registry.npmjs.org/ --access public --tag <通道> --ignore-scripts
+node .agents/skills/rugu-release/scripts/wait-npm.mjs rugu-core <版本> <打包目录> <通道>
+npm publish <插件tgz> --registry=https://registry.npmjs.org/ --access public --tag <通道> --ignore-scripts
+node .agents/skills/rugu-release/scripts/wait-npm.mjs dsh-rugu <版本> <打包目录> <通道>
+```
+
+## 5. 区分已受理、已可见和可安装
+
+- `npm publish` 显示 `+ 包名@版本`、`being processed` 或 HTTP 202 时，npm 已受理。公共仓库可能仍显示旧版。此时只轮询，不重发。先等目标版本出现，再请求标准 tarball 地址，避免过早请求产生 404 缓存。
+- [等待脚本](scripts/wait-npm.mjs)只读公共 npm，按本地 tgz 计算 SHA-512，核对远端版本、通道、插件的精确核心依赖和标准地址下载内容。最多等约 10 分钟。退出码 0 才通过，2 表示到时仍未确认，1 表示配置、内容或请求异常。遇到非零退出先诊断，不能据此判断需要重新发布。
+- 即使 `latest` 已更新，标准下载地址仍可能暂时返回 404。本次遇到 `Cache-Control: max-age=300` 和 `Age: 229`，需再等约 71 秒。按实际缓存剩余时间等待。加查询参数能下载仅可用于诊断，最终仍需用普通地址验证。
+- 两个包均通过后，在另一个独立目录以全新缓存**只装插件**，让 npm 自动解析核心。核对锁文件中两个版本和 integrity 与封版包一致。PowerShell 读取含空键的 package-lock.json 时用 `ConvertFrom-Json -AsHashtable`。在仓库根目录执行以下命令。
+
+```sh
+npm install --prefix <新安装目录> --cache <空缓存目录> --registry=https://registry.npmjs.org/ --workspaces=false --prefer-online --ignore-scripts --no-audit --no-fund dsh-rugu@<版本>
+node .agents/skills/rugu-release/scripts/smoke.mjs <新安装目录> <版本>
+npm view rugu-core@<通道> version --registry=https://registry.npmjs.org/ --prefer-online
+npm view dsh-rugu@<通道> version --registry=https://registry.npmjs.org/ --prefer-online
+```
+
+按仓库惯例快进或合并 main，创建附注标签 `v<版本>`，核对标签解引用后的提交，推送并发布 GitHub Release。说明变化、安装、备份、回退限制及兼容性。若 GitHub 已提前发布，核对原发布说明再更新同一 Release，移除「等待 npm」提示并补上安装命令和两个包的链接。DSH 插件列表可能稍晚刷新，可提示用户指定精确版本并重启。
 
 ## 中断后接续
 
-- 权限、网络或二次验证失败时先重新查询远端。版本缺失与查询失败分开判断。已存在且摘要相同的包直接复用，摘要不同则停止并报告，不能覆盖版本、移动已有标签或擅自撤包。
+- 认证回调 `/-/v1/done` 返回 404 可能表示验证页面过期。区分认证回调、版本查询和压缩包下载三类 404。先核对命令退出状态和远端版本，若已受理或结果不明，先等待并追查。确认未受理且版本不存在时，等用户就绪后仅为失败的包重新发起验证。不要转发带认证参数的链接或原始日志。
+- 已存在且摘要相同的包直接复用，摘要不同则停止并报告，不能覆盖版本、移动已有标签或擅自撤包。版本已存在但通道不符时单独核对 dist-tag，不要重发同版本。
 - 核心已发而插件未发时只续发插件。两个包都已发而标签或 Release 未完成时只补缺失步骤。不要把未上线的包写成用户已经可以更新。
 - 最终列出两个包的版本和可用性、提交与标签、安装验证、跳过项和遗留风险。区分 npm 发布、GitHub 发布与本机上线，分别报告。
