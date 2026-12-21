@@ -7,6 +7,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { planPatch, runPatch, resolveBridgeDir, MARK, TOOLS, RESTRICT_REL } from '../../scripts/bridge-whitelist-patch.mjs';
+import { whitelistState } from '../../src/host/selfcheck.js';
 import { planInstall, applyPlan, ROW, NAME, LEGACY_NAME } from '../../scripts/install.mjs';
 import { tmpDir, rmDir } from '../fakes/index.js';
 
@@ -102,13 +103,46 @@ test('白名单补丁：桥接目录从 --bridge 或配置文件的 host.adapter
   rmDir(dir);
 });
 
-// 真的桥接（可选）：PM_QQ_BRIDGE_DIR 指向桥接目录时，只读它的白名单文件，在内存里算一遍补丁和还原（不写任何文件）
-test('白名单补丁对真的桥接文件（可选，只读）：锚点找得到、补上缺的工具行、还原后和原文一字不差', { skip: !process.env.PM_QQ_BRIDGE_DIR }, () => {
+// 撤销会去掉历次安装的标记行。独立构造无如故补丁的基线，保留手加的工具和别的插件补丁。
+function checkWhitelist(src) {
+  const original = src.replace(/^\uFEFF/, '');
+  const eol = original.includes('\r\n') ? '\r\n' : '\n';
+  const clean = original.split(eol)
+    .filter((line) => !TOOLS.some((t) => line.trimStart().startsWith(`'${t}', ${MARK}`)))
+    .join(eol);
+  for (const input of new Set([src, clean])) {
+    const before = whitelistState(input);
+    const p = planPatch(input);
+    assert.equal(p.ok, true, p.error);
+    assert.deepEqual(p.changes.map((c) => c.line.trim().split(',')[0]), before.missing.map((t) => `'${t}'`));
+    if (!before.missing.length) assert.ok(p.next === input.replace(/^\uFEFF/, ''), '已齐全的白名单不应被改写');
+    const after = whitelistState(p.next);
+    assert.ok(after.found);
+    assert.deepEqual(after.missing, [], '打完补丁后启动自检应能识别所有记忆工具');
+    const again = planPatch(p.next);
+    assert.ok(again.ok && !again.changes.length && again.next === p.next, '重复应用应保持原文');
+    const back = planPatch(p.next, { revert: true });
+    assert.ok(back.ok && back.next === clean, '撤销后应逐字回到无如故补丁的基线');
+  }
+}
+
+test('白名单兼容性：干净文件、已安装、旧三项补丁和手工配置都能补齐并安全还原', () => {
+  const installed = planPatch(RESTRICT).next.replace('dsh-rugu', 'dsh-persona-memory');
+  const legacy = installed.split('\n').filter((line) => !line.includes("'memory_look'")).join('\n');
+  const manual = RESTRICT.replace("  'todo_write',", "  'todo_write',\n  'memory_note', // 手工配置");
+  for (const src of [RESTRICT, installed, legacy, manual, planPatch(manual).next]) {
+    checkWhitelist(src);
+    checkWhitelist('\uFEFF' + src.replaceAll('\n', '\r\n'));
+  }
+  assert.throws(() => checkWhitelist(RESTRICT.replace("  'todo_write',", '')), /找不到锚点/);
+  assert.throws(() => checkWhitelist(RESTRICT + `// 无关内容 ${MARK}\n`), /逐字回到/);
+});
+
+test('白名单补丁对真的桥接文件（可选，只读）：核对现有状态、补齐、重复应用和撤销', { skip: !process.env.PM_QQ_BRIDGE_DIR }, (t) => {
   const src = fs.readFileSync(path.join(process.env.PM_QQ_BRIDGE_DIR, RESTRICT_REL), 'utf8');
-  const p = planPatch(src);
-  assert.equal(p.ok, true, p.error);
-  assert.equal(planPatch(p.next).changes.length, 0);
-  assert.equal(planPatch(p.next, { revert: true }).next, src.replace(/^﻿/, ''));
+  const { missing } = whitelistState(src);
+  t.diagnostic(missing.length ? `原文件缺少 ${missing.join('、')}，只在内存中补齐` : '原文件已放行全部记忆工具');
+  checkWhitelist(src);
 });
 
 /** 合成的 DSH 家目录：profiles/desktop/package.json。 */

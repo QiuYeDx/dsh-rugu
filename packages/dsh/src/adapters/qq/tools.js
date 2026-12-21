@@ -1,6 +1,6 @@
 // 桥接 MCP 工具的全量分类（§4.6、§11.1 工具表）和关口②要用的 Utterance 解析。
-// 工具名单来自只读核对桥接的 src/mcp-snowluma-safe.js（52 个）和 src/mcp-host-server.js（1 个）；
-// 桥接升级加了工具而这里没分类，契约测试和启动自检会报出来（PM_QQ_BRIDGE_DIR 指向桥接目录时，测试逐个核对）。
+// 桥接的两个正式标签 v1.1.1、v1.1.2 有 52 个 QQ 工具和 1 个宿主工具，后续提交 6f288a6 新增 13 个 QQ 工具。
+// qq-realfs.test.js 用参考名单核对分类表；设了 PM_QQ_BRIDGE_DIR 时还会检查本机桥接声明的工具有没有漏分类。
 // 平台到属性的翻译（§4.4）：「写常驻规则」「定时发送」「把话带进另一个群」「写进桥接自己的笔记」都只是
 // 目标场合 × 留存方式（once / recurring-context）× 延时，核心不认识这些说法。
 import { canonicalKey, splitKey } from './files.js';
@@ -22,7 +22,7 @@ export const QQ_TOOL_CLASSES = Object.freeze({
   qq_send_message: 'speak', qq_send_burst: 'speak', qq_reply: 'speak', qq_send_group_message: 'speak',
   qq_send_private_message: 'speak', qq_send_sticker: 'speak', qq_send_voice: 'speak', qq_send_web_image: 'speak',
   qq_send_poke: 'speak', qq_ask_group_session: 'speak',
-  // dsh-qq 1.1.2：把一句话念成语音发出去，文字要过审视
+  // 云语音：把一句话念成语音发出去，文字要过审视
   qq_speak: 'speak',
   // 延时说话：登记时审，桥接到点代发时没有钩子
   qq_schedule_create: 'defer', qq_schedule_update: 'defer',
@@ -39,12 +39,12 @@ export const QQ_TOOL_CLASSES = Object.freeze({
   qq_get_message_images: 'read', qq_list_stickers: 'read', qq_get_sticker_image: 'read', qq_list_voices: 'read',
   qq_get_self_image: 'read', qq_search_images: 'read', qq_preview_image: 'read', qq_cross_group_query: 'read',
   qq_schedule_list: 'read',
-  // dsh-qq 1.1.2：自己的 QQ 空间和资料（只读，只在主人私聊里）
+  // 自己的 QQ 空间和资料（只读，只在主人私聊里）
   qq_qzone_list: 'read', qq_qzone_feeds: 'read', qq_my_profile: 'read',
   // 和说话无关（qq_report_feedback / qq_request_mode_change 的文字只到主人那里，主人对记忆有全部知情权，§9.3.7）
   qq_mark_read: 'none', qq_set_wake_config: 'none', qq_schedule_delete: 'none', qq_memory_remove: 'none',
   qq_memory_clear: 'none', qq_report_feedback: 'none', qq_request_mode_change: 'none',
-  // dsh-qq 1.1.2：撤回自己的消息；QQ 空间和签名、昵称这些只在主人私聊里可用、发出前桥接自己要主人确认（CONFIRM_NOTE），不算她对别人开口
+  // 撤回自己的消息；QQ 空间和签名、昵称这些只在主人私聊里可用、发出前桥接自己要主人确认（CONFIRM_NOTE），不算她对别人开口
   qq_recall: 'none', qq_qzone_post: 'none', qq_qzone_delete: 'none', qq_qzone_like: 'none', qq_qzone_comment: 'none',
   qq_set_signature: 'none', qq_set_nickname: 'none', qq_set_online_status: 'none', qq_set_input_status: 'none',
 });

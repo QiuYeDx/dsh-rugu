@@ -82,17 +82,59 @@ test('真文件系统：rename 覆盖写入后 fs.watch 收到事件、防抖读
   assert.equal(reads, r0, '停掉后不再读');
 });
 
+// 参考名单取自桥接源码，独立于如故分类表。适配新工具时对照上游更新，在没有本机桥接的 CI 里也能查漏项和多余项。
+const BASE_QQ = `
+  qq_ask_group_session qq_collect_sticker qq_cross_group_query qq_get_active_members qq_get_forward_msg
+  qq_get_group_history qq_get_group_members qq_get_message_detail qq_get_message_images qq_get_my_recent_messages
+  qq_get_person qq_get_prompt qq_get_recent_messages qq_get_self_image qq_get_sticker_image qq_get_unread_messages
+  qq_list_groups qq_list_stickers qq_list_voices qq_mark_read qq_memory_append qq_memory_clear qq_memory_query
+  qq_memory_remove qq_note_person qq_owner_group_rule qq_owner_peek_group qq_preview_image qq_reply qq_report_feedback
+  qq_request_mode_change qq_schedule_create qq_schedule_delete qq_schedule_list qq_schedule_update qq_search_images
+  qq_send_burst qq_send_group_message qq_send_message qq_send_poke qq_send_private_message qq_send_sticker qq_send_voice
+  qq_send_web_image qq_set_sticker_remark qq_set_wake_config qq_slang_query qq_slang_submit qq_social_state qq_status
+  qq_sticker_note qq_wait_for_messages
+`.trim().split(/\s+/); // dsh-qq 20cb7fd、e113f07
+const ACCOUNT_QQ = `
+  qq_my_profile qq_qzone_comment qq_qzone_delete qq_qzone_feeds qq_qzone_like qq_qzone_list qq_qzone_post qq_recall
+  qq_set_input_status qq_set_nickname qq_set_online_status qq_set_signature qq_speak
+`.trim().split(/\s+/); // 6f288a6 加入，170c027 核对
+
+test('桥接 MCP 参考名单：分类表覆盖已适配版本的全部声明，不能漏项或多出拼错的名字', () => {
+  assert.deepEqual(Object.keys(QQ_TOOL_CLASSES).sort(), [...BASE_QQ, ...ACCOUNT_QQ].sort());
+  assert.deepEqual(Object.keys(HOST_TOOL_CLASSES), ['snowluma_status']);
+});
+
+// 只读声明，不加载或执行桥接。实际安装的版本只需要它声明过的工具都有分类。
+function checkTools(src, classes, file) {
+  const names = new Set();
+  for (const call of src.matchAll(/\bserver\s*\.\s*(?:tool|registerTool)\s*\(\s*/g)) {
+    if (src.slice(src.lastIndexOf('\n', call.index) + 1, call.index).trimStart().startsWith('//')) continue;
+    const name = /^(['"`])([\w.-]+)\1\s*,/.exec(src.slice(call.index + call[0].length))?.[2];
+    assert.ok(name, `${file} 有无法识别的工具声明，请核对注册方式`);
+    names.add(name);
+  }
+  assert.ok(names.size, `${file} 未识别到工具声明`);
+  const missing = [...names].filter((n) => !Object.hasOwn(classes, n) || !classes[n]);
+  assert.deepEqual(missing, [], `${file} 没分类的工具：${missing.join(', ')}`);
+  return names;
+}
+
+test('桥接 MCP 兼容性：旧版和扩展版都能用，新增未分类工具或无法解析声明仍报错', () => {
+  const declarations = (tools) => tools.map((n) => `server.tool(\n  '${n}', schema)`).join('\n');
+  const old = declarations(BASE_QQ);
+  assert.equal(checkTools(old + '\n// server.tool("unused", schema)', QQ_TOOL_CLASSES, 'qq').size, 52);
+  assert.equal(checkTools(declarations([...BASE_QQ, ...ACCOUNT_QQ]), QQ_TOOL_CLASSES, 'qq').size, 65);
+  assert.throws(() => checkTools(old + '\nserver.tool("qq_new", schema)', QQ_TOOL_CLASSES, 'qq'), /没分类.*qq_new/);
+  assert.throws(() => checkTools('server.registerTool("host_new", schema)', HOST_TOOL_CLASSES, 'host'), /没分类.*host_new/);
+  assert.throws(() => checkTools(old + '\nserver.tool(dynamicName, schema)', QQ_TOOL_CLASSES, 'qq'), /无法识别/);
+  assert.throws(() => checkTools('', HOST_TOOL_CLASSES, 'host'), /未识别到/);
+});
+
 const BRIDGE = process.env.PM_QQ_BRIDGE_DIR;
-test('桥接 MCP 服务器里的工具全部已分类（PM_QQ_BRIDGE_DIR 指向桥接目录时才跑；只读桥接代码）', { skip: !BRIDGE && '没设 PM_QQ_BRIDGE_DIR' }, () => {
-  const names = (file, re) => {
-    const src = fs.readFileSync(path.join(BRIDGE, 'src', file), 'utf8');
-    return [...new Set([...src.matchAll(re)].map((m) => m[1]))];
-  };
-  const qq = names('mcp-snowluma-safe.js', /server\.tool\(\s*'([a-z0-9_]+)'/g);
-  const host = names('mcp-host-server.js', /server\.tool\(\s*'([a-z0-9_]+)'/g);
-  assert.ok(qq.length > 10);
-  const missing = [...qq.filter((n) => !QQ_TOOL_CLASSES[n]), ...host.filter((n) => !HOST_TOOL_CLASSES[n])];
-  assert.deepEqual(missing, [], `没分类的工具：${missing.join(', ')}`);
-  const stale = Object.keys(QQ_TOOL_CLASSES).filter((n) => !qq.includes(n));
-  assert.deepEqual(stale, [], `桥接里已经没有的工具：${stale.join(', ')}`);
+test('桥接 MCP 服务器里的工具全部已分类（PM_QQ_BRIDGE_DIR 指向桥接目录时才跑；只读桥接代码）', { skip: !BRIDGE && '没设 PM_QQ_BRIDGE_DIR' }, (t) => {
+  const check = (file, classes) => checkTools(fs.readFileSync(path.join(BRIDGE, 'src', file), 'utf8'), classes, file);
+  const qq = check('mcp-snowluma-safe.js', QQ_TOOL_CLASSES);
+  assert.ok(qq.size > 10 && qq.has('qq_send_message'), 'QQ 工具声明异常，请核对桥接版本和注册方式');
+  const host = check('mcp-host-server.js', HOST_TOOL_CLASSES);
+  t.diagnostic(`桥接源码声明 QQ 工具 ${qq.size} 个、宿主工具 ${host.size} 个，均已分类`);
 });
