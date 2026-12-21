@@ -20,12 +20,16 @@ test('写了版本号的几处都相同，而且是合法的 semver', () => {
 });
 
 /** 文字里有没有写着版本 v 本身：1.2.3-rc.1 是另一个版本，不算写了 1.2.3（文档和代码里会提到 DSH 的预发布版，D192）。 */
-const mentions = (text, v) => new RegExp(`(?<![\\d.])${v.replace(/[.]/g, '\\.')}(?!-?[0-9A-Za-z]|\\.\\d)`).test(text);
+// 宿主与如故可能恰好同版。只跳过明确写在 DSH 后的宿主版本，同一行其他位置仍然检查。
+const mentions = (text, v) => new RegExp(`(?<!\\bDSH )(?<![\\d.])${v.replace(/[.]/g, '\\.')}(?!-?[0-9A-Za-z]|\\.\\d)`).test(text);
 
 test('认版本号：只认它自己，前后带 v、标点、中文都算；别的预发布版、更长的号码不算', () => {
   for (const s of ['9.8.7', 'v9.8.7', '版本9.8.7。', '"9.8.7"', '9.8.7.']) assert.equal(mentions(s, '9.8.7'), true, s);
   for (const s of ['9.8.7-rc.3', '19.8.7', '9.8.71', '1.9.8.7', '9.8.7.1']) assert.equal(mentions(s, '9.8.7'), false, s);
   assert.equal(mentions('装 9.8.7-rc.3 试试', '9.8.7-rc.3'), true);
+  assert.equal(mentions('DSH 9.8.7–9.9 的工具', '9.8.7'), false);
+  assert.equal(mentions('DSH 9.8.7 搭配如故 9.8.7', '9.8.7'), true);
+  assert.equal(mentions('dsh-rugu 9.8.7', '9.8.7'), true);
 });
 
 test('别处没有写死现在的版本号（只在 VERSION_SPOTS 那几个文件里）', () => {
