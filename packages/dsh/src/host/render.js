@@ -74,6 +74,19 @@ const itemOf = (it, itemMax) => {
 const itemText = (it, itemMax) => itemOf(it, itemMax).t;
 /** 主人手写的数（不小于 0 的有限数字）；null / 不给 = 跟着核心走。 */
 const manual = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
+
+// D198：增量消息和工具返回会留在会话里。时间以核心当时渲染的那一刻为准，不能拿缓存命中或回放时的钟点代替。
+function datedHead(head, base) {
+  const { at, tzOffsetMin: offset } = base ?? {};
+  if (!Number.isFinite(at) || !Number.isInteger(offset) || Math.abs(offset) > 1440) return head;
+  const local = new Date(at + offset * 60_000);
+  if (!Number.isFinite(local.getTime())) return head;
+  const date = local.toISOString().slice(0, 16).replace('T', ' ');
+  const pad = (n) => String(n).padStart(2, '0');
+  const mins = Math.abs(offset);
+  const zone = `UTC${offset < 0 ? '-' : '+'}${pad(Math.floor(mins / 60))}:${pad(mins % 60)}`;
+  return `${head}\n本段生成于 ${date} ${zone}，段内相对时间以此为准。`;
+}
 /** 核心的配置快照（读不到用默认值）。 */
 const capsOf = (coreConfig) => { try { return recallCaps(coreConfig && typeof coreConfig === 'object' && coreConfig.recall ? coreConfig : DEFAULTS); } catch { return recallCaps(DEFAULTS); } };
 
@@ -198,13 +211,14 @@ export function renderInjectBlock(layers, { inject = {}, style = 'guided', coreC
   const rcTurn = items.some((it) => it?.layer === 'recollect' || it?.layer === 'outline');
   const note = rcTurn ? String(layers?.recollect?.note ?? '') : '';
   const itemMax = manual(inject.itemChars);
-  const full = renderBlock(items, { style, note, itemMax: null });
+  const head = datedHead(headsFor(style).block, layers?.timeBase);
+  const full = renderBlock(items, { head, style, note, itemMax: null });
   const blockManual = manual(inject.blockMaxChars);
   const block = blockManual ?? (K.blockMaxChars + K.working.budgetChars + hostExtra(full));
   const rcRoom = rcTurn ? Math.max(0, manual(inject.recollectChars) ?? K.recollect.auto.totalChars) : 0;
   const shManual = manual(inject.sinceHereChars);
   const maxChars = block + rcRoom + sinceHereRoom(items, shManual ?? K.sinceHere.chars, itemMax, shManual == null);
-  const r = renderBlock(items, { maxChars, style, note, itemMax });
+  const r = renderBlock(items, { head, maxChars, style, note, itemMax });
   return { ...r, recollect: recollectLog(layers, rcTurn), truncated: truncatedOf(full, r) };
 }
 
@@ -222,10 +236,11 @@ export function renderRecallResult(layers, { tools = {}, style = 'guided', coreC
   const rcTurn = items.some((it) => it?.layer === 'recollect' || it?.layer === 'outline');
   const note = rcTurn ? String(layers?.recollect?.note ?? '') : '';
   const itemMax = manual(tools.itemChars);
-  const full = renderToolResult(items, { style, note, itemMax: null, maxChars: Infinity });
+  const head = datedHead(headsFor(style).tool, layers?.timeBase);
+  const full = renderToolResult(items, { head, style, note, itemMax: null, maxChars: Infinity });
   const m = manual(tools.recollectChars);
   const maxChars = m != null ? (rcTurn ? Math.max(1600, m) : 1600) : K.ceiling.tool + hostExtra(full);
-  const r = renderToolResult(items, { style, note, maxChars, itemMax });
+  const r = renderToolResult(items, { head, style, note, maxChars, itemMax });
   return { ...r, recollect: recollectLog(layers, rcTurn), truncated: truncatedOf(full, r) };
 }
 /**
@@ -257,6 +272,7 @@ const recollectLog = (layers, rcTurn) => (rcTurn && layers?.recollect?.log && ty
  * @returns {{text: string, used: object[], truncated: number}}
  */
 export function renderLookResult(layers, { tools = {}, style = 'guided', coreConfig = null } = {}) {
+  const head = datedHead(headsFor(style).tool, layers?.timeBase);
   const itemMax = manual(tools.itemChars);
   const go = (maxChars, im) => {
     const note = layers?.look?.note ? clip(sanitizeForPrompt(layers.look.note), 200) : '';
@@ -274,7 +290,7 @@ export function renderLookResult(layers, { tools = {}, style = 'guided', coreCon
       if (o.cut) clipped += 1;
       total += charLen(line) + 1;
     }
-    return { text: out.length ? [headsFor(style).tool, ...(note ? [note] : []), ...out].join('\n') : '', used, clipped };
+    return { text: out.length ? [head, ...(note ? [note] : []), ...out].join('\n') : '', used, clipped };
   };
   const full = go(Infinity, null);
   const m = manual(tools.recollectChars);
@@ -286,7 +302,7 @@ export function renderLookResult(layers, { tools = {}, style = 'guided', coreCon
  * memory_recall 工具的返回：一条一行，带来源说法和把握（§8.5）。核心的 rendered 已经带着来源说法（RecallItem.rendered：
  * 时态、来源说法、含糊程度都按目标场合渲染好了），provenance 只在 rendered 里没有它时才补在后面，不重复说两遍。
  */
-export function renderToolResult(items, { maxChars = 1600, style = 'guided', note = '', itemMax = null } = {}) {
+export function renderToolResult(items, { maxChars = 1600, style = 'guided', head = headsFor(style).tool, note = '', itemMax = null } = {}) {
   const out = [];
   const used = [];
   let clipped = 0;
@@ -314,5 +330,5 @@ export function renderToolResult(items, { maxChars = 1600, style = 'guided', not
     if (o.cut) clipped += 1;
     total += add + 1;
   }
-  return { text: out.length ? [headsFor(style).tool, ...(noteLine ? [noteLine] : []), ...out].join('\n') : '', used, clipped };
+  return { text: out.length ? [head, ...(noteLine ? [noteLine] : []), ...out].join('\n') : '', used, clipped };
 }

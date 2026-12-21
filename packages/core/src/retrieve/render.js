@@ -228,7 +228,9 @@ export function render(core, c, opt) {
     let hedge = '';
     let faint = '';
     if (sure < x.render.hedgeAbove) { hedge = L.maybe; faint = L.faint; } else if (sure <= x.render.sureAbove || maybeSame) hedge = L.maybe;
-    const time = m.time != null ? whenOf(core, m.time, at, timeStyle, tzOffsetMin) : '';
+    // D198：窗口原文自带绝对时间，前缀也用固定日期和钟点。聚焦截取后首行可能不在，不依赖正文里的日期。
+    const time = m.kind === 'window' ? formatTime(m.time, tzOffsetMin, at)
+      : m.time != null ? whenOf(core, m.time, at, timeStyle, tzOffsetMin) : '';
     const prefix = `（${[time, prov.text].filter(Boolean).join(L.sep)}）${hedge}`;
     // 对着问题截取（D155，只在回忆这条路上给 excerpt）：放不下时截和问题最对得上的那一段，不是从头截
     let focused = false;

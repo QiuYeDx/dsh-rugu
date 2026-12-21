@@ -259,6 +259,19 @@ for (const c of CHAOS) {
   }));
 }
 
+test('工作记忆回退：旁人插话后同日保留原时间，过了午夜作废', () => stateWorld(async ({ core, w, clock, state }) => {
+  clock.set('2026-12-20T23:58:00+08:00');
+  const { p1 } = sceneTalk(core, w, state);
+  const first = await core.mods.context.recall(core, sit(GROUP), INVOL);
+  clock.minutes(1);
+  percept(core, w, { actor: w.ids.ming, addressed: 'ambient' });
+  const hit = core.mods.context.recallCached(core, sit(GROUP));
+  assert.ok(ids(hit, 'working').includes(`p${p1.id}`));
+  assert.deepEqual(hit.timeBase, first.timeBase);
+  clock.minutes(1);
+  assert.deepEqual(core.mods.context.recallCached(core, sit(GROUP)).items, []);
+}));
+
 test('目标拿不到（判断不了能不能说）：fail closed——只给这个场合这一刻已经判过、缓存着的；没有就什么都不给，记 lost', () => stateWorld(async ({ core, w, state }) => {
   const { p1 } = sceneTalk(core, w, state);
   const first = await core.mods.context.recall(core, sit(GROUP), INVOL);

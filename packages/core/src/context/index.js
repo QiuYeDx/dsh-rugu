@@ -73,7 +73,7 @@ export async function refreshResident(core, settingKey) {
 export function markResidentDirty(core, settingKey) {
   const st = core.state.context;
   if (settingKey) res.markDirty(core, settingKey);
-  else for (const k of st.resident.keys()) if (k) st.dirty.add(k);
+  else for (const k of new Set([...st.resident.keys(), ...st.staged.keys(), ...st.refreshing.keys()])) res.markDirty(core, k);
 }
 
 /**
@@ -250,7 +250,6 @@ export function compaction(core, sessionId, phase) {
     residentItemsOf: (key) => res.residentItemsOf(core, key),
     onResidentDirty: (key) => {
       res.markDirty(core, key);
-      core.state.context.staged.delete(key);
       res.refreshResident(core, key).catch(() => { /* refreshResident 自己记日志 */ });
     },
   });

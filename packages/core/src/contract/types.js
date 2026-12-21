@@ -260,6 +260,7 @@ export {};
  */
 /**
  * @typedef {object} RecallLayers
+ * @property {{at: number, tzOffsetMin: number}} [timeBase]  条目中相对时间的基准（UTC 毫秒和当时的本地偏移分钟数，缓存保留原值）
  * @property {RecallItem[]} items
  * @property {0|1|2|3|4} degradeLevel
  * @property {string} traceId

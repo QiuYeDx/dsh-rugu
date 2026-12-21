@@ -33,7 +33,7 @@ import { buildWorking } from './working.js';
 import { sinceHereFor } from './since.js';
 import { recallDiag } from './diag.js';
 import { recollectNote, recollectOrder } from './recollect.js';
-import { sanitize, clip, charLen, whenText, nowText, spanText, dayStart, newTraceId, HOUR_MS, MINUTE_MS } from './text.js';
+import { sanitize, clip, charLen, whenText, nowText, spanText, dayStart, timeBase, sameRenderDay, newTraceId, HOUR_MS, MINUTE_MS } from './text.js';
 import { recallCaps, clipBody } from '../config/caps.js';
 
 const CONTENT = new Set(['share', 'share_vague']);
@@ -93,7 +93,7 @@ async function recallImpl(core, s, opt, pin) {
     // 目标拿不到：只认这一刻（之后没有新消息）已经判过的那一份，不用「工作记忆那一层还能用」的旧一份（判它时的目标更早）
     if (out.lost) return lostFallback(core, s, traceId, diag, { exactOnly: out.lost === 'target' });
     diag.done({ items: out.items.length });
-    return { items: out.items, degradeLevel: out.degradeLevel, traceId, ...(out.alreadySent > 0 ? { alreadySent: out.alreadySent } : {}),
+    return { items: out.items, degradeLevel: out.degradeLevel, traceId, timeBase: out.timeBase, ...(out.alreadySent > 0 ? { alreadySent: out.alreadySent } : {}),
       ...(out.recollect ? { recollect: out.recollect } : {}) };
   } catch (e) {
     // 各步都单独兜住了，到这里的是没想到的（D117）：记下来，已经算好、写进缓存的照给
@@ -112,7 +112,7 @@ function lostFallback(core, s, traceId, diag, { exactOnly = false } = {}) {
   try { r = cachedFor(core, s, { exactOnly }); } catch { r = null; }
   const n = Array.isArray(r?.items) ? r.items.length : 0;
   diag.done({ items: n, lost: n === 0 });
-  return n ? { items: r.items, degradeLevel: r.degradeLevel, traceId } : emptyLayers(core, traceId);
+  return n ? { items: r.items, degradeLevel: r.degradeLevel, traceId, timeBase: r.timeBase } : emptyLayers(core, traceId);
 }
 
 /**
@@ -160,7 +160,7 @@ export function recallCached(core, s) {
   try {
     if (isRestoring(core)) return emptyLayers(core, traceId, RESTORING_LEVEL);
     const r = cachedFor(core, s);
-    if (r?.hit) return { items: r.items, degradeLevel: r.degradeLevel, traceId };
+    if (r?.hit) return { items: r.items, degradeLevel: r.degradeLevel, traceId, timeBase: r.timeBase };
     if (!r?.set) return emptyLayers(core, traceId);
     // 宿主等不到回想、缓存里也没有能用的：这一轮她心里连工作记忆都没有（实测排查：应该很少）
     if (r.latest && !r.latest.actor_self && isToHer(r.latest)) { try { bumpMetric(core.store, 'wm.continuity.fallbackEmpty'); } catch { /* 只是计数 */ } }
@@ -186,7 +186,9 @@ function cachedFor(core, s, { exactOnly = false } = {}) {
   const latest = latestPercept(core, set.key);
   const entry = st.cache.get(cacheKeyOf(set.key, s.sessionId));
   const ttl = cfg.context.cacheTtlMin * MINUTE_MS;
-  const fresh = entry && core.now() - entry.at <= ttl;
+  // 这里缓存的是已经写好「今天」的文字。精确命中、只取工作记忆和出错回退都要过日界检查。
+  const now = core.now();
+  const fresh = entry && now - entry.at <= ttl && sameRenderDay(entry, now, cfg.time.tzOffsetMin);
   const exact = fresh && entry.latestId === (latest?.id ?? 0);
   const wmOnly = fresh && !exact && !exactOnly ? workingStillValid(core, set.key, entry) : null;
   if (!exact && !wmOnly) return { hit: false, set, latest };
@@ -207,7 +209,7 @@ function cachedFor(core, s, { exactOnly = false } = {}) {
     cfg, mode: entry.mode, sent: session ? sentTags(core, session) : new Set(), budgetChars: recallCaps(cfg).blockMaxChars, resend,
     budget: budgetState(core, session, core.now()), ...(entry.recollectTier ? { recollectTier: entry.recollectTier } : {}),
   });
-  return { hit: true, items, degradeLevel: entry.degradeLevel };
+  return { hit: true, items, degradeLevel: entry.degradeLevel, timeBase: { at: entry.at, tzOffsetMin: entry.tzOffsetMin } };
 }
 
 /**
@@ -270,6 +272,7 @@ async function compute(core, s, opt, { traceId, background, prefetch = false, pi
   const cfg = core.config.get();
   const at = core.now();
   const tz = cfg.time.tzOffsetMin;
+  const base = timeBase(at, tz);
   // 每一步单独兜住（D117，实测问题 #28）：出错的那一步按它的退路（多半是「这一层没有」）接着算，记 context.recall.fault.<步骤>；
   // 只有目标（判断不了能不能说，fail closed：只给这一刻已经判过、缓存着的那一份）和场合本身找不到时整轮不重新算
   const guard = (stage, fn, fallback) => {
@@ -417,7 +420,7 @@ async function compute(core, s, opt, { traceId, background, prefetch = false, pi
   let wm = prefetch ? noWm
     : guard('working', () => buildWorking(core, { key, focus, triggerEntityId, at, target, cfg, sent, placeOk, selfId, triggers: wmTriggers, fault: diag.fault }) ?? noWm, noWm);
   if (!prefetch && wm.entries.length) {
-    guard('cache', () => core.state.context.cache.set(cacheKey, { latestId, entries: wm.entries, degradeLevel: degrade(core), mode, at, partial: true, triggerEntityId }));
+    guard('cache', () => core.state.context.cache.set(cacheKey, { latestId, entries: wm.entries, degradeLevel: degrade(core), mode, ...base, partial: true, triggerEntityId }));
   }
 
   // 0c. 这之后他的事（D164，since.js）：对工作记忆的同一批人，同步、零 LLM 挑好候选（她和他上次在这里说完话以后她在别处知道的、关于他的事）。
@@ -619,7 +622,7 @@ async function compute(core, s, opt, { traceId, background, prefetch = false, pi
 
   // 6. 缓存（给 recallCached），然后按这个会话去重、打包。预取时替这一轮先判的不进这份缓存：它按预计的污点判，
   // 只用来让第二段的结论提前进判定缓存（按污点分开），不直接交给宿主
-  if (!prefetch) guard('cache', () => core.state.context.cache.set(cacheKey, { latestId, entries, degradeLevel, mode, at, triggerEntityId, ...(rcEff ? { recollectTier: rcEff } : {}),
+  if (!prefetch) guard('cache', () => core.state.context.cache.set(cacheKey, { latestId, entries, degradeLevel, mode, ...base, triggerEntityId, ...(rcEff ? { recollectTier: rcEff } : {}),
     ...(resendList.length ? { resend: resendList } : {}) }));
   // 算不出预算（D133）：这一轮不限（和原来「今天还没用」一样），记忆效果优先
   const budget = guard('budget', () => budgetState(core, session, at), () => ({ dayUsed: 0, dayLimit: Infinity, rollingLeft: Infinity }));
@@ -685,7 +688,7 @@ async function compute(core, s, opt, { traceId, background, prefetch = false, pi
   const alreadySent = mode === 'deliberate' ? guard('pack', () => countSent(entries, sent), 0) : 0;
   // 「找了哪儿」那一行（D155）和注入记录里的摘要：用打包之后真的给了她的回忆条目算
   const recollect = rc ? guard('recollect-note', () => recollectSummary(core, rc, items, { scored, key, at, placeOk }), null) : null;
-  return { items, degradeLevel, alreadySent, ...(recollect ? { recollect } : {}) };
+  return { items, degradeLevel, alreadySent, timeBase: base, ...(recollect ? { recollect } : {}) };
 }
 
 /**

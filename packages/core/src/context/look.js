@@ -9,7 +9,7 @@ import { activateExtras } from './people.js';
 import { shared } from './recall.js';
 import { markOf } from './recall.js';
 import { isRestoring } from './resident.js';
-import { charLen, newTraceId } from './text.js';
+import { charLen, newTraceId, timeBase } from './text.js';
 
 const CONTENT = new Set(['share', 'share_vague']);
 const KINDS = new Set(['episode', 'assertion', 'window', 'percept']);
@@ -61,8 +61,8 @@ export async function look(core, s, opt, { pin = null } = {}) {
     const budget = Math.max(200, Math.min(Number.isFinite(opt.budgetChars) && opt.budgetChars > 0 ? opt.budgetChars : tier.totalChars, tier.totalChars));
     const ctx = { core, key, at, cfg, target, placeOk, budget, opt, focus, deadlineMs: Number(opt.deadlineMs) || 8000,
       tz: cfg.time?.tzOffsetMin ?? null, cues: core.state.context.lookCues?.get(s.sessionId ?? key) ?? [] };
-    if (kind === 'open') return await openOne(ctx, out);
-    return await openSpan(ctx, out);
+    const result = kind === 'open' ? await openOne(ctx, out) : await openSpan(ctx, out);
+    return { ...result, timeBase: timeBase(at, ctx.tz) };
   } catch (e) {
     core.log.warn('context.look.error', { error: e?.code ?? e?.name ?? 'Error' });
     return out([], { reason: 'error' });

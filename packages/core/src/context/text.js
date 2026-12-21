@@ -9,6 +9,15 @@ export const DAY_MS = 24 * HOUR_MS;
 function offsetMs(at, tzOffsetMin) {
   return (tzOffsetMin == null ? -new Date(at).getTimezoneOffset() : tzOffsetMin) * MINUTE_MS;
 }
+/** D198：渲染时刻及当时的时区偏移，随结果一起交给宿主。 */
+export function timeBase(at, tzOffsetMin) {
+  return { at, tzOffsetMin: tzOffsetMin ?? -new Date(at).getTimezoneOffset() };
+}
+/** 已渲染的时间说法只在原时区、同一天内复用。 */
+export function sameRenderDay(base, now, tzOffsetMin) {
+  return now >= base.at && base.tzOffsetMin === timeBase(now, tzOffsetMin).tzOffsetMin
+    && dayStart(now, base.tzOffsetMin) === dayStart(base.at, base.tzOffsetMin);
+}
 /** 本地时间 'YYYY-MM-DD HH:MM'（注入里一律写绝对时间，F25）。 */
 export function fmtTime(at, tzOffsetMin) {
   const iso = new Date(at + offsetMs(at, tzOffsetMin)).toISOString();

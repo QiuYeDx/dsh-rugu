@@ -522,6 +522,12 @@ export function validateRecallLayers(v) {
     degradeLevel: num(c, l.degradeLevel, 'degradeLevel', { required: true, int: true, min: 0, max: 4 }),
     traceId: str(c, l.traceId, 'traceId', { required: true, allowEmpty: false, max: 200 }),
   };
+  if (l.timeBase !== undefined && obj(c, l.timeBase, 'timeBase', { required: true })) {
+    out.timeBase = {
+      at: time(c, l.timeBase.at, 'timeBase.at', { required: true }),
+      tzOffsetMin: num(c, l.timeBase.tzOffsetMin, 'timeBase.tzOffsetMin', { required: true, int: true, min: -1440, max: 1440 }),
+    };
+  }
   // 可选（D95）：有意回想时，有关但本周期已经给过她的条数
   const already = num(c, l.alreadySent, 'alreadySent', { int: true, min: 0 });
   if (already !== undefined) out.alreadySent = already;

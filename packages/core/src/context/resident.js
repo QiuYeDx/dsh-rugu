@@ -5,7 +5,7 @@
 //   - 出错返回上一次的冻结文本；DSH 重启后内存里没有冻结文本，先给只含核心自我的版本，再安排一次重新渲染。
 import { refOf, bumpMetric } from '../store/index.js';
 import { isOneOnOne } from '../contract/index.js';
-import { clip, clipSentence, sanitize, hash16, humanSpan, fmtDate, dayStart, safeJson, DAY_MS, MINUTE_MS } from './text.js';
+import { clip, clipSentence, sanitize, hash16, humanSpan, fmtDate, dayStart, timeBase, sameRenderDay, safeJson, DAY_MS, MINUTE_MS } from './text.js';
 import { noteResidentServed } from './ledger.js';
 import { cardFor, bestImpression, activateExtras } from './people.js';
 
@@ -90,7 +90,8 @@ export function residentFor(core, settingId) {
   try {
     const block = coreOnly(core);
     st.resident.set(key, { ...block, at: core.now(), partial: true });
-    if (key !== UNKNOWN) { st.dirty.add(key); scheduleRefresh(core, key); }
+    // partial 本身就要求刷新。首次读取时可能已在渲染，不要误把这次读取当成新的修改。
+    if (key !== UNKNOWN) scheduleRefresh(core, key);
     return block;
   } catch (e) {
     core.log.warn('context.resident.error', { error: e?.code ?? e?.name ?? 'Error' });
@@ -106,20 +107,27 @@ export function residentItemsOf(core, key) {
 }
 
 export function markDirty(core, key) {
-  if (key) core.state.context.dirty.add(key);
+  if (!key) return;
+  const st = core.state.context;
+  st.staged.delete(key);
+  st.dirty.add(key);
 }
 
 /** 该不该在这一次真实消息到来时重新渲染。 */
 export function needsRefresh(core, key) {
   const st = core.state.context;
   const f = st.resident.get(key);
-  if (!f || f.partial || st.dirty.has(key)) return true;
+  return !f || f.partial || st.dirty.has(key) || stale(core, f);
+}
+
+// 暂存和已换入的版本按同一时钟过期。换入本身不改变生成时间。
+function stale(core, f) {
   // 主人在管理页换了用法说明的写法（D125）：下一条真实消息时按新的写法重新渲染
   if ((f.style ?? 'guided') !== styleOf(core)) return true;
   // 过了午夜：冻结的文字里「今晚」「昨天」都差了一天（D148），下一条真实消息时重新渲染
   const now = core.now();
   const tz = core.config.get().time?.tzOffsetMin ?? null;
-  if (dayStart(now, tz) !== dayStart(f.at, tz)) return true;
+  if (!sameRenderDay(f, now, tz)) return true;
   return now - f.at > core.config.get().context.residentStaleMin * MINUTE_MS;
 }
 
@@ -142,10 +150,14 @@ export async function refreshResident(core, key, opt = {}) {
   const st = core.state.context;
   if (st.refreshing.has(key)) return st.refreshing.get(key);
   // 整体恢复期间不重新渲染：冻结的文本照给，标脏，恢复完（各模块重新 init）以后照常渲染
-  if (isRestoring(core)) { st.dirty.add(key); return undefined; }
+  if (isRestoring(core)) { markDirty(core, key); return undefined; }
+  // 本轮只消化开工前的变更。异步渲染期间再次标脏，保留标记让下一条真实消息重算。
+  st.staged.delete(key);
+  st.dirty.delete(key);
   const p = (async () => {
     try {
       const block = await render(core, key, opt);
+      if (st.dirty.has(key)) return;
       if (opt.stageAfter != null && performance.now() > opt.stageAfter) {
         st.staged.set(key, block);   // 回合已经开始了：别在回合中途换文本（F3、F6）
         return;
@@ -167,13 +179,13 @@ export function swapStaged(core, key) {
   const b = st.staged.get(key);
   if (!b) return;
   st.staged.delete(key);
+  if (st.dirty.has(key) || stale(core, b)) { st.dirty.add(key); return; }
   freeze(core, key, b);
 }
 
 function freeze(core, key, block) {
   const st = core.state.context;
-  st.resident.set(key, { ...block, at: core.now(), partial: false, style: styleOf(core) });
-  st.dirty.delete(key);
+  st.resident.set(key, { ...block, partial: false });
   noteResidentServed(core, key, block.itemIds);
 }
 
@@ -184,6 +196,7 @@ async function render(core, key, opt) {
   const R = cfg.context.resident;
   const at = core.now();
   const tz = cfg.time.tzOffsetMin;
+  const style = styleOf(core);
   const lines = [];
   const itemIds = [];
   const cb = coreBlockText(core);
@@ -307,7 +320,7 @@ async function render(core, key, opt) {
   }
   const text = lines.join('\n');
   if (setting == null) core.log.debug('context.resident.noSetting', {});
-  return { text, version: hash16(text), itemIds: [...new Set(itemIds)] };
+  return { text, version: hash16(text), itemIds: [...new Set(itemIds)], ...timeBase(at, tz), style };
 }
 
 /** 按这个场合渲染一条（settingKey：来源在这里时说「在这里」，称呼用这里的叫法）。 */
