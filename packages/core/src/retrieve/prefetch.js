@@ -11,6 +11,7 @@ import { registerPromptVersion } from '../store/kv.js';
 import { stripThinking, stripFences, jsonValuesIn } from '../ports/llm-text.js';
 import { buildCues, cuesEmpty } from './cues.js';
 import { runRecall } from './pipeline.js';
+import { vectorsCurrent } from './level.js';
 import { params } from './params.js';
 import { clip, errKind, latestPerceptAnywhere, latestPerceptOf, log, metric, safe, withDeadline } from './util.js';
 
@@ -93,20 +94,23 @@ export async function prefetch(core, settingKey, opt = { full: false }) {
   try {
     const st = core.state.retrieve;
     if (!st || st.disposed || !settingKey) return;
+    if (opt.signal?.aborted) return;
+    const clock = cacheClock(core);
     const { recall: rc } = params(core);
     const cues = buildCues(core, { settingKey, focusPerceptId: opt.focusPerceptId ?? null });
     if (cuesEmpty(cues)) return;
     const prev = st.prefetch.get(settingKey);
     // 线索和上次一样（纯超时唤醒、没有新消息）就跳过（§8.1）；上次是便宜的、这次要完整的照样做
-    if (prev && prev.key === cues.latestPerceptId && prev.cueHash === cues.hash && (prev.full || !opt.full)) return;
+    if (prev && !tooOld(core, prev) && prev.key === cues.latestPerceptId && prev.cueHash === cues.hash
+      && prev.set?.cues?.resolvedFocusId === cues.resolvedFocusId && (prev.full || !opt.full)) return;
     const rw = opt.full ? await rewriteCues(core, cues, opt.signal) : null;
     const rewrites = rw?.cues ?? [];
     const { set, queryVectors } = await runRecall(core, { settingKey, focusPerceptId: opt.focusPerceptId ?? null, trigger: 'prefetch' },
       { mode: 'involuntary', deadlineMs: rc.involuntary.deadlineMs, signal: opt.signal },
       { cues, noDense: !opt.full, rewrites, queryVectors: prev?.queryVectors ?? null });
-    if (st.disposed) return;
+    if (st.disposed || opt.signal?.aborted || set.failed || tooOld(core, clock)) return;
     store(core, settingKey, { key: cues.latestPerceptId, cueHash: cues.hash, full: !!opt.full, set, queryVectors, rewrites,
-      ...(rw ? { rewrite: rw } : {}), at: core.now(), any: latestPerceptAnywhere(core) });
+      ...(rw ? { rewrite: rw } : {}), ...clock, any: latestPerceptAnywhere(core) });
     metric(core, opt.full ? 'retrieve.prefetch.full' : 'retrieve.prefetch.cheap');
     // 对她说的消息：候选好了，让 context 在后台先过一遍关口①（第二段在预取时做，§9.3.5、D99）。旁听的便宜预取不跑第二段（§9.3.3）
     if (opt.full) {
@@ -142,20 +146,37 @@ export function cached(core, settingKey) {
   } catch { return null; }
 }
 
-/** 这一份算好以后过了 recall.prefetchTtlMin（D132）。 */
+/** 预取里有按「今天」「昨天」算好的时间范围。日期和偏移按开始计算时记录，不能按异步请求完成时记录。 */
+export function cacheClock(core) {
+  const at = core.now();
+  const offset = core.config.get().time?.tzOffsetMin ?? -new Date(at).getTimezoneOffset();
+  return { at, day: `${Math.floor((at + offset * 60_000) / 86_400_000)}:${offset}` };
+}
+
+/** 跨日、时区变化、时间回拨或超过 recall.prefetchTtlMin（D132）。 */
 function tooOld(core, e) {
   const ttl = Math.max(0, Number(params(core).x.prefetchTtlMin) || 0) * 60_000;
-  return ttl > 0 && Number.isFinite(e?.at) && core.now() - e.at > ttl;
+  const { at, day } = cacheClock(core);
+  return (e.day != null && e.day !== day) || at < e.at || (ttl > 0 && at - e.at > ttl)
+    || (!!e.queryVectors && !vectorsCurrent(core, e.queryVectors));
 }
 
 /**
  * 缓存条目（内部用：recall 复用查询向量、判断完整没有）。stale：这个场合来了新消息，或者算好以后过了 recall.prefetchTtlMin（aged）；
  * elsewhere：算好以后别处有了新的感知（D132）。stale 的候选不再沿用（查询向量照样可以复用：线索没变文字就没变）。
+ * @param {import('../core-types.js').CoreContext} core
+ * @param {string} settingKey
+ * @param {number|null|undefined} focusPerceptId
  */
-export function cacheEntry(core, settingKey) {
+export function cacheEntry(core, settingKey, focusPerceptId) {
   try {
     const e = core.state.retrieve?.prefetch.get(settingKey);
     if (!e) return null;
+    const cues = e.set?.cues;
+    // 同一批入库时 latestId 一样。显式指定焦点时窗口只看到那一句，不能借用后一条的候选或改写。
+    const sameFocus = (cues?.focusPerceptId ?? null) === (focusPerceptId ?? null)
+      || (focusPerceptId === e.key && cues?.focusPerceptId == null && cues?.resolvedFocusId === e.key);
+    if (!sameFocus) return null;
     const moved = e.key !== latestPerceptOf(core, settingKey);
     const aged = tooOld(core, e);
     const elsewhere = !Number.isSafeInteger(e.any) || e.any !== latestPerceptAnywhere(core);

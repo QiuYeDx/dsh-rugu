@@ -47,6 +47,24 @@ test('清扫：主表没有的、墓碑里的、原文已过期的窗口，嵌�
   } finally { await cleanup(); }
 });
 
+test('版本升级后只给旧失败行补一次机会，遵守原队列限速，清扫不重复复活坏数据', async () => {
+  const { core, cleanup } = await workerCore({ name: 'worker-sweep-legacy' });
+  try {
+    owners(core);
+    for (const id of [1, 2, 3]) addText(core, 'assertion', id, `事实 ${id}`);
+    core.store.run("UPDATE embed_texts SET status = 'failed', attempts = 5");
+    core.store.run("DELETE FROM assertions WHERE id = 3");
+    assert.equal(W(core).sweepVectors(core).requeued, 2);
+    assert.deepEqual(core.store.all('SELECT status, attempts FROM embed_texts').map((x) => [x.status, x.attempts]),
+      [['pending', 4], ['pending', 4]]);
+    assert.equal((await W(core).runEmbedQueue(core, { maxBatches: 1, batchSize: 1 })).embedded, 1);
+    core.store.run("UPDATE embed_texts SET status = 'failed', attempts = 5 WHERE status = 'pending'");
+    assert.equal(W(core).sweepVectors(core).requeued, 0);
+    assert.equal((await W(core).runEmbedQueue(core)).embedded, 0);
+    assert.equal(core.store.get("SELECT count(*) n FROM embed_texts WHERE status = 'done' AND attempts = 0").n, 1);
+  } finally { await cleanup(); }
+});
+
 test('start 先清扫，索引从清扫后的向量库冷加载', async () => {
   const { core, cleanup } = await workerCore({ name: 'worker-sweep-start', config: { worker: { enabled: false } } });
   try {

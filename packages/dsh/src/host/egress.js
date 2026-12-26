@@ -481,7 +481,7 @@ export function createEgress({ getPm, claims, tooltable, guard, assembler, hostC
     if (d?.kind !== 'accept' || MEMORY_TOOLS.includes(exec?.name)) return [];
     const sid = agentId(exec?.agent);
     const claim = sid ? claims.get(sid) : null;
-    if (!claim) return [];
+    if (!claim || assembler.memoryPaused?.(sid)) return [];
     // 工具的身份带服务前缀（不同服务的同名工具不混，评审）；给她看的提醒里也写这个全名，她记经验时照抄就对得上
     const tool = String(exec.name ?? '').trim();
     if (!tool) return [];
@@ -557,7 +557,7 @@ export function createEgress({ getPm, claims, tooltable, guard, assembler, hostC
     const hit = tooltable.lookup(exec.name, claim);
     const content = Array.isArray(d.content) ? d.content : result?.content;
     // 她用工具看了一条消息里的媒体（结果带图片，或者是配置里声明的看媒体工具，D116）：记下是哪一条，等她看完之后的想法和回话
-    if (media) { try { media.onToolResult(claim, exec, content); } catch { /* 只影响「看过的媒体」 */ } }
+    if (media && !assembler.memoryPaused?.(sid)) { try { media.onToolResult(claim, exec, content); } catch { /* 只影响「看过的媒体」 */ } }
     if (hit?.decl?.class !== 'read') {
       // 没分类的工具、读文件 / 跑命令的自带工具：读进来的文字不知道是谁写的，按素材打污点（fail closed，§9.6），不入库
       const taints = hit ? hit.decl.taints === true : true;

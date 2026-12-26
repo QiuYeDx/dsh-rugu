@@ -21,7 +21,7 @@ import { createLogger } from './log.js';
 import { createHookGuard } from './guard.js';
 import { createClaims, makeSessionInfoOf } from './claim.js';
 import { createToolTable } from './tooltable.js';
-import { createSessionStates, agentId } from './session-state.js';
+import { createSessionStates, agentId, clearBindingContext } from './session-state.js';
 import { createContextAssembler, RESIDENT_CONTEXT } from './context.js';
 import { createEgress } from './egress.js';
 import { createMediaSeen } from './media.js';
@@ -173,7 +173,7 @@ export function createHost(ctx, config = {}, deps = {}) {
     onRebind: (sid, settingId, adapterId) => {
       if (!claims.rebind(sid, settingId, adapterId)) return;
       const st = states.peek(sid);
-      if (st) { st.frozen = null; st.swapOnNext = true; }
+      clearBindingContext(st);
       log.info('claim.rebound', { adapter: adapterId ?? '?' });
     },
   });
@@ -280,6 +280,7 @@ export function createHost(ctx, config = {}, deps = {}) {
       presetSelections.seen += 1;
       if (deps.preset && presetId === deps.preset.id) presetSelections.intoPlugin += 1;
       claims.forget(sid);
+      clearBindingContext(states.peek(sid));
       const a = ctxGet('agents')?.get?.(sid);
       if (!a) return;
       presetSelections.liveAgent += 1;

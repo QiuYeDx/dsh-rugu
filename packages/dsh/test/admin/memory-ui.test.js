@@ -255,7 +255,10 @@ function fakeDom() {
     removeAttribute(k) { delete this.attrs[k]; }
     append(...xs) { for (const x of xs) { if (x && typeof x === 'object') x.parentNode = this; this.children.push(x); } }
     appendChild(x) { this.append(x); return x; }
-    replaceChildren(...xs) { this.children = []; this.append(...xs); }
+    replaceChildren(...xs) {
+      this.children = []; this.append(...xs);
+      if (this.tagName === 'SELECT') this.options = this.children.filter((x) => x.tagName === 'OPTION');
+    }
     replaceWith(x) { const p = this.parentNode; if (!p) return; const i = p.children.indexOf(this); p.children[i] = x; x.parentNode = p; }
     remove() { const p = this.parentNode; if (p) p.children = p.children.filter((c) => c !== this); }
     addEventListener(t, f) { (this.listeners[t] ??= []).push(f); }
@@ -276,8 +279,16 @@ function fakeDom() {
   const frames = [];
   const window = { document, matchMedia: () => ({ matches: false, addEventListener: noop }), requestAnimationFrame: (f) => { frames.push(f); return frames.length; }, cancelAnimationFrame: noop,
     location: { search: '' }, localStorage: { getItem: () => null, setItem: noop, removeItem: noop }, innerHeight: 900, innerWidth: 1280, scrollY: 0, devicePixelRatio: 1, addEventListener: noop };
+  const timers = new Set();
+  const step = async (ms) => {
+    const job = [...timers.keys()].find((x) => x.ms === ms);
+    assert.ok(job, `应有 ${ms} 毫秒的计时器`);
+    timers.delete(job);
+    await job.fn();
+  };
   const sandbox = { window, document, matchMedia: window.matchMedia, requestAnimationFrame: window.requestAnimationFrame, cancelAnimationFrame: noop, location: window.location,
-    localStorage: window.localStorage, performance: { now: () => 1000 }, setTimeout: () => 0, clearTimeout: noop, setInterval: () => 0, clearInterval: noop, console, Math, Date, JSON,
+    localStorage: window.localStorage, performance: { now: () => 1000 }, setTimeout(fn, ms) { const t = { fn, ms }; timers.add(t); return t; },
+    clearTimeout: (t) => timers.delete(t), setInterval: () => 0, clearInterval: noop, console, Math, Date, JSON,
     Float32Array, Float64Array, Int32Array, Uint8Array, Uint16Array, Uint32Array, Map, Set, Array, Object, Number, String, Promise, Symbol, Error, TypeError, Intl, isFinite, parseInt };
   vm.createContext(sandbox);
   vm.runInContext(STARMAP, sandbox);
@@ -291,8 +302,70 @@ function fakeDom() {
     return el;
   };
   const clear = (el, ...kids) => { el.replaceChildren(...kids.flat(Infinity).filter((x) => x != null && x !== false)); return el; };
-  return { window, h, clear, El };
+  return { window, h, clear, El, step };
 }
+
+test('星图：自动换快照失败一次仍继续轮询，离开后再进入也会主动更新', async () => {
+  const { window, h, clear, El, step } = fakeDom();
+  let snapshots = 0;
+  let rev = 'first';
+  const snap = starmapSnapshot(makeFakePm({ now: NOW }).admin.starmap({}));
+  const api = { async get(view) {
+    if (view === 'starmapLive') return { rev, cursor: snap.cursor };
+    if (++snapshots === 2) throw new Error('offline');
+    return { ...snap, rev };
+  } };
+  const inst = window.__pmStarmap.mount(new El('div'), { h, clear, api });
+  inst.show();
+  await new Promise((r) => setImmediate(r));
+  inst.debug.state().lastSnapAt = 0;
+  rev = 'second';
+  await step(3000);
+  assert.equal(inst.debug.state().m.rev, 'first');
+  await step(3000);
+  assert.equal(inst.debug.state().m.rev, 'second');
+  inst.hide();
+  rev = 'third';
+  inst.show();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(inst.debug.state().m.rev, 'third');
+  inst.hide();
+});
+
+test('星图：刷新重取详情和搜索，已经发出的旧请求不能改掉新快照，场合跟着键走', async () => {
+  const { window, h, clear, El, step } = fakeDom();
+  const snap = starmapSnapshot(makeFakePm({ now: NOW }).admin.starmap({}));
+  let version = 1, selected, release;
+  const api = { async get(view, q) {
+    const n = version;
+    if (view === 'starmap') return { ...snap, rev: String(n), places: n === 1 ? snap.places : [...snap.places].reverse() };
+    if (view === 'memories') return { items: [{ ref: snap.stars.rows[n][0] }] };
+    if (n === 2) await new Promise((r) => { release = r; });
+    return { items: [{ ref: q.refs, text: '版本' + n }] };
+  } };
+  const inst = window.__pmStarmap.mount(new El('div'), { h, clear, api, external: { onSelect: (v) => { selected = v; } } });
+  inst.show();
+  await new Promise((r) => setImmediate(r));
+  inst.control.select(1);
+  inst.control.setPlace('0');
+  await inst.debug.runSearch('示例');
+  assert.ok(inst.debug.state().search.has(1));
+  await step(120);
+  assert.equal(selected.peek.text, '版本1');
+  version = 2;
+  await inst.refresh();
+  assert.equal(selected.peek, undefined);
+  const delayed = step(120);
+  version = 3;
+  await inst.refresh();
+  await step(120);
+  release();
+  await delayed;
+  assert.equal(selected.peek.text, '版本3');
+  assert.ok(inst.debug.state().search.has(3));
+  assert.equal(inst.control.state().place, String(snap.places.length - 1));
+  inst.hide();
+});
 
 async function starmapApi() {
   const pm = makeFakePm({ now: NOW });

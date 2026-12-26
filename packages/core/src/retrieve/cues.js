@@ -208,6 +208,7 @@ export function buildCues(core, s) {
     pastQuestion,
     hash,
     // 以下是 retrieve 内部用的附加字段（Cues 允许多带）
+    resolvedFocusId: focus?.id ?? null,   // 未指定焦点的预取也要知道当时取了哪一句
     directedText,
     focusSpeaker,
     aboutEntityIds: [...aboutEntityIds],

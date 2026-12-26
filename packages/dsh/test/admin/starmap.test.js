@@ -119,6 +119,17 @@ test('starmap：15 秒内同一份缓存（now 换成新的），过了再问核
   assert.equal(s.callsOf('admin.starmap').length, 4, '快照、快照、增量、（rev 变了）快照');
 });
 
+test('管理页修改记忆后立即重取星图，时钟回拨也不沿用未来的快照', async () => {
+  const s = setup();
+  await s.view('starmap');
+  assert.equal((await s.act('memory.hide', { ref: 'a1' })).status, 200);
+  await s.view('starmap');
+  assert.equal(s.callsOf('admin.starmap').length, 2);
+  s.clock.t -= 60_000;
+  await s.view('starmap');
+  assert.equal(s.callsOf('admin.starmap').length, 3);
+});
+
 test('starmapLive：游标三个都要是非负整数；给出增量', async () => {
   const s = setup();
   const snap = (await s.view('starmap')).body.data;

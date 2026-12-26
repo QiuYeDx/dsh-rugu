@@ -5,7 +5,7 @@ import { FakeEmbedding } from '../fakes/embedding.js';
 import { FakeLLM } from '../fakes/llm.js';
 import { FakeBudget } from '../fakes/budget.js';
 import { fakePorts } from '../fakes/ports.js';
-import { retrieveCore, seedEntity, seedPercept, seedSetting, seedAssertion, seedWindow, seedPresence, T0, MIN, HOUR, DAY } from './fixtures.js';
+import { retrieveCore, seedEntity, seedPercept, seedSetting, seedAssertion, seedWindow, seedPresence, seedSpace, T0, MIN, HOUR, DAY } from './fixtures.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -65,6 +65,108 @@ test('onPercepts：对她说的按场合防抖做完整预取（含查询嵌入�
     // 不抛错
     core.mods.retrieve.onPercepts(core, 'G', null);
     core.mods.retrieve.onPercepts(core, null, [{}]);
+  } finally { await w.cleanup(); }
+});
+
+test('同一批里点名另一句，按那一句重新建线索，不能把末尾那个人的改写和时间范围借来', async () => {
+  const w = await retrieveCore();
+  try {
+    const { core } = w;
+    const r = core.mods.retrieve;
+    seedSetting(core, 'G');
+    const a = seedEntity(core, { name: '阿明' });
+    const b = seedEntity(core, { name: '小雨' });
+    const first = seedPercept(core, { settingKey: 'G', actor: a, text: '明天去公园看船', addressed: 'to-her' });
+    const last = seedPercept(core, { settingKey: 'G', actor: b, text: '昨晚的蛋糕', addressed: 'to-her' });
+    await r.prefetch(core, 'G', { full: true });
+    const pre = r.cached(core, 'G');
+    const get = (id) => r.recall(core, { settingKey: 'G', focusPerceptId: id, trigger: 'message' }, { mode: 'involuntary', deadlineMs: 800 });
+    assert.equal(await get(last), pre, '显式焦点和预取实际用的那一句相同，仍能命中');
+    const earlier = await get(first);
+    assert.equal(earlier.cues.focusSpeaker, a);
+    assert.doesNotMatch(earlier.cues.windowPlain, /蛋糕/);
+    assert.equal((await get(last)).cues.focusSpeaker, b);
+  } finally { await w.cleanup(); }
+});
+
+test('跨日或换时区后，预取、改写和重复预取的快捷路径都要重新核对日期', async () => {
+  const w = await retrieveCore({ config: { time: { tzOffsetMin: -210 } } });
+  try {
+    const { core, ports, calls } = w;
+    const r = core.mods.retrieve;
+    const at = Date.parse('2026-12-31T23:59:30-03:30');
+    ports.clock.set(at);
+    seedSetting(core, 'G');
+    seedPercept(core, { settingKey: 'G', at, actor: seedEntity(core, { name: '小雨' }), text: '今天一起放纸船', addressed: 'to-her' });
+    await r.prefetch(core, 'G', { full: true });
+    const pre = r.cached(core, 'G');
+    assert.ok(pre);
+    const n = calls.lexicalSearch.length;
+    core.state.retrieve.prefetch.get('G').rewrite = { cues: ['今天去河边'] };
+    ports.clock.advance(MIN);
+    assert.equal(r.cached(core, 'G'), null);
+    assert.equal(r.cachedRewrite(core, 'G'), null);
+    await r.prefetch(core, 'G', { full: true });
+    assert.ok(calls.lexicalSearch.length > n);
+    assert.ok(r.cached(core, 'G'));
+    assert.notEqual(r.cached(core, 'G'), pre);
+    core.config.update({ time: { tzOffsetMin: 60 } });
+    assert.equal(r.cached(core, 'G'), null);
+  } finally { await w.cleanup(); }
+});
+
+test('预取遇到模型离线，服务恢复后同一句也能重新向量检索，不等候选缓存到期', async () => {
+  const w = await retrieveCore();
+  try {
+    const { core, embedding, calls } = w;
+    const r = core.mods.retrieve;
+    seedSetting(core, 'G');
+    seedPercept(core, { settingKey: 'G', actor: seedEntity(core, { name: '小雨' }), text: '周末去河边骑车', addressed: 'to-her' });
+    embedding.setFailing(true);
+    await r.prefetch(core, 'G', { full: true });
+    assert.equal(r.cached(core, 'G').degradeLevel, 3);
+    const n = calls.embedQuery.length;
+    embedding.setFailing(false);
+    const live = await r.recall(core, { settingKey: 'G', trigger: 'message' }, { mode: 'involuntary', deadlineMs: 800 });
+    assert.ok(live.degradeLevel < 3);
+    assert.equal(calls.embedQuery.length, n + 1);
+    assert.equal(r.cached(core, 'G'), live);
+  } finally { await w.cleanup(); }
+});
+
+test('活动空间切换后，同一句话也不能继续用旧空间的候选和查询向量', async () => {
+  const w = await retrieveCore();
+  try {
+    const { core, embedding, calls } = w;
+    const r = core.mods.retrieve;
+    seedSetting(core, 'G');
+    seedPercept(core, { settingKey: 'G', actor: seedEntity(core, { name: '小雨' }), text: '周六的自行车', addressed: 'to-her' });
+    await r.prefetch(core, 'G', { full: true });
+    assert.equal(core.state.retrieve.prefetch.get('G').queryVectors.spaceId, embedding.spaceId);
+    const n = calls.embedQuery.length;
+    core.store.run("UPDATE vector_spaces SET status = 'retired' WHERE status = 'active'");
+    embedding.spaceId = 'new-space';
+    seedSpace(core, embedding.spaceId);
+    assert.equal(r.cached(core, 'G'), null);
+    await r.recall(core, { settingKey: 'G', trigger: 'message' }, { mode: 'involuntary', deadlineMs: 800 });
+    assert.equal(calls.embedQuery.length, n + 1);
+    assert.equal(calls.denseSearch.at(-1).spaceId, embedding.spaceId);
+  } finally { await w.cleanup(); }
+});
+
+test('已经取消的回想不写空候选，也不让下次唤醒误以为已经算过', async () => {
+  const w = await retrieveCore();
+  try {
+    const { core } = w;
+    seedSetting(core, 'G');
+    seedPercept(core, { settingKey: 'G', actor: seedEntity(core, { name: '小雨' }), text: '周末去骑车', addressed: 'to-her' });
+    const s = { settingKey: 'G', trigger: 'message' };
+    const opt = { mode: 'involuntary', deadlineMs: 800, signal: AbortSignal.abort() };
+    await core.mods.retrieve.recall(core, s, opt);
+    assert.equal(core.mods.retrieve.cached(core, 'G'), null);
+    assert.equal(core.state.retrieve.lastSeen.has('G'), false);
+    await core.mods.retrieve.prefetch(core, 'G', { full: true, signal: opt.signal });
+    assert.equal(core.mods.retrieve.cached(core, 'G'), null);
   } finally { await w.cleanup(); }
 });
 

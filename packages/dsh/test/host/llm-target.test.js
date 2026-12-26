@@ -206,6 +206,25 @@ test('D192：一段内容被拒、太长、不合格只算那一段的事——�
   await assert.rejects(() => t.port.complete(req('extract')), (x) => x.code === 'LLM_BACKOFF');
 });
 
+test('流式调用直接抛出只读错误时保留拒绝类别和已报用量，不拖住后一段，限流仍退避', async () => {
+  for (const [code, kind] of [['CONTENT_REFUSED', 'refused'], ['RATE_LIMIT', 'transient']]) {
+    const error = Object.freeze(Object.assign(new Error(code), { code, kind: 'error' }));
+    let fail = true;
+    const env1 = env({ script: () => fail ? [{ type: 'usage', usage: { inputTokens: 31, cacheReadTokens: 7, outputTokens: 2 } }, error] : llmOk('ok') });
+    await assert.rejects(() => env1.port.complete(req('extract')), (x) => x.code === code && x.kind === kind);
+    assert.equal(env1.recorded.length, 1);
+    assert.deepEqual(env1.recorded[0].u, { in: 31, cached: 7, out: 2 });
+    assert.equal(env1.recorded[0].m.failed, true);
+    fail = false;
+    if (kind === 'refused') assert.equal((await env1.port.complete(req('extract'))).text, 'ok');
+    else await assert.rejects(() => env1.port.complete(req('extract')), (x) => x.code === 'LLM_BACKOFF');
+  }
+  const refusal = Object.freeze(Object.assign(new Error('refused'), { code: 'CONTENT_REFUSED' }));
+  const e = env({ script: () => [refusal] });
+  await assert.rejects(() => e.port.complete(req('extract')), (x) => x.kind === 'refused');
+  assert.equal(e.port.status().backoffUntil, null);
+});
+
 // ── 顶上 ────────────────────────────────────────────────────────────────
 
 test('顶上：判成不工作后下一次用 DSH 聊天的那一对（服务商和模型一起）；记账照常、标成顶上的；原来那一对到点再试，通了换回', async () => {

@@ -691,7 +691,7 @@ export function createViews(deps) {
     starmap() {
       if (!hasStarmap()) return { unsupported: true };
       const t = now();
-      if (starmapCache && t - starmapCache.at < STARMAP_TTL_MS) {
+      if (starmapCache && t >= starmapCache.at && t - starmapCache.at < STARMAP_TTL_MS) {
         const c = starmapCache;
         return { ...c.data, now: (num(c.data.now) ?? c.at) + (t - c.at) };
       }
@@ -888,6 +888,7 @@ export function createViews(deps) {
 
   return {
     names: Object.keys(VIEWS),
+    invalidateStarmap() { starmapCache = null; },
     /**
      * @param {string} view
      * @param {Record<string, string>} q   查询串（都是字符串）

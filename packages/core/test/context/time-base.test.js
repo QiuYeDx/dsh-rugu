@@ -73,6 +73,41 @@ test('前晚超时暂存的常驻区，次日真实消息按当天重新渲染',
   assert.equal(core.state.context.staged.has(key), false);
 }, { mods: { retrieve: { render } } }));
 
+test('次日第一条消息刷新出错时只给基础内容，不把前晚的相对时间再次送出', () => withWorld(async ({ core, w, clock }) => {
+  const key = w.key(GROUP);
+  clock.set('2026-12-20T20:15:00+08:00');
+  episode(core, w, { kind: 'diary', at: clock.now() - 52 * M, title: '纸船' });
+  await refreshResident(core, key);
+  const resident = () => core.mods.context.resident(core, GROUP);
+  assert.ok(resident().itemIds.length);
+  clock.set('2026-12-21T00:02:00+08:00');
+  percept(core, w, { actor: w.ids.ming, addressed: 'to-her' });
+  w.throws['discretion.targetFor'] = true;
+  await recall(core);
+  assert.deepEqual(resident().itemIds, []);
+  assert.doesNotMatch(resident().text, /纸船/);
+  assert.ok(needsRefresh(core, key));
+  w.throws['discretion.targetFor'] = false;
+  await recall(core);
+  assert.match(resident().text, /昨天晚上 19:13/);
+}, { mods: { retrieve: { render } } }));
+
+test('渲染途中跨过午夜，晚到的常驻区不能直接换入，也不能留到下一次', () => withWorld(async ({ core, w, clock }) => {
+  const key = w.key(GROUP);
+  for (const [day, opt] of [[20, {}], [21, { stageAfter: -1 }]]) {
+    core.state.context.resident.delete(key);
+    clock.set(`2026-12-${day}T23:59:59+08:00`);
+    const pending = refreshResident(core, key, opt);
+    clock.set(`2026-12-${day + 1}T00:00:01+08:00`);
+    await pending;
+    assert.equal(core.state.context.resident.has(key), false);
+    assert.equal(core.state.context.staged.has(key), false);
+    assert.ok(needsRefresh(core, key));
+    await refreshResident(core, key);
+    assert.equal(needsRefresh(core, key), false);
+  }
+}));
+
 test('同日暂存仍能换上，年龄从生成时算，已过期的版本不覆盖当前内容', () => withWorld(async ({ core, w, clock }) => {
   const key = w.key(GROUP);
   const st = core.state.context;

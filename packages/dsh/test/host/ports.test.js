@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createConfig, normalizePorts } from 'rugu-core';
+import { createTestCore, fakePorts, FakeClock } from 'rugu-core/testing';
 import { createLlmPort } from '../../src/ports/llm.js';
 import { createBudget, priceOf } from '../../src/ports/budget.js';
 import { createEmbeddingPort, tierInfo } from '../../src/ports/embedding.js';
@@ -305,6 +306,44 @@ function fakeOllama({ dim = 1024, fail = 0, failStatus = 0, models = ['qwen3-emb
   };
   return { fetchImpl, calls, setFail: (n) => { failures = n; } };
 }
+
+test('实际嵌入端口接核心队列：关掉模型不返回缓存向量，不触发熔断，离线跨多轮仍能自动补齐', async () => {
+  const o = fakeOllama();
+  const clock = new FakeClock();
+  const hostConfig = hostWith();
+  const provider = hostConfig().embedding.provider;
+  let online = true;
+  const port = createEmbeddingPort({ hostConfig, now: () => clock.now(), fetchImpl: async (...args) => {
+    if (!online) throw new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } });
+    return o.fetchImpl(...args);
+  } });
+  const { core, cleanup } = await createTestCore({ name: 'embed-port-queue', ports: fakePorts({ embedding: port, clock }) });
+  try {
+    const w = core.mods.worker;
+    assert.equal((await w.ensureSpace(core)).status, 'active');
+    assert.ok(await w.embedQuery(core, ['纸船']));
+    w.enqueueEmbed(core, { kind: 'assertion', id: 1 }, [{ text: '纸船', kind: 'text', chunkNo: 0 }], { layer: 'memory', priority: 2 });
+    hostConfig().embedding.provider = 'none';
+    assert.equal(w.health(core).dense, false);
+    assert.equal(await w.embedQuery(core, ['纸船']), null);
+    for (let i = 0; i < 3; i++) await w.runEmbedQueue(core);
+    assert.equal(w.health(core).breakerOpen, false);
+    hostConfig().embedding.provider = provider;
+    assert.equal(w.health(core).dense, true);
+    online = false;
+    for (let i = 0; i < 7; i++) {
+      await port.checkHealth();
+      await w.runEmbedQueue(core, { maxBatches: 1 });
+      clock.advance(61_000);
+    }
+    assert.equal(core.store.get('SELECT attempts FROM embed_texts').attempts, 0);
+    assert.equal(w.health(core).queue.pending, 1);
+    online = true;
+    assert.equal((await port.checkHealth()).ok, true);
+    assert.equal((await w.runEmbedQueue(core, { maxBatches: 1 })).embedded, 1);
+    assert.equal(w.health(core).queue.done, 1);
+  } finally { port.dispose(); await cleanup(); }
+});
 
 test('嵌入：Ollama /api/embed，默认标准档 4B（§17 Q1）、1024 维、固定 num_ctx；资源管家说 CPU 就带 num_gpu:0 和线程数；向量 L2 归一化', async () => {
   const o = fakeOllama();

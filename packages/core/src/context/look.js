@@ -43,6 +43,7 @@ export async function look(core, s, opt, { pin = null } = {}) {
     let focus = null;
     if (pin?.focusPerceptId != null) focus = shared.perceptById(core, key, pin.focusPerceptId);
     else if (s.focusObsId) focus = shared.perceptByObs(core, set.adapter, s.focusObsId);
+    if (focus?.setting_key !== key) focus = null;
     if (!focus && !selfTurn) focus = shared.lastToHer(core, key);
     const triggerEntityId = !selfTurn && focus && !focus.actor_self ? (focus.actor_entity_id ?? null) : null;
     const homeKey = s.homeSettingId && s.settingId && s.homeSettingId !== s.settingId ? (core.mods.intake.resolveSetting(core, s.homeSettingId)?.key ?? key) : key;

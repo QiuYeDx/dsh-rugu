@@ -9,7 +9,7 @@ import { denseRoute, entityRoute, lexicalRoute, presentRoute, queryInputs, remai
 import { fuse, mmr } from './fuse.js';
 import { hydrate, occTime } from './hydrate.js';
 import { params } from './params.js';
-import { rerankUsable, staticLevel } from './level.js';
+import { rerankUsable, staticLevel, vectorsCurrent } from './level.js';
 import { clamp, cosine, errKind, log, metric, mrefOf, rowsByIds, safe, selfId, wall, withDeadline } from './util.js';
 import { normalizeToken } from '../store/fts.js';
 import { entitySeeds } from './fan.js';
@@ -67,7 +67,8 @@ export async function runRecall(core, s, opt, internal = {}) {
   if (typeof internal.onVectors === 'function') {
     ctx.vectorGate.promise.then((v) => { try { internal.onVectors(v, ctx); } catch { /* 调用方自己兜 */ } });
   }
-  if (internal.queryVectors && internal.queryVectors.hash === queryInputs(ctx).join('\u0001')) ctx.queryVectors = internal.queryVectors;
+  if (internal.queryVectors && internal.queryVectors.hash === queryInputs(ctx).join('\u0001')
+    && vectorsCurrent(core, internal.queryVectors)) ctx.queryVectors = internal.queryVectors;
 
   // ── 五路并行 ──
   const lexP = guard(ctx, 'lexical', lexicalRoute(ctx));

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { workerCore, insertRow } from './_helpers.js';
 import { Engine, wrapDatabase } from '../../src/worker/engine.js';
+import { GraphReader, DEFAULT_EDGE_WEIGHTS } from '../../src/worker/graph.js';
 import { wallNow } from '../../src/worker/vindex.js';
 
 const W = (core) => core.mods.worker;
@@ -89,6 +90,34 @@ test('大家都提到过的人（扇出很大）被稀释，不会把整张图�
     assert.ok(performance.now() - t0 < 3000);
     assert.equal(r.hits[0].ref, 'a5000', '小众那个人唯一的事排第一（大人物的 2000 条每条只分到很少）');
     assert.ok(r.hits.length <= 10);
+  } finally { await cleanup(); }
+});
+
+test('情节反查事实按成员查来源，去重后按事实编号截断，不为每个情节遍历全库的事实来源', async () => {
+  const { core, cleanup } = await workerCore({ name: 'worker-ppr-derived' });
+  try {
+    graph(core);
+    const db = core.store;
+    for (const id of [1, 2, 3]) insertRow(db, 'percepts', {
+      id, adapter: 'demo', ext_key: String(id), setting_key: 'k', perceived_in: 'k', visible_to: 'setting-audience',
+      actor_json: '{}', kind: 'utterance', addressed: 'ambient', attention: 'peripheral', standing: 'first-hand', episode_id: id === 3 ? 21 : 20,
+    });
+    for (const [pid, aid] of [[1, 14], [1, 12], [2, 12], [2, 11], [3, 10]]) {
+      insertRow(db, 'sources', { owner_kind: 'assertion', owner_id: aid, percept_id: pid, mode: 'observed', at: 1 });
+    }
+    insertRow(db, 'sources', { owner_kind: 'episode', owner_id: 9, percept_id: 1, mode: 'observed', at: 1 });
+    const plans = [];
+    const reader = new GraphReader({
+      get: (...args) => db.get(...args),
+      all(sql, ...args) {
+        if (/\bsources\b/.test(sql)) plans.push(...db.all('EXPLAIN QUERY PLAN ' + sql, ...args).map((r) => r.detail));
+        return db.all(sql, ...args);
+      },
+    });
+    const { nbrs } = reader.neighbors('e20', { fanCap: 2, weights: DEFAULT_EDGE_WEIGHTS });
+    assert.deepEqual([...nbrs.keys()].filter((k) => k.startsWith('a')), ['a11', 'a12']);
+    assert.equal(nbrs.get('a12'), DEFAULT_EDGE_WEIGHTS.derived);
+    assert.match(plans.join(' '), /percepts_episode.*sources_percept/);
   } finally { await cleanup(); }
 });
 

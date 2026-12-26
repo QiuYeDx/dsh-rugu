@@ -54,6 +54,12 @@ const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 /** 这几类错和模型通不通没关系，后台队列不为它们退避：配置类等健康状态管；请求本身的问题只是那一段的事，别的段照常（D192）。 */
 const NO_BACKOFF = new Set(['config', 'output', 'refused']);
 const codeOf = (e) => e?.code ?? e?.name ?? 'Error';
+// 宿主抛出的对象可以是只读的，kind 也可能有自己的含义。用插件自己的错误承载用量和分类。
+function withFailureInfo(e, fields) {
+  return Object.assign(new Error(e.message ?? String(codeOf(e)), { cause: e }), {
+    name: e.name ?? 'Error', code: codeOf(e), ...(e.usage ? { usage: e.usage } : {}), ...fields,
+  });
+}
 /** 一对的定价认不认得（D168：不认得的管理页不显示元，只记用量）。 */
 export const pricedPair = (p) => isPair(p) && PRICED_PROVIDERS.has(p.provider) && PRICED_MODELS.has(p.model);
 /** 服务商的类型（诊断摘要里用：别的服务商的 id 可能是主人自己起的名字，只说是别的）。 */
@@ -207,7 +213,7 @@ export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostCo
     let finish = null;
     const timedOut = () => sig.aborted && signal?.aborted !== true;
     // 失败时宿主报过用量就带上（结果丢了，钱照样花了）
-    const fail = (e) => (usage ? Object.assign(e, { usage: usageOf(usage) }) : e);
+    const fail = (e) => (usage ? withFailureInfo(e, { usage: usageOf(usage) }) : e);
     state.sent = true;
     try {
       for await (const ch of llm.stream(opts)) {
@@ -374,11 +380,10 @@ export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostCo
             const e = e0 && typeof e0 === 'object' ? e0 : llmError('LLM_ERROR');
             const code = codeOf(e);
             const kind = health.fail(pairKey(pair), code, probeMs());
-            if (kind && !e.kind) { try { e.kind = REFUSED_CODES.includes(code) ? 'refused' : kind; } catch { /* 冻结的错误对象 */ } }
             // 真正发出去了的才算一次调用（没有模型服务这类没发出去的不算）；宿主报了用量就照记
             if (state.sent) { try { budget.record?.(use, e?.usage ?? null, { sourceKey: req.meta?.sourceKey, failed: true }); } catch { /* 忽略 */ } }
             if (QUOTA_CODES.includes(code)) { try { budget.notifyQuota?.(); } catch { /* 忽略 */ } }
-            lastErr = e;
+            lastErr = kind ? withFailureInfo(e, { kind: REFUSED_CODES.includes(code) ? 'refused' : kind }) : e;
             // 试原来那一对没通（配置类）、后面还有顶上的那一对：接着用它，这一次不白等
             if (kind === 'config' && i + 1 < plan.length) continue;
             break;

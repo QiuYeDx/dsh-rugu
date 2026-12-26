@@ -103,7 +103,10 @@ test('熔断：连续 2 次失败后 60 秒内不调；之后放一次探测，�
     emb.setFailing(true);
     const r1 = await W(core).runEmbedQueue(core, { batchSize: 1 });
     assert.equal(r1.embedded, 0);
-    assert.equal(r1.failed, 2);   // 第二次失败就熔断，不再继续
+    assert.equal(r1.failed, 0);   // 离线不是文档错误，一轮只发一次
+    assert.equal(W(core).health(core).breakerOpen, false);
+    assert.equal((await W(core).runEmbedQueue(core, { batchSize: 1 })).failed, 0);   // 下一轮第二次失败才熔断
+    assert.equal(core.store.get('SELECT sum(attempts) AS n FROM embed_texts').n, 0);
     const n = port.calls.length;
     const r2 = await W(core).runEmbedQueue(core, { batchSize: 1 });
     assert.equal(r2.breaker, true);
@@ -149,6 +152,81 @@ test('失败到上限标 failed；夜里重试一天前失败的；坏向量只�
     const r = await W(core).runEmbedQueue(core, { night: true });
     assert.equal(r.embedded, 1);
     assert.equal(core.store.get("SELECT status FROM embed_texts WHERE owner_id = 2").status, 'done');
+  } finally { await cleanup(); }
+});
+
+test('端口断线、熔断或限流不消耗文本的重试次数，恢复后原队列继续，单轮不会空转', async () => {
+  const port = new WrapPort(new FakeEmbedding());
+  const { core, cleanup, ports } = await workerCore({ name: 'worker-offline', embedding: port, config: { embedding: { maxAttempts: 2 } } });
+  try {
+    await W(core).ensureSpace(core);
+    addText(core, 'assertion', 1, '第一版');
+    await drainQueue(core);
+    addText(core, 'assertion', 1, '第二版');
+    addText(core, 'assertion', 2, '新记忆');
+    for (const err of [
+      new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } }),
+      { code: 'EMBED_BREAKER' }, { code: 'NO_MODEL' }, { status: 429 }, { code: 'HTTP_503' },
+      new DOMException('deadline', 'TimeoutError'), { code: 'ENOTFOUND' },
+    ]) {
+      ports.clock.advance(61_000);
+      port.before = () => { throw err; };
+      const n = port.calls.length;
+      const r = await W(core).runEmbedQueue(core, { batchSize: 1, night: true });
+      assert.equal(r.failed, 0);
+      assert.equal(port.calls.length, n + 1);
+      assert.deepEqual(core.store.all('SELECT status, attempts FROM embed_texts ORDER BY id').map((x) => [x.status, x.attempts]),
+        [['stale', 0], ['pending', 0]]);
+    }
+    port.before = null;
+    ports.clock.advance(61_000);
+    assert.equal((await W(core).runEmbedQueue(core)).embedded, 2);
+  } finally { await cleanup(); }
+});
+
+test('整批请求过大时拆小再试，只给单独也不合格的文本计次，单条超时不挡住后面的任务', async () => {
+  for (const code of ['HTTP_413', 'HTTP_500', 'HTTP_504']) {
+    const port = new WrapPort(new FakeEmbedding());
+    const { core, cleanup, ports } = await workerCore({ name: 'worker-split-' + code, embedding: port, config: { embedding: { maxAttempts: 1 } } });
+    try {
+      await W(core).ensureSpace(core);
+      for (const id of [1, 2, 3, 4]) addText(core, 'assertion', id, '消息' + id);
+      port.before = (texts) => { if (texts.includes('消息1')) throw Object.assign(new Error(code), { code }); };
+      for (let tick = 0; tick < 12; tick++) {
+        ports.clock.advance(61_000);
+        const before = port.calls.length;
+        await W(core).runEmbedQueue(core, { batchSize: 4, maxBatches: 1 });
+        assert.ok(port.calls.length <= before + 1);
+        if (core.store.get("SELECT count(*) AS n FROM embed_texts WHERE status = 'done'").n === 3) break;
+      }
+      assert.deepEqual(core.store.all('SELECT status FROM embed_texts ORDER BY owner_id').map((x) => x.status),
+        [code === 'HTTP_413' ? 'failed' : 'pending', 'done', 'done', 'done']);
+      port.before = null;
+      ports.clock.advance(61_000);
+      assert.equal((await W(core).runEmbedQueue(core)).embedded, code === 'HTTP_413' ? 0 : 1);
+    } finally { await cleanup(); }
+  }
+});
+
+test('端口报错或给了坏向量时，不能把失败记到已在途中换过的文本上', async () => {
+  const port = new WrapPort(new FakeEmbedding());
+  const { core, cleanup } = await workerCore({ name: 'worker-changed-fail', embedding: port, config: { embedding: { maxAttempts: 1 } } });
+  try {
+    await W(core).ensureSpace(core);
+    addText(core, 'assertion', 1, '初稿');
+    for (const kind of ['throw', 'bad']) {
+      port.before = () => {
+        addText(core, 'assertion', 1, '修订 ' + kind);
+        if (kind === 'throw') throw new Error('invalid input');
+      };
+      port.mapVectors = () => new Float32Array(0);
+      assert.equal((await W(core).runEmbedQueue(core)).failed, 0);
+      const [row] = rowsOf(core, 'assertion', 1);
+      assert.equal(row.status, 'pending');
+      assert.equal(row.attempts, 0);
+    }
+    port.before = port.mapVectors = null;
+    assert.equal((await W(core).runEmbedQueue(core)).embedded, 1);
   } finally { await cleanup(); }
 });
 

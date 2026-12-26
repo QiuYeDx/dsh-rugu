@@ -546,22 +546,36 @@ void main() {
       sky.style.height = `${Math.round(clamp(window.innerHeight - top - 24, 400, 900))}px`;
     }
     // ── 数据 ──
+    let epoch = 0;
+    function resetPeek() {
+      clearTimeout(peekTimer); peekWant.clear(); peekCache.clear();
+      S.hoverStar = -1; S.hoverPerson = -2; hideTip();
+    }
     async function load(soft = false) {
       if (S.loading) return;
+      const started = epoch;
       S.loading = true;
       if (!soft) { msg.hidden = false; clear(msg, h('div', { class: 'pm-sm-msg-in' }, h('span', { class: 'pm-spin' }), '正在把记忆摆成星空…')); }
       let snap;
       try { snap = await api.get('starmap'); } catch (e) {
+        if (started !== epoch) return;
         S.loading = false;
-        if (soft) return;
+        if (soft) { schedulePoll(); return; }
         ext?.onState?.('error');
         clear(el, stateBox('星图读不出来', `${e?.message ?? e}。记忆本身没有动，过一会儿再试；一直这样就去「诊断」页签看看。`, h('button', { type: 'button', class: 'pm-sm-sbtn', onclick: () => { clear(el, root); load(); } }, '重试')));
         return;
       }
+      if (started !== epoch) return;
       S.loading = false;
       if (snap?.unsupported) { ext?.onState?.('unsupported'); clear(el, stateBox('这个版本的核心还画不了星图', '星图要更新到带「星图」的核心才看得到。插件更新、重启 DSH 后再来看；记忆本身不受影响，在「记忆」页签里照常能看。', h('button', { type: 'button', class: 'pm-sm-sbtn', onclick: () => deps.go?.('memory') }, '去看记忆列表'))); return; }
       const selRef = S.sel >= 0 ? S.m?.ref[S.sel] : null;
+      const placeKey = S.m?.places[S.place]?.key;
       S.m = buildModel(snap);
+      // 星和场合的下标属于这一次快照。旧详情即使编号相同也可能已改过或隐藏。
+      epoch++; resetPeek();
+      if (placeKey != null) S.place = S.m.placeIdx.has(placeKey) ? String(S.m.placeIdx.get(placeKey)) : 'all';
+      S.search = null;
+      if (S.searchQ) runSearch(S.searchQ);
       S.clockBase = S.m.now; S.perfBase = performance.now(); S.lastSnapAt = Date.now();
       S.lp = layoutPeople(S.m); S.lt = layoutTime(S.m);
       S.names = demoNames(S.m.people, S.m.places);
@@ -652,11 +666,14 @@ void main() {
     async function poll() {
       if (!S.visible || !S.m || document.hidden) { schedulePoll(); return; }
       if (!S.live) { schedulePoll(); return; }
+      const started = epoch;
       try {
         const r = await api.get('starmapLive', S.m.cursor);
+        if (started !== epoch) return;   // 新快照自己安排轮询，旧增量不能倒写新游标
         if (r?.unsupported) return;
         mergeLive(r);
-        if (r.rev && r.rev !== S.m.rev && Date.now() - S.lastSnapAt >= 20_000) { await load(true); return; }
+        const age = Date.now() - S.lastSnapAt;
+        if (r.rev && r.rev !== S.m.rev && (age < 0 || age >= 20_000)) { await load(true); return; }
       } catch { /* 下一轮再试 */ }
       schedulePoll();
     }
@@ -1388,6 +1405,7 @@ void main() {
     }
     function hideTip() { tip.hidden = true; }
     function wantPeek(ref) {
+      const started = epoch;
       peekWant.add(ref);
       clearTimeout(peekTimer);
       peekTimer = setTimeout(async () => {
@@ -1395,9 +1413,10 @@ void main() {
         if (!refs.length) return;
         try {
           const r = await api.get('starmapPeek', { refs: refs.join(',') });
+          if (started !== epoch) return;
           for (const ref of refs) peekCache.set(ref, null);
           for (const x of r?.items ?? []) if (x?.ref) peekCache.set(x.ref, x);
-        } catch { for (const ref of refs) peekCache.delete(ref); return; }
+        } catch { return; }   // 可能已有另一次请求成功，失败的这一批不改缓存
         if (S.hoverStar >= 0 && refs.includes(S.m.ref[S.hoverStar]) && !tip.hidden) showTip(S.hoverStar, lastPointer[0], lastPointer[1]);
         if (S.sel >= 0 && refs.includes(S.m.ref[S.sel])) showCard(S.sel, true);
       }, 120);
@@ -1635,11 +1654,17 @@ void main() {
 
     const self = {
       show() {
+        const wasVisible = S.visible;
         S.visible = true;
         fitHeight();
-        if (!S.m && !S.loading) load(); else { resize(true); kick(); schedulePoll(); }
+        if (!S.m) load();
+        else { resize(true); kick(); if (!wasVisible) load(true); else schedulePoll(); }
       },
-      hide() { S.visible = false; cancelAnimationFrame(raf); raf = 0; lastTs = 0; clearTimeout(pollTimer); hideTip(); if (S.max) setMax(false); },
+      hide() {
+        S.visible = false; epoch++; searchSeq++; S.loading = false;
+        cancelAnimationFrame(raf); raf = 0; lastTs = 0; clearTimeout(pollTimer);
+        resetPeek(); hideCard(); if (S.max) setMax(false);
+      },
       refresh() { return load(true); },
       /** 新页面（D171）的工具条用：改摆法、种类、场合、搜索、演示、放大，关掉选中的星。 */
       control: {

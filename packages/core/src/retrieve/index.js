@@ -17,7 +17,7 @@ import { runRecall, emptySet } from './pipeline.js';
 import { fuse as fuseImpl, mmr as mmrImpl } from './fuse.js';
 import { render as renderImpl } from './render.js';
 import { looksLikePast as looksLikePastImpl } from './past.js';
-import { onPercepts as onPerceptsImpl, prefetch as prefetchImpl, cached as cachedImpl, cacheEntry, store as storeCache,
+import { onPercepts as onPerceptsImpl, prefetch as prefetchImpl, cached as cachedImpl, cacheClock, cacheEntry, store as storeCache,
   cachedRewrite as cachedRewriteImpl, parseRewrite as parseRewriteImpl } from './prefetch.js';
 import { buildIntent as buildIntentImpl } from './intent.js';
 import { backgroundForExtraction as backgroundImpl } from './background.js';
@@ -49,7 +49,7 @@ export function init(core) {
     breaker: { failures: 0, openUntil: 0 },   // 查询嵌入熔断（§8.8）
     exemplars: new Map(),         // 「看起来在问过去」的示例问法向量（按语言 + 空间）
     pastCache: new Map(),
-    lastSeen: new Map(),          // 场合键 → 上次回想时「这个场合最新一条:全库最新一条」感知的 id（纯超时唤醒、哪儿都没有新的事才跳过，D132）
+    lastSeen: new Map(),          // 场合键 → 上次回想时本地及全库最新感知、日期和时区（纯超时唤醒，D132）
     selfId: null,
     disposed: false,
   };
@@ -107,18 +107,22 @@ export async function recall(core, s, opt) {
     if (!storeOk(core)) return emptySet(null, 4);
     const st = core.state.retrieve;
     const mode = opt?.mode === 'deliberate' ? 'deliberate' : 'involuntary';
-    const plain = !opt?.query && !opt?.about && !opt?.time && !opt?.includeHistory;
-    const entry = cacheEntry(core, s.settingKey);
+    if (opt?.signal?.aborted) return emptySet(null, staticLevel(core));
+    const clock = cacheClock(core);
+    const plain = !opt?.query && !opt?.about && !opt?.time && !opt?.where && !opt?.includeHistory;
+    const entry = cacheEntry(core, s.settingKey, s.focusPerceptId);
     const fresh = entry && !entry.stale ? entry : null;
     // 她自己开启的一轮（idle）沿用缓存、或者干脆不回想，都要「别处也没有新的事」（D132）：原来只看这个场合有没有新消息，
     // 安静了一夜的私聊里她主动开口时，拿到的是昨晚那一刻算好的候选（或者什么都没有），早上在别处发生的事一条都想不起来
-    if (mode === 'involuntary' && plain && fresh && (s.trigger === 'idle' ? !fresh.elsewhere : fresh.full || staticLevel(core) >= 3)) {
+    // 完整预取也可能在服务离线时降到 L3。端口恢复后，同一句话也要有一次正常检索的机会。
+    const retryDense = fresh?.set?.degradeLevel >= 3 && staticLevel(core) < 3;
+    if (mode === 'involuntary' && plain && fresh && !retryDense && (s.trigger === 'idle' ? !fresh.elsewhere : fresh.full || staticLevel(core) >= 3)) {
       metric(core, 'retrieve.cache.hit');
       return fresh.set;
     }
     // 纯超时唤醒、哪儿都没有新消息：不重新回想（§8.1）
-    const latest = `${latestPerceptOf(core, s.settingKey)}:${latestPerceptAnywhere(core)}`;
-    if (s.trigger === 'idle' && plain && st.lastSeen.get(s.settingKey) === latest) return emptySet(null, staticLevel(core));
+    const latest = `${latestPerceptOf(core, s.settingKey)}:${latestPerceptAnywhere(core)}:${clock.day}`;
+    if (s.trigger === 'idle' && plain && !retryDense && st.lastSeen.get(s.settingKey) === latest) return emptySet(null, staticLevel(core));
     // 预取时（直接对她说的消息）做过的指代改写，同一份线索的回想接着用（有意回想的查询扩展，§6.6）
     const rewrites = fresh?.rewrites ?? [];
     // 回忆（D155）：有意回想走新路（读懂问题 → 圈范围 → 范围内找 + 全库照跑一次）；recall.recollect.enabled 关掉、或者调用方说不要
@@ -126,11 +130,12 @@ export async function recall(core, s, opt) {
     const { set, queryVectors } = mode === 'deliberate' && opt?.recollect !== false && recollectEnabled(core)
       ? await recollectImpl(core, s, { ...opt, mode }, { entry, fresh })
       : await runRecall(core, s, opt ?? { mode, deadlineMs: 0 }, { queryVectors: entry?.queryVectors ?? null, rewrites });
+    if (st.disposed || opt?.signal?.aborted || set.failed || clock.day !== cacheClock(core).day) return set;
     st.lastSeen.set(s.settingKey, latest);
     if (mode === 'involuntary' && plain && CACHEABLE_TRIGGERS.has(s.trigger) && set.cues) {
       // 预取时改写的结构化结果（D154）跟着线索一起留下：她自己开口的轮重算时原来只带了 rewrites，「读懂问题」就拿不到它了
       storeCache(core, s.settingKey, { key: set.cues.latestPerceptId, cueHash: set.cues.hash, full: true, set, queryVectors, rewrites,
-        ...(fresh?.rewrite ? { rewrite: fresh.rewrite } : {}), at: core.now(), any: latestPerceptAnywhere(core) });
+        ...(fresh?.rewrite ? { rewrite: fresh.rewrite } : {}), ...clock, any: latestPerceptAnywhere(core) });
     }
     return set;
   } catch (e) {

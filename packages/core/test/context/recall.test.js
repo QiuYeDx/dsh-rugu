@@ -400,6 +400,40 @@ test('按轮污点：目标里带着这一轮的污点（关口①据此不给�
   assert.equal(out.items.find((i) => i.id === 'a1').verdict, 'share');
 }));
 
+test('显式查询和自动回想不互相借用结果，主动唤醒、不同焦点和不同接收范围也不能复用同一块', () => withWorld(async ({ core, w }) => {
+  const ctx = core.mods.context;
+  percept(core, w, { actor: w.ids.ming, addressed: 'to-her', obsId: 'first' });
+  percept(core, w, { actor: w.ids.ming, addressed: 'to-her', obsId: 'second' });
+  const s = sit(GROUP, { sessionId: 's1', focusObsId: 'second' });
+  const cached = (change = {}) => ids(ctx.recallCached(core, { ...s, ...change }));
+  w.candidates = ['a1'];
+  assert.ok(ids(await ctx.recall(core, s, INVOL)).includes('a1'));
+  assert.ok(cached().includes('a1'));
+  for (const change of [{ trigger: 'idle' }, { trigger: 'reminder' }, { focusObsId: 'first' },
+    { focusObsIds: ['first'] }, { homeSettingId: DM }, { egress: [{ targetSettingId: OTHER, persistence: 'once' }] }, { tools: ['demo'] }]) {
+    assert.deepEqual(cached(change), []);
+  }
+  w.candidates = ['a2'];
+  const tool = { ...DELIB, query: '纸飞机' };
+  await ctx.recall(core, s, tool);
+  assert.ok(cached().includes('a1'));
+  assert.ok(!cached().includes('a2'));
+  w.throws['discretion.targetFor'] = true;
+  assert.deepEqual((await ctx.recall(core, s, { ...tool, query: '纸船' })).items, []);
+}));
+
+test('同一适配器上别的场合的消息不能成为当前回想、外发守护的焦点', () => withWorld(async ({ core, w }) => {
+  const own = percept(core, w, { sid: GROUP, actor: w.ids.ming, addressed: 'to-her', obsId: 'greeting' });
+  percept(core, w, { sid: DM, actor: w.ids.owner, addressed: 'to-her', obsId: 'elsewhere' });
+  await core.mods.context.recall(core, sit(GROUP, { sessionId: 's1', focusObsId: 'elsewhere' }), INVOL);
+  assert.equal(w.calls.retrieve.at(-1).s.focusPerceptId, own);
+  const turn = core.state.context.turns.get('s1');
+  assert.equal(turn.focusPerceptId, own);
+  assert.deepEqual(turn.triggerEntityIds, [w.ids.ming]);
+  await core.mods.context.look(core, sit(GROUP, { sessionId: 's1', focusObsId: 'elsewhere' }), { open: 'a1', deadlineMs: 800 });
+  assert.equal(w.calls.targetFor.at(-1).focusPerceptId, own);
+}));
+
 test('recallCached：同步，只读已经过完关口①的结果；没有就给空的，并在后台判一遍（最新一条是对她说的、预取缓存里有候选时）', () => withWorld(async ({ core, w }) => {
   const ctx = core.mods.context;
   ctx.bindSession(core, { sessionId: 's1', settingId: GROUP, adapterId: ADAPTER, confidence: 'specific' });

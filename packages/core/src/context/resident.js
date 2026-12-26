@@ -148,9 +148,15 @@ export function scheduleRefresh(core, key) {
  */
 export async function refreshResident(core, key, opt = {}) {
   const st = core.state.context;
-  if (st.refreshing.has(key)) return st.refreshing.get(key);
   // 整体恢复期间不重新渲染：冻结的文本照给，标脏，恢复完（各模块重新 init）以后照常渲染
   if (isRestoring(core)) { markDirty(core, key); return undefined; }
+  // 只在允许换入的时机退下旧日期。刷新失败或来不及时，residentFor 给基础内容，同日失败仍保留上一次的文本。
+  const discardOldDay = () => {
+    const old = st.resident.get(key);
+    if (old && !old.partial && !sameRenderDay(old, core.now(), core.config.get().time?.tzOffsetMin)) st.resident.delete(key);
+  };
+  discardOldDay();
+  if (st.refreshing.has(key)) return st.refreshing.get(key);
   // 本轮只消化开工前的变更。异步渲染期间再次标脏，保留标记让下一条真实消息重算。
   st.staged.delete(key);
   st.dirty.delete(key);
@@ -158,6 +164,11 @@ export async function refreshResident(core, key, opt = {}) {
     try {
       const block = await render(core, key, opt);
       if (st.dirty.has(key)) return;
+      // 渲染会等关口，期间可能跨日、回拨或更换时区。直接换入和超时暂存都不能带着旧日期。
+      if (st !== core.state.context || isRestoring(core) || !sameRenderDay(block, core.now(), core.config.get().time?.tzOffsetMin)) {
+        st.dirty.add(key);
+        return;
+      }
       if (opt.stageAfter != null && performance.now() > opt.stageAfter) {
         st.staged.set(key, block);   // 回合已经开始了：别在回合中途换文本（F3、F6）
         return;
@@ -170,7 +181,10 @@ export async function refreshResident(core, key, opt = {}) {
     }
   })();
   st.refreshing.set(key, p);
-  try { await p; } finally { st.refreshing.delete(key); }
+  try { await p; } finally {
+    st.refreshing.delete(key);
+    if (st === core.state.context && !isRestoring(core)) discardOldDay();
+  }
 }
 
 /** 真实消息到来时：上一次没来得及换上的版本现在换上。 */

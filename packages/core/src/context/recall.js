@@ -51,6 +51,10 @@ const RESTORING_LEVEL = 4;
 
 /** 预取缓存的键：同一个场合、同一个会话。 */
 const cacheKeyOf = (key, sessionId) => JSON.stringify([key, sessionId ?? null]);
+// 每个会话在每个场合仍只留一份。显式检索不借用、也不覆盖自动回想；自动升级成有意回想仍属于原消息。
+const automatic = (opt) => opt?.mode === 'involuntary' && !opt.query && !opt.about && !opt.time && !opt.where && !opt.includeHistory;
+const cacheScope = (s, session) => JSON.stringify([s.trigger, s.homeSettingId ?? s.settingId, s.egress ?? [], s.tools ?? [],
+  s.focusObsIds ?? [], session?.cycle ?? null, !!session?.taint?.tainted]);
 
 function emptyLayers(core, traceId, level) {
   return { items: [], degradeLevel: level ?? degrade(core), traceId };
@@ -91,14 +95,14 @@ async function recallImpl(core, s, opt, pin) {
     // 这个场合不注入（档位 off）、找不到这个场合：不算一次回想（context.recall.skipped）
     if (!out) { diag.skip(); return emptyLayers(core, traceId, isRestoring(core) ? RESTORING_LEVEL : undefined); }
     // 目标拿不到：只认这一刻（之后没有新消息）已经判过的那一份，不用「工作记忆那一层还能用」的旧一份（判它时的目标更早）
-    if (out.lost) return lostFallback(core, s, traceId, diag, { exactOnly: out.lost === 'target' });
+    if (out.lost) return lostFallback(core, !pin && automatic(opt) ? s : null, traceId, diag, { exactOnly: out.lost === 'target' });
     diag.done({ items: out.items.length });
     return { items: out.items, degradeLevel: out.degradeLevel, traceId, timeBase: out.timeBase, ...(out.alreadySent > 0 ? { alreadySent: out.alreadySent } : {}),
       ...(out.recollect ? { recollect: out.recollect } : {}) };
   } catch (e) {
     // 各步都单独兜住了，到这里的是没想到的（D117）：记下来，已经算好、写进缓存的照给
     diag.fault('fatal', e);
-    return lostFallback(core, s, traceId, diag);
+    return lostFallback(core, !pin && automatic(opt) ? s : null, traceId, diag);
   }
 }
 
@@ -109,7 +113,7 @@ async function recallImpl(core, s, opt, pin) {
  */
 function lostFallback(core, s, traceId, diag, { exactOnly = false } = {}) {
   let r = null;
-  try { r = cachedFor(core, s, { exactOnly }); } catch { r = null; }
+  try { if (s) r = cachedFor(core, s, { exactOnly }); } catch { r = null; }
   const n = Array.isArray(r?.items) ? r.items.length : 0;
   diag.done({ items: n, lost: n === 0 });
   return n ? { items: r.items, degradeLevel: r.degradeLevel, traceId, timeBase: r.timeBase } : emptyLayers(core, traceId);
@@ -188,13 +192,18 @@ function cachedFor(core, s, { exactOnly = false } = {}) {
   const ttl = cfg.context.cacheTtlMin * MINUTE_MS;
   // 这里缓存的是已经写好「今天」的文字。精确命中、只取工作记忆和出错回退都要过日界检查。
   const now = core.now();
-  const fresh = entry && now - entry.at <= ttl && sameRenderDay(entry, now, cfg.time.tzOffsetMin);
-  const exact = fresh && entry.latestId === (latest?.id ?? 0);
-  const wmOnly = fresh && !exact && !exactOnly ? workingStillValid(core, set.key, entry) : null;
+  const session = s.sessionId ? loadSession(core, s.sessionId) : null;
+  const fresh = entry && now - entry.at <= ttl && sameRenderDay(entry, now, cfg.time.tzOffsetMin) && entry.scope === cacheScope(s, session);
+  const focusMatches = fresh && (s.focusObsId ? entry.focusObsId === s.focusObsId
+    : !entry.focusObsId || entry.focusPerceptId === entry.latestId);
+  const exact = focusMatches && entry.latestId === (latest?.id ?? 0);
+  // 一批里最后一句是旁人的插话、宿主回退时没带焦点（D100）：只接续最后一条对她说话的工作记忆。
+  const sameSpeaker = fresh && !exact && !exactOnly && (focusMatches
+    || (!s.focusObsId && entry.focusPerceptId != null && lastToHer(core, set.key)?.id === entry.focusPerceptId));
+  const wmOnly = sameSpeaker ? workingStillValid(core, set.key, entry) : null;
   if (!exact && !wmOnly) return { hit: false, set, latest };
   const base = exact ? entry.entries : wmOnly;
   const hidden = suppressed(core, base.map((e) => e.ref));
-  const session = s.sessionId ? loadSession(core, s.sessionId) : null;
   let list = base.filter((e) => !hidden.has(e.ref));
   // 时间间隔「只提示一次」：缓存算好以后这一行已经发出去（或正等确认）了，就不再给
   if (session && ((session.gap_ack_at != null && session.gap_ack_at >= entry.at) || pendingLayers(core, session).has('gap'))) {
@@ -303,7 +312,7 @@ async function compute(core, s, opt, { traceId, background, prefetch = false, pi
     if (!r && !prefetch) {
       try { if (core.mods.intake.drainFor(core, set.adapter, obs)) r = perceptByObs(core, set.adapter, obs); } catch { /* 按库里现有的算 */ }
     }
-    return r;
+    return r?.setting_key === key ? r : null;
   };
   // 空闲唤醒（idle，D115）：这一轮没有人在对她说话（主动冒泡、回复检查、潜水到点……），焦点就是这里最近的对话（最后一条），
   // 不退回这里最后一个对她说话的人——那常常是几个小时前的一句，拿它当「眼前这个人」，工作记忆、外发守护的「被回答的人」就都错了。
@@ -406,6 +415,15 @@ async function compute(core, s, opt, { traceId, background, prefetch = false, pi
   const placeOk = placeGate(core, target, key);
   const latestId = latest?.id ?? 0;
   const cacheKey = cacheKeyOf(key, s.sessionId);
+  const canCache = !prefetch && !pin && automatic(opt);
+  const saveCache = (data) => {
+    if (!canCache || opt.signal?.aborted) return;
+    const cache = core.state.context.cache;
+    const old = cache.get(cacheKey);
+    // 慢的上一轮不能覆盖已经为新消息准备好的工作记忆。
+    if (old && old.latestId > latestId && old.latestId === latestPercept(core, key)?.id) return;
+    cache.set(cacheKey, { latestId, scope: cacheScope(s, session), focusObsId: s.focusObsId, focusPerceptId: focus?.id, mode, ...base, triggerEntityId, ...data });
+  };
 
   // 0a. 她自己开口的一轮（D132）：没有人在问她，但她要对这里的人说话——工作记忆按「她要对谁说」取，每个人各算一份。
   //     不记成触发者（noteTurn 记的是 triggers）：外发守护的「被回答的人」照旧是空的。
@@ -419,8 +437,8 @@ async function compute(core, s, opt, { traceId, background, prefetch = false, pi
   const noWm = { entries: [], admitted: new Set(), top: [] };
   let wm = prefetch ? noWm
     : guard('working', () => buildWorking(core, { key, focus, triggerEntityId, at, target, cfg, sent, placeOk, selfId, triggers: wmTriggers, fault: diag.fault }) ?? noWm, noWm);
-  if (!prefetch && wm.entries.length) {
-    guard('cache', () => core.state.context.cache.set(cacheKey, { latestId, entries: wm.entries, degradeLevel: degrade(core), mode, ...base, partial: true, triggerEntityId }));
+  if (canCache && wm.entries.length) {
+    guard('cache', () => saveCache({ entries: wm.entries, degradeLevel: degrade(core), partial: true }));
   }
 
   // 0c. 这之后他的事（D164，since.js）：对工作记忆的同一批人，同步、零 LLM 挑好候选（她和他上次在这里说完话以后她在别处知道的、关于他的事）。
@@ -622,7 +640,7 @@ async function compute(core, s, opt, { traceId, background, prefetch = false, pi
 
   // 6. 缓存（给 recallCached），然后按这个会话去重、打包。预取时替这一轮先判的不进这份缓存：它按预计的污点判，
   // 只用来让第二段的结论提前进判定缓存（按污点分开），不直接交给宿主
-  if (!prefetch) guard('cache', () => core.state.context.cache.set(cacheKey, { latestId, entries, degradeLevel, mode, ...base, triggerEntityId, ...(rcEff ? { recollectTier: rcEff } : {}),
+  if (canCache) guard('cache', () => saveCache({ entries, degradeLevel, ...(rcEff ? { recollectTier: rcEff } : {}),
     ...(resendList.length ? { resend: resendList } : {}) }));
   // 算不出预算（D133）：这一轮不限（和原来「今天还没用」一样），记忆效果优先
   const budget = guard('budget', () => budgetState(core, session, at), () => ({ dayUsed: 0, dayLimit: Infinity, rollingLeft: Infinity }));

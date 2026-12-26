@@ -141,8 +141,11 @@ export class GraphReader {
         const row = db.get('SELECT participants_json FROM episodes WHERE id = ?', m.id);
         if (!row) break;
         for (const e of parseIds(row.participants_json)) add(`n${e}`, W.participant);
-        for (const r of db.all(`SELECT DISTINCT s.owner_id AS a FROM percepts p JOIN sources s ON s.percept_id = p.id AND s.owner_kind = 'assertion'
-                                WHERE p.episode_id = ? LIMIT ?`, m.id, cap)) add(`a${r.a}`, W.derived);
+        // 先按情节取成员，再按感知查来源。否则 SQLite 为了 DISTINCT 会对每个情节遍历所有事实来源。
+        // 显式保留原先按 sources_owner 读到的顺序，截断和扩散的先后不随查询计划变。
+        for (const r of db.all(`SELECT DISTINCT s.owner_id AS a FROM percepts p CROSS JOIN sources s INDEXED BY sources_percept
+                                ON s.percept_id = p.id AND s.owner_kind = 'assertion'
+                                WHERE p.episode_id = ? ORDER BY a LIMIT ?`, m.id, cap)) add(`a${r.a}`, W.derived);
         for (const r of db.all("SELECT id FROM intentions WHERE about_kind = 'episode' AND about_id = ?", m.id)) add(`t${r.id}`, W.intention);
         break;
       }

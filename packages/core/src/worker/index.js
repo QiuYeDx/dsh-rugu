@@ -104,6 +104,7 @@ export function init(core) {
     queryWaiters: [],          // 文档批等查询让路
     maintGate: null,           // 运维写入期间嵌入队列暂停写
     queueRunning: null,        // 正在跑的那一轮嵌入队列（Promise）；白天的一轮撞上就返回 busy，夜里那一轮等它跑完
+    retryBatch: null,          // 请求过大或超时后，下一轮缩小批次或从那一行之后试；只记位置，不存文本
     shadowRunning: new Map(),  // 影子空间 → 正在跑的那一轮重嵌（Promise）：同一个空间同一时间只有一轮（游标、覆盖率只有一个写者）
     termCache: new Map(),      // 规范化的词 → {idf, rowFraction, docs, rows, at}
     msPerText: null,           // 文档嵌入的实测耗时（指数平均），估积压用
@@ -731,7 +732,7 @@ export async function embedQuery(core, texts, opt = { deadlineMs: 800 }) {
   if (!core.ports.embedding || !Array.isArray(texts) || !texts.length || texts.some((t) => typeof t !== 'string')) return null;
   if (opt?.signal?.aborted) return null;
   const t0 = wallNow();
-  if (s.activeUnproducible) return queryDone(core, 'unavailable', t0);
+  if (s.activeUnproducible || !portInfo(core)) return queryDone(core, 'unavailable', t0);
   let space;
   try { space = activeRow(core); } catch { return null; }
   if (!space) { autoEnsure(core, true); return queryDone(core, 'unavailable', t0); }
@@ -1074,26 +1075,45 @@ function writeVectors(core, spaceId, items) {
   return rows;
 }
 
-/** 一批行嵌失败：attempts + 1，到上限标 failed。 */
-function markAttempt(core, ids, maxAttempts) {
-  if (!ids.length) return;
-  st(core).embedEpoch += 1;   // 可能变成 failed（影子空间覆盖率的分母会变）
-  const now = core.now();
-  core.store.tx((db) => {
-    for (const part of chunked(ids, 500)) {
-      db.run(`UPDATE embed_texts SET attempts = attempts + 1, updated_at = ?,
-                status = CASE WHEN attempts + 1 >= ? THEN 'failed' ELSE status END WHERE id IN (${placeholders(part.length)})`, now, maxAttempts, ...part);
-    }
-  });
+// 端口不可用时，换哪一条文本都一样。Node fetch 把连接错误放在 cause 上，不能只看最外层的 TypeError。
+const SERVICE_ERRORS = new Set([
+  'EMBED_DOWN', 'EMBED_BREAKER', 'NO_MODEL', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH',
+  'ENOTFOUND', 'EAI_AGAIN', 'EPIPE', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'UND_ERR_SOCKET',
+]);
+function batchFailure(e) {
+  const status = Number(e?.status ?? /^HTTP_(\d{3})$/.exec(e?.code)?.[1]);
+  const slow = e?.name === 'TimeoutError' || status === 408 || status === 504;
+  const offline = SERVICE_ERRORS.has(e?.code) || SERVICE_ERRORS.has(e?.cause?.code) || slow
+    || [401, 403, 404, 408, 429].includes(status) || (status >= 500 && status < 600);
+  // 这些错也可能只和某条输入或整批长度有关。缩到一条才知道，不能连累同批其它文本。
+  const split = slow || [400, 413, 422, 500].includes(status) || e?.code === 'EMBED_SHAPE';
+  return { offline, split };
 }
 
-/** 嵌一批文本到某个空间并写向量库。返回 {ok, rows（成功的行）, bad（向量不能用的行 id）} 或抛端口的错。 */
+/** 只给仍待处理的原文本记失败。端口在等的时候可能改稿、删除、切换空间。 */
+function markAttempt(core, rows, maxAttempts, spaceId) {
+  let count = 0;
+  const now = core.now();
+  core.store.tx((db) => {
+    if (activeSpaceId(core) !== spaceId) return;
+    for (const row of rows) {
+      count += Number(db.run(`UPDATE embed_texts SET attempts = attempts + 1, updated_at = ?,
+                status = CASE WHEN attempts + 1 >= ? THEN 'failed' ELSE status END
+                WHERE id = ? AND hash = ? AND layer = ? AND owner_kind = ? AND owner_id = ? AND status IN ('pending','stale')`,
+      now, maxAttempts, row.id, row.hash, row.layer, row.owner_kind, row.owner_id).changes);
+    }
+  });
+  if (count) st(core).embedEpoch += 1;   // 影子空间覆盖率的分母可能变了
+  return count;
+}
+
+/** 嵌一批文本到某个空间并写向量库。返回 {ok, rows（成功的行）, bad（向量不能用的行）} 或抛端口的错。 */
 async function embedInto(core, space, rows, { priority, signal }) {
   const res = await portEmbed(core, rows.map((r) => r.text), 'doc', { priority, portSpaceId: space.port_space_id, signal });
   if (res.spaceId !== space.port_space_id) return { ok: false, mismatch: true, rows: [], bad: [] };
   const items = [];
   const bad = [];
-  rows.forEach((row, i) => { const v = fitVector(res.vectors[i], space.dim); if (v) items.push({ row, vec: v }); else bad.push(row.id); });
+  rows.forEach((row, i) => { const v = fitVector(res.vectors[i], space.dim); if (v) items.push({ row, vec: v }); else bad.push(row); });
   const published = items.length ? writeVectors(core, space.space_id, items) : [];
   return { ok: true, rows: items.map((x) => x.row), published, bad };
 }
@@ -1148,6 +1168,8 @@ async function queueRound(core, opt) {
   try {
     await maybeRestart(core);
     flushCounters(core);
+    const info = portInfo(core);
+    if (!info) return out;   // 手动关闭或尚未配置时旧活动空间仍在，不能把这当作服务故障
     gate = breakerGate(core);
     if (gate === null) return { ...out, breaker: true };
     let active = activeRow(core);
@@ -1159,8 +1181,7 @@ async function queueRound(core, opt) {
     }
     if (!active) return out;
     const p = params(core);
-    const info = portInfo(core);
-    const device = info?.device === 'gpu' ? 'gpu' : 'cpu';
+    const device = info.device === 'gpu' ? 'gpu' : 'cpu';
     const batchSize = Math.max(1, opt.batchSize ?? p.batch[device]);
     const maxBatches = opt.maxBatches ?? Infinity;
     const now = core.now();
@@ -1192,9 +1213,15 @@ async function queueRound(core, opt) {
       await waitMaint(core);
       if (breakerOpenNow(core)) break;
       if (activeSpaceId(core) !== active.space_id) break;   // 中途换了空间（管理页切换、影子补齐）：下一轮按新空间来
-      const rows = core.store.all(`SELECT id, owner_kind, owner_id, chunk_no, kind, layer, text, hash, priority FROM embed_texts
-                                   WHERE status IN ('pending','stale') AND priority <= ? ORDER BY priority, id LIMIT ?`, maxPriority, batchSize + skip.size)
-        .filter((x) => !skip.has(x.id)).slice(0, batchSize);
+      const retry = s.retryBatch?.spaceId === active.space_id ? s.retryBatch : null;
+      const take = Math.min(batchSize, retry?.take ?? batchSize);
+      const read = (after) => core.store.all(`SELECT id, owner_kind, owner_id, chunk_no, kind, layer, text, hash, priority FROM embed_texts
+          WHERE status IN ('pending','stale') AND priority <= ? ${after ? 'AND (priority, id) > (?, ?)' : ''}
+          ORDER BY priority, id LIMIT ?`, maxPriority, ...(after ? [after.priority, after.id] : []), take + skip.size)
+        .filter((x) => !skip.has(x.id)).slice(0, take);
+      let after = retry?.after;
+      let rows = read(after);
+      if (!rows.length && after) { after = null; rows = read(null); }
       if (!rows.length) break;
       const t0 = performance.now();
       let r;
@@ -1203,13 +1230,26 @@ async function queueRound(core, opt) {
       } catch (e) {
         if (opt.signal?.aborted || e?.name === 'AbortError') break;   // 调用方放弃的不算这几行失败了一次
         breakerFail(core, e);
-        markAttempt(core, rows.map((x) => x.id), p.maxAttempts);
+        const { offline, split } = batchFailure(e);
+        if (split && rows.length > 1) {
+          s.retryBatch = { spaceId: active.space_id, take: Math.floor(rows.length / 2), after };
+          metric(core, 'embed.doc.split');
+          break;
+        }
+        if (offline) {
+          if (split) s.retryBatch = { spaceId: active.space_id, after: { priority: rows[0].priority, id: rows[0].id } };
+          metric(core, 'embed.doc.deferred', rows.length);
+          log(core, 'warn', 'worker.embed.deferred', { n: rows.length, error: errKind(e) });
+          break;   // 保留 pending / stale 和已有次数；等下一轮，不在夜间循环里反复请求
+        }
+        s.retryBatch = null;
+        out.failed += markAttempt(core, rows, p.maxAttempts, active.space_id);
         for (const x of rows) skip.add(x.id);
-        out.failed += rows.length;
         log(core, 'warn', 'worker.embed.fail', { n: rows.length, error: errKind(e) });
         batches++;
         continue;
       }
+      s.retryBatch = null;
       if (r.mismatch) {
         breakerSuccess(core);   // 端口是好的，只是产不出这个空间了
         s.activeUnproducible = true;
@@ -1227,8 +1267,9 @@ async function queueRound(core, opt) {
       core.store.tx((db) => {
         for (const row of r.rows) {
           const c = db.run(`UPDATE embed_texts SET status = 'done', space_id = ?, attempts = 0, updated_at = ? WHERE id = ? AND hash = ?
+                              AND layer = ? AND owner_kind = ? AND owner_id = ?
                               AND EXISTS (SELECT 1 FROM vector_spaces WHERE space_id = ? AND status = 'active')`,
-          active.space_id, updatedAt, row.id, row.hash, active.space_id);
+          active.space_id, updatedAt, row.id, row.hash, row.layer, row.owner_kind, row.owner_id, active.space_id);
           if (!Number(c.changes)) stale.push(row.id);
         }
       });
@@ -1238,7 +1279,10 @@ async function queueRound(core, opt) {
       const staleSet = new Set(stale);
       const pub = r.published.filter((x) => !staleSet.has(x.id));
       if (pub.length) publish(core, 'add', { spaceId: active.space_id, rows: pub });
-      if (r.bad.length) { markAttempt(core, r.bad, p.maxAttempts); for (const id of r.bad) skip.add(id); out.failed += r.bad.length; }
+      if (r.bad.length) {
+        out.failed += markAttempt(core, r.bad, p.maxAttempts, active.space_id);
+        for (const row of r.bad) skip.add(row.id);
+      }
       out.embedded += r.rows.length - stale.length;
       // 影子空间：新写入两边都嵌（§8.9）。失败不要紧，影子重嵌会补上
       if (shadow && r.rows.length) {
@@ -1722,6 +1766,7 @@ async function runMaintThread(core, task, timeoutMs) {
  * 主表的 id 会被新记忆重新用上，新记忆的嵌入不能跟着删），它们的 embed_texts 和向量一起删；
  * 标 done 却不是活动空间的行改回 stale（换空间时和嵌入队列撞上的极少数情况）；
  * 再清向量库：属主对不上的（恢复备份后 embed_texts 的 id 被重新用了）、没有、文本变了 → 删；活动空间标 done 却没有向量 → 改回 pending；
+ * 首次升级：旧版没区分端口离线和文本错误，给尚存的失败行一次重新入队的机会；
  * 最后删掉不认识的空间、退役（或可疑）超过 embedding.oldSpaceKeepDays 天的旧空间的向量（vector_spaces 的行留着当历史）。
  * 删了向量就让索引整体重建。全程分批、可以中断、可以重跑。
  * @param {import('../core-types.js').CoreContext} core
@@ -1753,6 +1798,15 @@ function sweepInner(core) {
   const r = sweepVectorCache(core.store, core.vectors, { activeSpaceId: active });
   removed += mismatched + r.removed;
   requeued += r.requeued;
+  // 旧版无逐行失败原因。只补一次机会，仍走常规优先级、熔断和批量上限；不能每次重启都让坏文本复活。
+  const retryKey = 'worker.retriedLegacyFailures';
+  if (!getMeta(core.store, retryKey)) {
+    core.store.tx((db) => {
+      requeued += Number(db.run(`UPDATE embed_texts SET status = 'pending', attempts = max(0, attempts - 1), updated_at = ?
+                                  WHERE status = 'failed'`, core.now()).changes);
+      setMeta(core.store, retryKey, '1');
+    });
+  }
   indexDirty ||= mismatched + r.removed > 0;
   try {
     const known = new Map(core.store.all('SELECT space_id, status, retired_at FROM vector_spaces').map((x) => [x.space_id, x]));
@@ -1886,11 +1940,12 @@ export function health(core) {
     active = activeSpaceId(core);
   } catch { /* 库读不了 */ }
   const breakerOpen = s.breaker.openUntil > core.now();
+  const info = portInfo(core);
   return {
     mode: s.mode, reason: s.reason,
-    dense: !!core.vectors && s.mode !== 'fallback' && !!active && !breakerOpen && !s.activeUnproducible,
+    dense: !!info && !!core.vectors && s.mode !== 'fallback' && !!active && !breakerOpen && !s.activeUnproducible,
     breakerOpen, activeSpace: active, activeUnproducible: s.activeUnproducible, shadow, queue,
-    device: portInfo(core)?.device ?? null,
+    device: info?.device ?? null,
     readOnlyThreads: s.threadInfo ? !!(s.threadInfo.search?.readOnly && s.threadInfo.db?.readOnly) : null,
     query: { ...s.queryStats, cacheSize: s.queryCache.size, inflight: s.queryInflight.size },
     probe: s.lastProbe ? { ...s.lastProbe } : null,

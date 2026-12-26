@@ -89,6 +89,48 @@ test('memory_recall 读不到档位（核心出错、旧版本的 shadow）：�
   await env.cleanup();
 });
 
+test('会话因绑定不一致暂停时，已注册的工具也停止读写，恢复后必须等新消息，不能借用旧触发者', async () => {
+  const { ctx, pm, host, agent, tool, exec, cleanup } = await claimedWithTools({ name: 'tools-suspended' });
+  try {
+    const sid = agent.id;
+    const read = () => tool('memory_recall').execute({ query: '纸船' }, exec('read'));
+    const write = () => tool('memory_note').execute({ text: '交报告', evidence_quote: '交报告' }, exec('write'));
+    const before = pm.named('recall').length;
+    host.assembler.suspend(host.claims.get(sid), 'mismatch');
+    assert.equal(await read(), TOOL_TEXT.unavailable);
+    assert.equal(await write(), TOOL_TEXT.unavailable);
+    assert.equal(await tool('memory_fix').execute({ op: 'forget', target: '报告', evidence_quote: '报告' }, exec('fix')), TOOL_TEXT.unavailable);
+    assert.equal(host.assembler.resumeSuspended(), 1);
+    assert.equal(await write(), TOOL_TEXT.unavailable);
+    assert.equal(await read(), TOOL_TEXT.unavailable);
+    assert.equal(host.claims.get(sid), null);
+    assert.equal(pm.named('recall').length, before);
+    assert.equal(pm.named('note').length + pm.named('fix').length, 0);
+    await ctx.preStep(agent, [userMessage('记一下交报告', { id: 'u2' })], { step: 1, turn: 2 });
+    assert.equal(await write(), '记下了。');
+    assert.equal(pm.named('note')[0].args[0].triggerObsId, 'obs-u2');
+    assert.deepEqual(pm.named('note')[0].args[0].triggerObsIds ?? [], []);
+  } finally { await cleanup(); }
+});
+
+test('查询在等待中暂停或换绑，旧请求不再交付，也不记成新场合的注入', async () => {
+  for (const action of ['suspend', 'rebind']) {
+    const { host, agent, pm, tool, exec, cleanup } = await claimedWithTools({ name: 'tools-late-' + action });
+    try {
+      const before = pm.named('injected').length;
+      const original = pm.recall;
+      pm.recall = async (...args) => {
+        const out = await original(...args);
+        if (action === 'suspend') host.assembler.suspend(host.claims.get(agent.id), 'mismatch');
+        else host.claims.rebind(agent.id, 'other', 'zz');
+        return out;
+      };
+      assert.equal(await tool('memory_recall').execute({ query: '纸船' }, exec('late')), TOOL_TEXT.withheld);
+      assert.equal(pm.named('injected').length, before);
+    } finally { await cleanup(); }
+  }
+});
+
 test('memory_note：交给核心的是触发消息的 id 和原话（授权由核心按库里那条消息判定）；一条消息只做一个操作；定时唤醒的轮做不了', async () => {
   const pm = createFakePm({ fix: async () => ({ status: 'done' }) });
   const { ctx, agent, tool, exec, cleanup } = await claimedWithTools({ pm, name: 'tools-note' });

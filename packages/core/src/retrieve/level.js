@@ -49,6 +49,12 @@ export function activeSpace(core) {
   } catch { return null; }
 }
 
+/** 预取的向量只在生成它的活动空间内有意义，切换模型或标为可疑后不再用于检索。 */
+export function vectorsCurrent(core, vectors) {
+  const space = activeSpace(core);
+  return space?.status === 'active' && space.spaceId === vectors.spaceId;
+}
+
 export function breakerOpen(core) {
   const br = core.state.retrieve?.breaker;
   return !!br && br.openUntil > core.now();

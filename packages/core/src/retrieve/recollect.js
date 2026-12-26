@@ -18,7 +18,6 @@ import { hydrate } from './hydrate.js';
 import { buildIntent } from './intent.js';
 import { params } from './params.js';
 import { deadlineOf, inWindow, runRecall, scoreScoped } from './pipeline.js';
-import { cachedRewrite } from './prefetch.js';
 import { blendRanks, pickLexicalTerms } from './routes.js';
 import { scopeOf } from './scope.js';
 import { outlineRows } from './outline.js';
@@ -81,7 +80,7 @@ export async function recollect(core, s, opt, { entry = null, fresh = null } = {
   let intent = null;
   let rewrite = null;
   try {
-    rewrite = cachedRewrite(core, s.settingKey);
+    rewrite = fresh?.rewrite ?? null;   // 已核对场合、焦点、日期，不能再只按场合找一次
     intent = buildIntent(core, cues, { query: opt.query ?? null, about: opt.about ?? null, time: opt.time ?? null, where: opt.where ?? null, rewrite });
     metric(core, `retrieve.recollect.rewrite.${!rewrite ? 'none' : rewrite.structured ? 'structured' : 'loose'}`);
     for (const f of ['about', 'time', 'where', 'shape', 'cues']) metric(core, `retrieve.recollect.intent.${f}.${intent.from?.[f] ?? 'none'}`);

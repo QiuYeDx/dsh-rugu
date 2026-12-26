@@ -10,7 +10,7 @@
 //   会话事件：交给认领它的适配器绑定翻译成感知（fromSessionEvent）；压缩 start / end；她每一步之后的上下文 token（滚动窗口预算）。
 import { randomUUID } from 'node:crypto';
 import { sessionInfoOf } from './claim.js';
-import { agentId } from './session-state.js';
+import { agentId, clearBindingContext } from './session-state.js';
 import { renderInjectBlock, coreBudgetChars } from './render.js';
 import { randomId, charLen, settleWithin, deepFreeze, errCode, pickFocus, pickFoci, mergeSeen, freshToHer, turnCandidates } from './util.js';
 
@@ -125,13 +125,14 @@ export function createContextAssembler({ getPm, claims, states, guard, hostConfi
   const modeOf = (settingId) => { try { const m = getPm()?.modeOf?.(settingId); return m === 'live' || m === 'off' ? m : 'unknown'; } catch { return 'unknown'; } };
 
   /** 会话被停掉了（绑定报了一致性告警，例：唤醒头和绑定的场合对不上，C1）：不感知、不注入，管理页报警。 */
-  const suspendedOf = (sid) => states.peek(sid)?.suspended ?? null;
   const suspended = new Map();   // sid → {adapterId, reason, at}（给总览，只有原因的类别）
+  const suspendedOf = (sid) => states.peek(sid)?.suspended ?? suspended.get(sid) ?? null;
+  const memoryPaused = (sid) => !!suspendedOf(sid) || !!states.peek(sid)?.waitingForWake;
   function suspend(claim, reason) {
     const st = states.get(claim.sessionId);
     if (st.suspended) return;
     st.suspended = { reason: String(reason ?? 'alarm').slice(0, 40), at: now() };
-    st.frozen = null;
+    clearBindingContext(st);
     suspended.set(claim.sessionId, { adapterId: claim.adapterId, reason: st.suspended.reason, at: st.suspended.at });
     if (suspended.size > 2000) suspended.delete(suspended.keys().next().value);
     stats.suspended += 1;
@@ -147,10 +148,10 @@ export function createContextAssembler({ getPm, claims, states, guard, hostConfi
     let n = 0;
     for (const sid of [...suspended.keys()]) {
       suspended.delete(sid);
-      const st = states.peek(sid);
-      if (!st?.suspended) continue;
+      const st = states.get(sid);
       st.suspended = null;
-      st.frozen = null;
+      clearBindingContext(st);
+      st.waitingForWake = true;   // 必须由下一条真实消息重新确认，工具调用不能抢先认领
       claims.forget(sid);
       n += 1;
     }
@@ -174,7 +175,7 @@ export function createContextAssembler({ getPm, claims, states, guard, hostConfi
     const pm = getPm();
     const b = claim.binding;
     if (!pm || typeof b?.fromSessionEvent !== 'function' || features().observe === false) return [];
-    if (suspendedOf(claim.sessionId)) return [];
+    if (memoryPaused(claim.sessionId)) return [];
     if (modeOf(claim.settingId) === 'off') return [];
     const before = b.lastWakeAlarm;
     const out = [];
@@ -205,7 +206,7 @@ export function createContextAssembler({ getPm, claims, states, guard, hostConfi
    */
   async function blockFor(claim, { trigger, focusObsId = null, focusObsIds = null, tools = null, signal } = {}) {
     const pm = getPm();
-    if (!pm || features().inject === false || suspendedOf(claim.sessionId)) return null;
+    if (!pm || features().inject === false || memoryPaused(claim.sessionId)) return null;
     const mode = modeOf(claim.settingId);
     if (mode === 'off') return null;
     const ic = hostConfig().inject ?? {};
@@ -253,8 +254,9 @@ export function createContextAssembler({ getPm, claims, states, guard, hostConfi
     const { text, used, recollect, truncated } = renderInjectBlock(layers, { inject: ic, style, coreConfig: cc });
     if (truncated > 0) report('truncated', { count: truncated });
     if (!used.length) return null;
-    // 生效档回想之后再问一次：新场合的第一条消息在回想时才落库、才描述进库（核心先 drain 再算，D96），之前问只能得到 unknown
-    const live = (mode === 'live' ? mode : modeOf(claim.settingId)) === 'live';
+    // 新场合的第一条消息在回想时才落库（D96），原先开着的场合也可能在等待期间关闭、停用、换绑。
+    const live = pm === getPm() && claims.get(claim.sessionId) === claim && !memoryPaused(claim.sessionId)
+      && hostConfig().enabled !== false && features().inject !== false && modeOf(claim.settingId) === 'live';
     if (!live) { stats.withheldBlocks += 1; return null; }
     const nonce = randomId(12);
     const layer = layerName(used);
@@ -284,7 +286,7 @@ export function createContextAssembler({ getPm, claims, states, guard, hostConfi
       if (features().resident === false) return '';
       const pm = getPm();
       const claim = claims.get(sid);
-      if (!pm || !claim || suspendedOf(sid)) return '';
+      if (!pm || !claim || memoryPaused(sid)) return '';
       if (modeOf(claim.settingId) !== 'live') return '';   // 关着、读不到档位：不注入
       const st = states.get(sid);
       if (!st.frozen || st.swapOnNext) { st.frozen = pm.resident(claim.settingId); st.swapOnNext = false; stats.residentServed += 1; }
@@ -304,7 +306,7 @@ export function createContextAssembler({ getPm, claims, states, guard, hostConfi
       if (!pm) return d;
       const claimed = Array.isArray(ev.messages) ? ev.messages : [];
       const known = claims.get(sid);
-      const claim = known ?? claims.resolve(infoOf(agent, { messages: claimed }));
+      let claim = known ?? claims.resolve(infoOf(agent, { messages: claimed }));
       if (!claim) return d;
       if (!known) { try { onClaimed(agent, claim); } catch { /* 注册工具失败不影响这一步 */ } }
       const isReal = typeof claim.binding?.isRealMessage === 'function'
@@ -312,10 +314,15 @@ export function createContextAssembler({ getPm, claims, states, guard, hostConfi
       const real = claimed.filter(isReal);
       if (!real.length) return d;   // 没有真实新消息：不插（F7）
       const st = states.get(sid);
-      if (st.suspended) return d;
+      if (suspendedOf(sid)) return d;
+      st.waitingForWake = false;
       // 当场提交唤醒消息里的消息（§11.1 E 路：要马上用的不等读文件），注意力升级为 attended
-      const obs = observeNow(claim, real.map((m) => ({ type: 'user/message', data: m, seq: -1 })));
-      if (st.suspended) return d;   // 绑定刚报了告警（C1）：这个会话停掉感知和注入
+      const observed = observeNow(claim, real.map((m) => ({ type: 'user/message', data: m, seq: -1 })));
+      if (memoryPaused(sid)) return d;   // 绑定刚报了告警（C1）：这个会话停掉感知和注入
+      // 适配器在翻译时也能更换场合（网页的远程访客）。只有新场合的消息能充当新一轮的触发者。
+      claim = claims.get(sid);
+      if (!claim) return d;
+      const obs = observed.filter((o) => o.settingId === claim.settingId);
       const last = real[real.length - 1];
       let focus = null;
       try { focus = claim.binding?.resolveFocus?.(last) ?? null; } catch { focus = null; }
@@ -367,7 +374,7 @@ export function createContextAssembler({ getPm, claims, states, guard, hostConfi
       // 她自己开启的轮按「空闲唤醒」（idle）回想：核心不再退回这里最后一个对她说话的人当「眼前这个人」，焦点是这里最近的对话（D115）
       const block = await blockFor(claim, { trigger: reminder ? 'reminder' : selfTurn && !keep ? 'idle' : 'message', focusObsId: focusId, focusObsIds: foci, signal: ev.signal });
       // 冻结规则第 1 条：真实新消息到来时换常驻区（召回里核心已经按这条消息刷新过冻结的版本）
-      if (features().resident !== false && modeOf(claim.settingId) === 'live') {
+      if (getPm() === pm && claims.get(sid) === claim && !suspendedOf(sid) && features().resident !== false && modeOf(claim.settingId) === 'live') {
         try { st.frozen = pm.resident(claim.settingId); st.swapOnNext = false; } catch { /* 留着旧的 */ }
       }
       if (!block) return d;
@@ -461,13 +468,13 @@ export function createContextAssembler({ getPm, claims, states, guard, hostConfi
    * @param {string|null} resolvedId  绑定认出来的那条（resolveFocus）
    */
   function noteSeen(claim, obs, resolvedId = null) {
-    if (!claim?.sessionId || !Array.isArray(obs) || !obs.length) return;
+    if (!claim?.sessionId || memoryPaused(claim.sessionId) || !Array.isArray(obs) || !obs.length) return;
     const st = states.get(claim.sessionId);
     // 只算新的（集成复核）：不早于触发这一轮的那条，也不早于这一轮开始前 seenFreshMs；在这批里她最后一次开口之后。
     // 翻历史（qq_get_recent_messages、旁观别的群）读到的旧消息不算她这一轮看到的「别人对她说的」
     const freshMs = Number(hostConfig().tools?.seenFreshMs ?? 10 * 60_000);
     const floor = Math.max(Number.isFinite(st.trigger?.msgAt) ? st.trigger.msgAt : -Infinity, (Number.isFinite(st.turnAt) ? st.turnAt : now()) - freshMs);
-    const fresh = freshToHer(obs, floor);
+    const fresh = freshToHer(obs.filter((o) => o.settingId === claim.settingId), floor);
     if (!fresh.length) return;
     st.seen = mergeSeen(st.seen, fresh);
     const trig = pickFocus(fresh, resolvedId, { fallbackLast: false });
@@ -492,7 +499,7 @@ export function createContextAssembler({ getPm, claims, states, guard, hostConfi
     const freshMs = Number(hostConfig().tools?.seenFreshMs ?? 10 * 60_000);
     const floor = Math.max(Number.isFinite(st?.trigger?.msgAt) ? st.trigger.msgAt : -Infinity, (Number.isFinite(st?.turnAt) ? st.turnAt : now()) - freshMs);
     // 她自己开启、还没读到有人对她说话的一轮：读到的新的随口一句也不让她变成「在回谁」（和 pre-step 一样，只有对她说的才开启「回谁」）
-    const cands = !cur && st?.selfTurn ? [] : turnCandidates(Array.isArray(obs) ? obs : [], { floor });
+    const cands = !cur && st?.selfTurn ? [] : turnCandidates(Array.isArray(obs) ? obs.filter((o) => o.settingId === claim.settingId) : [], { floor });
     const f = pickFocus(cands, resolvedId);
     if (!f && !cur) return { trigger: 'idle', focusObsId: null, focusObsIds: [] };
     const focusObsIds = f ? pickFoci(cands, resolvedId, { max: hostConfig().inject?.maxTriggers ?? 3 }).map((o) => o.id) : [];
@@ -502,6 +509,7 @@ export function createContextAssembler({ getPm, claims, states, guard, hostConfi
   return {
     residentText, onPreStep, onSessionEvent, blockFor, observeNow, modeOf, suspend, resumeSuspended, forgetSuspended, noteSeen, toolFocus,
     isSuspended: (sid) => !!suspendedOf(sid),
+    memoryPaused,
     /** 这一轮的触发消息、是不是她自己开启的、她看到的（只给排查和测试用的副本，不含正文）。 */
     turnState: (sid) => { const st = states.peek(sid); return st ? { trigger: st.trigger ? { ...st.trigger } : null, selfTurn: !!st.selfTurn, seen: (st.seen ?? []).map((x) => ({ ...x })) } : null; },
     status: () => ({ ...stats, degrade: [...stats.degrade], suspendedSessions: [...suspended.values()].map((x) => ({ ...x })) }),

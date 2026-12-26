@@ -294,6 +294,24 @@ test('按轮污点：主人开启的一轮（说话人带主人证据）才清�
   await cleanup();
 });
 
+test('等回想期间关掉记忆，已算出的块也不插入，不登记待确认', async () => {
+  const pm = createFakePm();
+  const recall0 = pm.recall;
+  pm.recall = async (s, opt) => {
+    const r = await recall0(s, opt);
+    pm.modes[s.settingId] = 'off';
+    return r;
+  };
+  const { ctx, cleanup } = await makeHost({ name: 'ctx-changed', pm });
+  try {
+    const agent = fakeAgent({ id: 's-changed', preset: 'zz-chat' });
+    const d = await ctx.preStep(agent, [userMessage('在吗', { id: 'u1' })]);
+    assert.equal(pm.named('recall').length, 1);
+    assert.equal(d.messages.some((m) => m.source?.kind === 'persona-memory'), false);
+    assert.equal(pm.named('injected').length, 0);
+  } finally { await cleanup(); }
+});
+
 test('新场合的第一条消息：回想之前场合还没描述进库（生效档读不到），回想之后是开着就照常插块（核心先落库再算，D96）', async () => {
   const pm = createFakePm();
   pm.modes['set-zz-1'] = Object.assign(new Error('not described'), { code: 'CONTRACT' });

@@ -212,9 +212,12 @@ export function createMemoryTools({ getPm, claims, states, assembler, hostConfig
 
   const claimFor = (exec) => {
     const sid = agentId(exec?.agent);
-    if (!sid) return null;
+    if (!sid || assembler.memoryPaused?.(sid)) return null;
     return claims.get(sid) ?? claims.resolve(infoOf(exec.agent));
   };
+  // 等待核心期间管理员可能暂停过会话、换过绑定，或调用方已经取消。旧回想不进新场合的上下文和账本。
+  const canDeliver = (pm, claim, exec) => !exec?.signal?.aborted && getPm() === pm && claims.get(claim.sessionId) === claim
+    && !assembler.memoryPaused?.(claim.sessionId) && assembler.modeOf(claim.settingId) === 'live';
 
   async function recall(args, exec) {
     stats.calls.memory_recall += 1;
@@ -246,7 +249,7 @@ export function createMemoryTools({ getPm, claims, states, assembler, hostConfig
     noteTruncated(pm, claim.sessionId, truncated);
     if (!used.length) { bump(given ? 'alreadyGiven' : 'nothing'); return given ? TOOL_TEXT.alreadyGiven : TOOL_TEXT.nothing; }
     // 场合的档只有 off / live：关着的场合核心回想就是空的；这里只防读不到档位（不给内容，也不记注入日志）
-    if (assembler.modeOf(claim.settingId) !== 'live') { bump('withheld'); return TOOL_TEXT.withheld; }
+    if (!canDeliver(pm, claim, exec)) { bump('withheld'); return TOOL_TEXT.withheld; }
     const nonce = randomId(12);
     try {
       pm.sessions.injected({ sessionId: claim.sessionId, nonce, layer: 'memory_recall', mode: 'live', chars: charLen(text),
@@ -294,7 +297,7 @@ export function createMemoryTools({ getPm, claims, states, assembler, hostConfig
     }
     const reason = r.value.look?.reason;
     if (!r.value.items?.length) { bump(`look:${reason ?? 'nothing'}`); return say(LOOK_TEXT[reason] ?? LOOK_TEXT.nothing); }
-    if (assembler.modeOf(claim.settingId) !== 'live') { bump('look:withheld'); return TOOL_TEXT.withheld; }
+    if (!canDeliver(pm, claim, exec)) { bump('look:withheld'); return TOOL_TEXT.withheld; }
     const { text, used, truncated } = renderLookResult(r.value, { tools: tc, style: style(), coreConfig: cc() });
     noteTruncated(pm, claim.sessionId, truncated);
     if (!used.length) { bump('look:nothing'); return LOOK_TEXT.nothing; }

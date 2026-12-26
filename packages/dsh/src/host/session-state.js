@@ -14,6 +14,19 @@
 /** agent / session 的 id（DSH 里 agent id 就是会话 id）。 */
 export const agentId = (agent) => String(agent?.id ?? agent?.session?.id ?? agent?.session?.header?.id ?? '');
 
+/** 绑定失效时丢弃旧场合的文本、触发者和媒体线索。注入确认和压缩事件仍按原会话对账。 */
+export function clearBindingContext(st) {
+  if (!st) return;
+  st.frozen = null;
+  st.trigger = null;
+  st.selfTurn = false;
+  st.seen = [];
+  st.turnAt = null;
+  st.opsUsed = new Set();
+  st.mediaRing = [];
+  st.mediaView = null;
+}
+
 export function createSessionStates({ max = 2000 } = {}) {
   const map = new Map();
   const fresh = () => ({ frozen: null, swapOnNext: false, trigger: null, selfTurn: false, seen: [], turnAt: null, opsUsed: new Set(), pending: new Set(), suspended: null, compactions: new Set(), lastSeenAt: 0 });

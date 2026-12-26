@@ -201,6 +201,8 @@ export function createAdminHandlers(deps) {
         if (action === 'prepare' && typeof body.for === 'string' && /^[a-zA-Z.]{1,40}$/.test(body.for)) meta.for = body.for;
         if (setupMode && action === 'prepare' && !SETUP_ACTIONS.has(body.for)) return fail(503, 'NOT_READY', '还没完成首次设置');
         const result = await actions.run(action, body);
+        // 刚隐藏、修改或恢复过的记忆，下次进星图时不等增量轮询才更新。
+        if (action !== 'prepare') views.invalidateStarmap();
         return json(200, { ok: true, result: result ?? {} });
       });
     },
