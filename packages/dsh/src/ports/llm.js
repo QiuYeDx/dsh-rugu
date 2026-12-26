@@ -199,7 +199,10 @@ export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostCo
     if (!llm?.stream) throw llmError('NO_LLM', '宿主没有模型服务');
     const k = pairKey(target);
     const effort = await effortFor(llm, target);
-    const sig = anySignal([signal, AbortSignal.timeout(timeoutMs)]);
+    if (signal?.aborted) throw abortError();
+    const deadline = performance.now() + timeoutMs;
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const sig = anySignal([signal, timeout]);
     // D169：拒收 temperature 的不带；关不掉思考的 maxTokens 乘余量（思考也算在输出上限里，短输出的用途会被吃光）
     state.withTemp = !state.dropTemp && noTemp.get(k) !== true;
     const baseMax = req.maxTokens ?? 2000;
@@ -211,7 +214,12 @@ export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostCo
     let text = '';
     let usage = null;
     let finish = null;
-    const timedOut = () => sig.aborted && signal?.aborted !== true;
+    // 事件循环繁忙时，正常结束块也可能在超时回调之前晚到。交付前按单调时钟再核对一次。
+    const interrupted = () => {
+      if (signal?.aborted) return abortError();
+      if (timeout.aborted || performance.now() >= deadline) return llmError('TIMEOUT');
+      return null;
+    };
     // 失败时宿主报过用量就带上（结果丢了，钱照样花了）
     const fail = (e) => (usage ? withFailureInfo(e, { usage: usageOf(usage) }) : e);
     state.sent = true;
@@ -222,15 +230,15 @@ export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostCo
         else if (ch?.type === 'finish') finish = ch;
       }
     } catch (e) {
-      if (timedOut()) throw fail(llmError('TIMEOUT'));
-      throw fail(e && typeof e === 'object' ? e : llmError('LLM_ERROR'));
+      throw fail(interrupted() ?? (e && typeof e === 'object' ? e : llmError('LLM_ERROR')));
     }
+    const stopped = interrupted();
+    if (stopped) throw fail(stopped);
     const kind = finish?.reason?.kind;
     if (kind === 'error' || kind === 'aborted') {
       const code = finish.reason.failure?.code ?? (kind === 'aborted' ? 'ABORTED' : 'LLM_ERROR');
-      throw fail(llmError(timedOut() ? 'TIMEOUT' : code));
+      throw fail(llmError(code));
     }
-    if (!finish && timedOut()) throw fail(llmError('TIMEOUT'));
     const u = usageOf(usage);
     // 宿主没报用量：按字数估（约 1.5 字一个 token），预算里单独记成 estimated
     if (!usage) { u.in = Math.round((String(req.system ?? '').length + JSON.stringify(req.messages ?? []).length) / 1.5); u.out = Math.round(text.length / 1.5); }

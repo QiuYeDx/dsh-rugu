@@ -96,6 +96,36 @@ test('LLMPort：后台队列连续失败按 1 / 4 / 16 分钟退避；评估和�
   await assert.rejects(() => slow.complete({ use: 'appraise', system: '', messages: [] }), (e) => e.code === 'TIMEOUT');
 });
 
+test('LLMPort：同步工作耽搁了超时回调，晚到的正常结束也算超时，已报告的用量仍记一次', async () => {
+  const ctx = new FakeDshCtx();
+  const charges = [];
+  const llm = createLlmPort({ getLlm: () => ctx.llm, getDefaultSelection: DEF,
+    hostConfig: hostWith({ llm: { timeoutMs: { appraise: 5 } } }),
+    budget: { record: (use, usage, meta) => charges.push({ use, usage, meta }) } });
+  ctx.llmScript = () => {
+    // 暂不让出事件循环，确保截止时间已经过去，但计时器还没有机会触发。
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    return [{ type: 'text-delta', text: 'late' }, { type: 'usage', usage: { inputTokens: 11, outputTokens: 2 } },
+      { type: 'finish', reason: { kind: 'stop' } }];
+  };
+  await assert.rejects(() => llm.complete({ use: 'appraise', system: '', messages: [] }), (e) => e.code === 'TIMEOUT');
+  assert.equal(charges.length, 1);
+  assert.equal(charges[0].meta.failed, true);
+  assert.deepEqual(charges[0].usage, { in: 11, cached: 0, out: 2 });
+});
+
+test('LLMPort：调用方取消后宿主仍给正常结束，丢弃结果且不触发后台退避', async () => {
+  const ctx = new FakeDshCtx();
+  const ac = new AbortController();
+  const llm = createLlmPort({ getLlm: () => ctx.llm, getDefaultSelection: DEF, hostConfig: hostWith() });
+  ctx.llmScript = () => {
+    ac.abort();
+    return [{ type: 'text-delta', text: 'late' }, { type: 'finish', reason: { kind: 'stop' } }];
+  };
+  await assert.rejects(() => llm.complete({ use: 'extract', system: '', messages: [], signal: ac.signal }), (e) => e.code === 'ABORTED');
+  assert.equal(llm.status().backoffUntil, null);
+});
+
 test('LLMPort：宿主 finish 块的停止原因照传（D141）：max-tokens → length，stop → end；没有 finish 块就不带', async () => {
   const ctx = new FakeDshCtx();
   const llm = createLlmPort({ getLlm: () => ctx.llm, getDefaultSelection: DEF, hostConfig: hostWith({ llm: { bgMinSpacingMs: 0 } }) });
