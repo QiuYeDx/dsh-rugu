@@ -98,7 +98,7 @@ export function recentAverage(b) {
   if (!rows.length) return null;
   const yuan = rows.reduce((a, h) => a + (num(h.bgYuan) ?? 0), 0);
   const calls = rows.reduce((a, h) => a + (num(h.calls) ?? 0), 0);
-  return { days: rows.length, yuan: Math.round((yuan / rows.length) * 10000) / 10000, calls: Math.round(calls / rows.length) };
+  return { days: rows.length, yuan: rows.some(h=>h.priceKnown === false) ? null : Math.round((yuan / rows.length) * 10000) / 10000, calls: Math.round(calls / rows.length) };
 }
 
 /**

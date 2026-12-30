@@ -1,5 +1,5 @@
 // 首次设置（D173，辛5、乙1–乙4、乙6）：一步一屏、上面一排进度点、上一步 / 下一步。
-//   1 知情（勾「我知道了」才能往下）→ 2 她是谁 → 3 模型（后台模型自动选建议的那一对并试一下；想起来的方式，没有 Ollama 时默认「先不用」）
+//   1 知情（勾「我知道了」才能往下）→ 2 她是谁 → 3 模型（后台模型默认跟随 DSH，手动试用；想起来的方式，没有 Ollama 时默认「先不用」）
 //   → 4 接 QQ（可选，和「设置 · 接入」同一套组件）→ 「完成设置」（setup.finish）→ 5 完成（怎么在 DSH 里开一个跟她聊的对话，D188）。
 // 中途关掉不丢：每一步的填写存成草稿（setup.draft → 宿主配置 host.setup.draft；写它时宿主标成「向导写了一半」，不会被当成设置完了），
 // 重新打开回到上次那一步。共用的三块（后台模型、想起来的方式、QQ 桥接）来自 settings.js 的 Rugu.settingsParts。
@@ -125,7 +125,7 @@ Rugu.define('wizard', (R) => {
     const drawLlm = () => {
       R.clear(llmBox, llmOff ? note('info', '先不用后台模型：她照常记下原话、能按原话、人、时间找回来，但不会自己整理出事实和经历。之后在「设置 · 模型」里随时能打开，没整理的会补上。',
         btn('还是用吧', { size: 'sm', kind: 'ghost', onclick: async () => { llmOff = false; set('llmSkipped', false); drawLlm(); } }))
-        : P.llmBlock({ wizard: true, autoTest: true, onChange: (x) => { if (x?.list?.current?.target === 'off') { llmOff = true; drawLlm(); } } }));
+        : P.llmBlock({ wizard: true, onChange: (x) => { if (x?.list?.current?.target === 'off') { llmOff = true; drawLlm(); } } }));
       R.clear(skipBox, llmOff ? null : btn('先不用后台模型', { size: 'sm', kind: 'ghost', onclick: async () => {
         try { await R.api.act('llm.save', { target: 'off' }); llmOff = true; set('llmSkipped', true); drawLlm(); } catch (e) { R.toast(R.errorText(e), { tone: 'bad' }); }
       } }));
@@ -147,7 +147,7 @@ Rugu.define('wizard', (R) => {
     } });
     return [...head(3, '模型', '后台整理用 DSH 里的模型；想起来的方式选一个。之后都能在「设置 · 模型」里换。'),
       h('div', { class: 'wiz-body' },
-        h('div', { class: 'wiz-sub' }, h('h3', null, '后台模型'), h('p', { class: 'fhint' }, '把聊天整理成记忆用的模型。已经填好了建议的那一对，并且自动试了一下。'), llmBox, skipBox),
+        h('div', { class: 'wiz-sub' }, h('h3', null, '后台模型'), h('p', { class: 'fhint' }, '整理记忆默认跟随 DSH，也可以固定或关闭。换站后，新提供商可能收到之前的聊天和记忆。点「试一下」会发送两次测试请求，可能收费。'), llmBox, skipBox),
         h('div', { class: 'wiz-sub' }, h('h3', null, '想起来的方式'), h('p', { class: 'fhint' }, '给每条记忆算一个「意思」，换个说法也想得起来。三种都能用。'), embed)),
       foot(btn('上一步', { kind: 'ghost', onclick: () => go(2) }), h('span', { class: 'sp' }), next)];
   }

@@ -64,9 +64,16 @@ Rugu.settingsParts = function settingsParts(R) {
     let pick = null;
     const ro = o.canWrite === false;
     const current = () => list?.current?.target ?? null;
-    const chosen = () => (current() && current() !== 'off' ? current() : null);
+    const chosen = () => (current()?.provider && current()?.model ? current() : null);
+    const following = () => (list?.current?.mode ?? st?.mode) === 'follow';
+    const hasOverrides = () => Object.values(list?.current?.perUse ?? {}).some(Boolean);
+    async function follow() {
+      if (hasOverrides() && !await R.confirmSimple({ title: '全部跟随 DSH', text: '第一眼和提炼单独指定的模型也会取消。之后切换 DSH 默认模型时，记忆整理会一起切换。', okText: '全部跟随' })) return;
+      picking = false; pick = null; test = null;
+      await save({ target: 'follow' });
+    }
     const off = () => current() === 'off' || st?.state === 'off';
-    const shownPair = () => chosen() ?? st?.pair ?? list?.current?.effective ?? list?.suggest ?? null;
+    const shownPair = () => chosen() ?? (following() ? list?.defaultSelection : list?.current?.effective) ?? st?.pair ?? null;
 
     async function loadList() {
       try { list = await R.api.act('llm.list'); } catch (e) { list = { error: e }; }
@@ -83,14 +90,15 @@ Rugu.settingsParts = function settingsParts(R) {
       draw();
       o.onChange?.({ test, list, status: st });
     }
-    async function save(body, { andTest = false } = {}) {
+    async function save(body) {
       try {
         const r = await R.api.act('llm.save', body);
         toastWarn(r);
         await loadList(); await refreshStatus();
+        if (body.target) picking = false;
         R.toast('已保存，马上生效');
         o.onChange?.({ list, status: st, saved: body });
-        if (andTest) await runTest(null); else draw();
+        draw();
       } catch (e) { R.toast(R.errorText(e), { tone: 'bad' }); draw(); }
     }
 
@@ -134,7 +142,7 @@ Rugu.settingsParts = function settingsParts(R) {
           h('option', { value: '' }, '选一个模型'), prov.models.map((m) => h('option', { value: m.id, selected: m.id === pick?.model }, m.name === m.id ? m.id : `${m.name}（${m.id}）`)));
         modelCtl.addEventListener('change', () => { pick = { ...pick, model: modelCtl.value }; test = null; draw(); });
       } else {
-        modelCtl = h('input', { class: 'input', 'aria-label': '模型名', placeholder: '模型名，例如 deepseek-flash', value: pick?.model ?? '', disabled: ro || !prov, spellcheck: 'false' });
+        modelCtl = h('input', { class: 'input', 'aria-label': '模型名', placeholder: '填写服务商提供的模型 ID', value: pick?.model ?? '', disabled: ro || !prov, spellcheck: 'false' });
         modelCtl.addEventListener('change', () => { pick = { ...pick, model: modelCtl.value.trim() }; test = null; });
       }
       const ready = !!(pick?.provider && pick?.model);
@@ -142,37 +150,37 @@ Rugu.settingsParts = function settingsParts(R) {
       return h('div', { class: 'set-pick' },
         h('div', { class: 'set-pick-row' }, provSel, modelCtl),
         prov?.error ? h('div', { class: 'fhint' }, '读不到这个服务商的模型目录，可以手填模型名。') : null,
-        list?.suggest && (!pick || pick.provider !== list.suggest.provider || pick.model !== list.suggest.model)
-          ? h('div', { class: 'fhint' }, `建议：${pairText(list.suggest, list)}${list.suggest.why === 'chat' ? '（这是你聊天用的模型，可能偏贵偏慢；同一个服务商下可以换个小一点的）' : '（又快又便宜）'}`) : null,
+        h('div', { class: 'fhint' }, '固定后，后台会把相关记忆发送给此服务商。DSH 换模型时，这项选择会保留。'),
         h('div', { class: 'set-acts' },
           btn('试一下', { size: 'sm', disabled: !ready || testing, onclick: () => runTest(pick) }),
-          btn(same ? '在用' : '用这个', { size: 'sm', kind: 'primary', disabled: ro || !ready || same || testing, onclick: () => save({ target: { ...pick } }, { andTest: true }) }),
+          btn(same ? '已固定' : '固定此模型', { size: 'sm', kind: 'primary', disabled: ro || !ready || same || testing, onclick: () => save({ target: { ...pick } }) }),
           btn('收起', { size: 'sm', kind: 'ghost', onclick: () => { picking = false; draw(); } })),
-        h('div', { class: 'fhint' }, '「试一下」会真的调两次很小的请求（内容是编的），用 DeepSeek 的 flash 一次不到 1 分钱，算进后台花费。'));
+        h('div', { class: 'fhint' }, '「试一下」会真的调两次很小的请求（内容是编的），按该服务商的价格计费，计入后台用量。'));
     }
     function draw() {
       const p = shownPair();
       const think = (st?.pairs ?? []).some((r) => r.thinkHeavy);
-      const titleText = off() ? '不用后台模型' : p ? pairText(p, list) : '还没选';
+      const titleText = off() ? '不用后台模型' : (following() ? '跟随 DSH · ' : chosen() ? '固定 · ' : '旧配置 · ') + (p?.provider ? pairText(p, list) : '等待选模');
       const stTone = !st ? 'dim' : st.state === 'down' && !st.fallback ? 'bad' : st.state === 'down' || st.state === 'flaky' ? 'warn' : st.state === 'ok' ? 'ok' : 'dim';
       const stWord = !st ? null : off() ? null : { ok: '正常', warn: st.state === 'flaky' ? '不稳定' : '在顶着', bad: '不工作', dim: '还没用过' }[stTone];
       R.clear(box,
         h('div', { class: 'form' },
           frow({ title: titleText, hint: stateLine(),
             control: [off() || !stWord ? null : status(stWord, stTone),
-              off() ? null : btn(test ? '再试一下' : '试一下', { size: 'sm', disabled: testing || (!chosen() && !p), onclick: () => runTest(o.wizard ? pick : null) }),
+              off() ? null : btn(test ? '再试一下' : '试一下', { size: 'sm', disabled: testing || (!chosen() && !p), onclick: () => runTest(null) }),
+              !following() || hasOverrides() ? btn(hasOverrides() ? '全部跟随 DSH' : '跟随 DSH', { size: 'sm', disabled: ro || !list, onclick: follow }) : null,
               picking ? null : btn(off() ? '选一个…' : '换一个…', { size: 'sm', disabled: ro || !list || !!list.error, onclick: () => { picking = true; draw(); } })] })),
+        following() ? note('info', hasOverrides() ? '高级设置里仍有单独指定的用途。' : 'DSH 默认模型改变后，新后台任务会改用对应的服务商和模型处理记忆。') : null,
         think && !off() ? note('info', '这个模型关不掉思考，会慢一些、贵一些（插件已经给它的输出多留了余量）；在意的话可以换个不带思考的小模型。') : null,
         testNote(),
         picking ? picker() : null,
         o.wizard ? null : h('div', { class: 'form set-gap' },
-          frow({ title: '不工作时用聊天的模型顶上', hint: '选的这一对配错了（不认识的模型、没登录、Key 失效）时，临时用你在 DSH 里聊天的那一对，整理不停；可能更贵，修好以后自动换回。暂时连不上不顶。', right: true, cls: 'sw',
+          off() || following() ? null : frow({ title: '不工作时用聊天的模型顶上', hint: '选的这一对配错了（不认识的模型、没登录、Key 失效）时，临时用你在 DSH 里聊天的那一对，整理不停；可能更贵，修好以后自动换回。暂时连不上不顶。', right: true, cls: 'sw',
             control: sw(list?.current?.fallbackToChat !== false && st?.fallbackToChat !== false, (v) => R.api.act('llm.save', { fallbackToChat: v }).then((r) => { toastWarn(r); R.toast(v ? '已打开，马上生效' : '已关掉，马上生效'); }), '不工作时用聊天的模型顶上', { disabled: ro }) }),
-          frow({ title: off() ? '重新用后台模型' : '不用后台模型', right: true,
-            hint: off() ? '重新打开以后，没整理的原话会自动补上整理（受花费上限管）。' : '一次都不调、不花钱。她照常记下原话，能按原话、人、时间找回来；但不会自己整理出事实和经历，听到时的判断和说话前的细看也不做。',
-            control: off() ? btn('用建议的', { size: 'sm', disabled: ro || !list?.suggest, onclick: () => save({ target: { provider: list.suggest.provider, model: list.suggest.model } }, { andTest: true }) })
-              : btn('不用', { size: 'sm', disabled: ro, onclick: async () => { if (await R.confirmSimple({ title: '不用后台模型', text: '她照常记原话、能找回来，但不会自己整理出事实和经历，回想会变少。之后随时能再打开，没整理的会补上。', okText: '不用', danger: true })) save({ target: 'off' }); } }) })));
-      if (!o.wizard && list && !list.error) box.append(advanced());
+          off() ? null : frow({ title: '不用后台模型', right: true,
+            hint: '只记录原话，不再自动整理记忆。重新启用后会按预算补做。',
+            control: btn('不用', { size: 'sm', disabled: ro, onclick: async () => { if (await R.confirmSimple({ title: '不用后台模型', text: '她照常记原话、能找回来，但不会自己整理出事实和经历，回想会变少。之后随时能再打开，没整理的会补上。', okText: '不用', danger: true })) save({ target: 'off' }); } }) })));
+      if (!o.wizard && !off() && list && !list.error) box.append(advanced());
     }
     function advanced() {
       const row = (u, name, why) => {
@@ -190,7 +198,7 @@ Rugu.settingsParts = function settingsParts(R) {
       if (!st) await refreshStatus();
       draw();
       o.onChange?.({ list, status: st });
-      if (o.autoTest && !off() && pick?.provider && pick?.model && !ro) runTest(pick);
+      // 只有用户明确发起才试调。
     });
     return box;
   }
@@ -782,13 +790,14 @@ Rugu.define('settings', (R) => {
     const today = bud?.today ?? {};
     const recent = bud?.recent?.days ?? [];
     const last15 = recent.slice(-15);
+    const known15 = known && last15.every(x => x.priceKnown !== false);
     const sum15 = last15.reduce((a, x) => a + (x.bgYuan ?? 0), 0);
     const daysLeft = bud?.balance?.known && typeof bud.balance.days === 'number' ? Math.max(0, Math.floor(bud.balance.days)) : bud?.balance?.days === 'inf' ? 'inf' : null;
     const figs = bud ? h('div', { class: 'set-figs' },
       h('div', { class: 'set-fig' }, h('div', { class: 'k' }, '今天'), h('div', { class: 'v' }, known ? money(today.bgYuan ?? 0) : `${today.calls ?? 0} 次`),
         h('div', { class: 's' }, known ? (today.mainYuan > 0 ? `她的聊天本身花了 ${money(today.mainYuan)}，后台相当于它的 ${fmt.pct(bud.ratioToMain)}` : today.calls ? `后台调用了 ${today.calls} 次` : '今天还没调用过') : '不知道这个模型的价目，只记用量')),
-      h('div', { class: 'set-fig' }, h('div', { class: 'k' }, `最近 ${last15.length || 15} 天`), h('div', { class: 'v' }, known ? money(sum15) : `${last15.reduce((a, x) => a + (x.calls ?? 0), 0)} 次`),
-        last15.length ? sparkline(last15, known ? (x) => x.bgYuan ?? 0 : (x) => x.calls ?? 0, known ? money : (n) => `${n} 次`) : null,
+      h('div', { class: 'set-fig' }, h('div', { class: 'k' }, `最近 ${last15.length || 15} 天`), h('div', { class: 'v' }, known15 ? money(sum15) : `${last15.reduce((a, x) => a + (x.calls ?? 0), 0)} 次`),
+        last15.length ? sparkline(last15, known15 ? (x) => x.bgYuan ?? 0 : (x) => x.calls ?? 0, known15 ? money : (n) => `${n} 次`) : null,
         h('div', { class: 's' }, bud.paused ? '余额快用完了，后台整理先停了' : daysLeft === 'inf' ? '余额还够很久' : daysLeft != null ? `余额还够约 ${daysLeft} 天` : ''))) : note('warn', R.errorText({ code: d.budget?.error }, 'read'));
     R.clear(box,
       section('档位', t.custom ? `现在是自定义（以「${PRESET[bc?.preset] ?? '平衡'}」为基础）` : null, cards, reserveLine,
@@ -861,7 +870,7 @@ Rugu.define('settings', (R) => {
     return h('ul', { class: 'set-ul fhint' },
       h('li', null, '次数和用量是准的：DSH 每次调用报回来的；没报的按字数估，会标出来。'),
       t.priceKnown && p ? h('li', null, `金额是按价目估算的：命中缓存 ${p.hit} 元、没命中 ${p.miss} 元、输出 ${p.out} 元（每百万 token）；工作日 ${hrs || '—'} 点算高峰 ×${p.peakFactor}（北京时间）。法定节假日 DeepSeek 全天按空闲价，这里不认节假日，会略高估。以 DeepSeek 账单为准。`)
-        : h('li', null, '现在用的不是内置价目认识的模型（只认 DeepSeek 的 deepseek-flash），所以只记次数和用量，不显示钱；按次数、按用量的上限照常管。'),
+        : h('li', null, '当前选择或当天用量中有未定价的模型。只显示次数和用量，每日上限仍生效。'),
       h('li', null, bud.embedding && !bud.embedding.local ? '想起来的方式接的是外部服务：那边要是收费，这里不算。' : '想起来的方式在本机算，不花钱。'),
       h('li', null, '她回你的话是 DSH 自己的对话，花费不在这里；这里只算如故自己在后台调的模型。'));
   }

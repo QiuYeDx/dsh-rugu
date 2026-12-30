@@ -58,7 +58,7 @@ test('管理页的 llmSetup：列出、试一下（试的内容是编的，记�
   try {
     const api = t.host.api.llmSetup;
     const l = await api.list();
-    assert.deepEqual(l.suggest, { provider: 'deepseek-account', model: 'deepseek-flash', why: 'deepseek' });
+    assert.deepEqual(l.suggest, { provider: 'deepseek-account', model: 'deepseek-flash', why: 'chat' });
     const r = await api.test(null);
     assert.equal(r.ok, true, r.verdict);
     assert.equal(t.host.ports.budget.status().today.byUse.test.calls, 2, '试调记在用途 test 下');
@@ -69,7 +69,7 @@ test('管理页的 llmSetup：列出、试一下（试的内容是编的，记�
   } finally { await t.cleanup(); }
 });
 
-test('首次设置：向导里没选后台模型的，完成时钉在建议的那一对（DSH 有 DeepSeek 的通道、目录里有 flash）', async () => {
+test('首次设置：向导里没选后台模型的，完成时仍动态跟随 DSH', async () => {
   const dir = tmpDir('llm-firstrun');
   const fake = createFakeLlm();
   const ctx = ctxWith(fake);
@@ -80,6 +80,7 @@ test('首次设置：向导里没选后台模型的，完成时钉在建议的�
     await host.api.setup.finish({});
     assert.equal(await host.ready, true);
     const saved = JSON.parse(fs.readFileSync(path.join(dir, 'persona-memory.json'), 'utf8'));
-    assert.deepEqual(saved.host.llm.target, { provider: 'deepseek-account', model: 'deepseek-flash' });
+    assert.equal(saved.host.llm?.target, undefined);
+    assert.equal(host.ports.llm.health().mode, 'follow');
   } finally { await host.dispose(); rmDir(dir); }
 });

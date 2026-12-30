@@ -15,7 +15,7 @@ import { validateBinding } from '../binding/index.js';
 import { buildPorts } from '../ports/index.js';
 import { CONFIG_CODES } from '../ports/llm.js';
 import { createLlmSetup } from './llm-setup.js';
-import { createConfigStore, isLlmPair } from './config.js';
+import { createConfigStore } from './config.js';
 import { resolveDshHome, resolvePaths, ensureKeyFile, MAIN_DB_FILE } from './paths.js';
 import { createLogger } from './log.js';
 import { createHookGuard } from './guard.js';
@@ -373,14 +373,8 @@ export function createHost(ctx, config = {}, deps = {}) {
     const preset = {};
     if (p.presetName) preset.name = p.presetName;
     if (typeof draft.personaPrefix === 'string' && draft.personaPrefix.trim() && draft.personaPrefix.length <= 2000) preset.personaPrefix = draft.personaPrefix.trim();
-    // 后台模型（D168）：向导里没选的，钉在建议的那一对上（DSH 里有 DeepSeek 的通道、目录里有 deepseek-flash 就是它；否则聊天用的那一对）。
-    // 建议不出来（DSH 还没有任何模型）就不写：之后按升级前的做法解析，第一次成功再钉住；选不出来总览会说
-    let llm = null;
-    if (hostConfig().llm?.target == null) {
-      try { const s = (await llmSetup.list())?.suggest; if (isLlmPair({ provider: s?.provider, model: s?.model })) llm = { target: { provider: s.provider, model: s.model } }; } catch (e) { log.warn('setup.llm', { error: errCode(e) }); }
-    }
+    // 未指定时动态跟随，向导不把当下的默认值写成固定目标，也不覆盖旧设置。
     const patch = { host: { setup: { completedAt: now(), acknowledged: true, inProgress: false, draft: {}, ...(p.offGroups?.length ? { offGroups: p.offGroups } : {}) },
-      ...(llm ? { llm } : {}),
       ...(Object.keys(self).length ? { self } : {}), ...(Object.keys(adapters).length ? { adapters } : {}), ...(Object.keys(preset).length ? { preset } : {}) } };
     // 草稿整个清掉（不和原来的合并）
     setConfig(patch, { confirm: true, replace: ['host.setup.draft'] });

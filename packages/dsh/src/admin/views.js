@@ -1064,7 +1064,7 @@ export function budgetSummary(b, { embedding = null } = {}) {
   const pick = (...vs) => { for (const v of vs) { const n = num(v); if (n != null) return n; } return null; };
   const days = bal.days === 'inf' || bal.unlimited === true ? 'inf' : pick(bal.daysLeft, bal.days);
   const today = {
-    day: short(t.day, 10),
+    day: short(t.day, 10), ...(t.priceKnown === false ? { priceKnown:false } : {}),
     calls: num(t.calls), uncached: pick(t.uncachedTokens, t.uncached), cached: pick(t.cachedTokens, t.cached), out: pick(t.outputTokens, t.out),
     review: pick(t.reviews, t.review), bgYuan: num(t.bgYuan), bgPeakYuan: num(t.bgPeakYuan), mainYuan: num(t.mainYuan), acctYuan: num(t.acctYuan), failed: num(t.failed),
     denied: isObj(t.denied) ? Object.values(t.denied).reduce((n, v) => n + (num(v) ?? 0), 0) : null,
@@ -1074,7 +1074,7 @@ export function budgetSummary(b, { embedding = null } = {}) {
     byUse: useRows(t.byUse),
   };
   const history = Array.isArray(b.history) ? b.history.filter(isObj).slice(-HISTORY_DAYS).map((h) => ({
-    day: short(h.day, 10), calls: num(h.calls), failed: num(h.failed), in: num(h.in), cached: num(h.cached), out: num(h.out),
+    day: short(h.day, 10), ...(h.priceKnown === false ? { priceKnown:false } : {}), calls: num(h.calls), failed: num(h.failed), in: num(h.in), cached: num(h.cached), out: num(h.out),
     bgYuan: num(h.bgYuan), bgPeakYuan: num(h.bgPeakYuan), mainYuan: num(h.mainYuan), acctYuan: num(h.acctYuan), denied: num(h.denied),
     ...(isObj(h.byUse) ? { byUse: useRows(h.byUse) } : {}) })) : [];
   const p = isObj(b.prices) ? b.prices : null;
@@ -1088,7 +1088,7 @@ export function budgetSummary(b, { embedding = null } = {}) {
       egressReservePerDay: num(L.egressReservePerDay), perSourceShare: num(L.perSourceShare), mainChatRatioCap: num(L.mainChatRatioCap), balanceProtectDays: num(L.balanceProtectDays) },
     ratioToMain: num(b.ratioToMain),
     // 后台占整个账户（后台 + 所有同一提供方的会话）的多少；老的记录没有账户数，用她的会话兜底
-    shareOfAccount: shareOf(today.bgYuan, today.acctYuan, today.mainYuan),
+    shareOfAccount: t.priceKnown === false ? null : shareOf(today.bgYuan, today.acctYuan, today.mainYuan),
     balance: { known: !!bal.known, days, error: short(bal.error, 64), dailySpend: num(bal.dailySpend) },
     paused: !!b.paused, pausedReason: short(b.pausedReason, 64),
     history,
@@ -1122,10 +1122,11 @@ const shareOf = (bg, acct, main) => {
 };
 /** 最近 30 天（含今天）：每天后台 / 她的聊天 / 整个账户，和合计。 */
 function recentOf(history, today) {
-  const rows = history.filter((h) => h.day && h.day !== today.day).map((h) => ({ day: h.day, bgYuan: h.bgYuan, mainYuan: h.mainYuan, acctYuan: h.acctYuan, calls: h.calls }));
-  if (today.day) rows.push({ day: today.day, bgYuan: today.bgYuan, mainYuan: today.mainYuan, acctYuan: today.acctYuan, calls: null, today: true });
+  const rows = history.filter((h) => h.day && h.day !== today.day).map((h) => ({ day: h.day, ...(h.priceKnown === false ? {priceKnown:false} : {}), bgYuan: h.bgYuan, mainYuan: h.mainYuan, acctYuan: h.acctYuan, calls: h.calls }));
+  if (today.day) rows.push({ day: today.day, ...(today.priceKnown === false ? {priceKnown:false} : {}), bgYuan: today.bgYuan, mainYuan: today.mainYuan, acctYuan: today.acctYuan, calls: null, today: true });
   const days = rows.slice(-30);
   const sum = (k) => Math.round(days.reduce((a, d) => a + (d[k] ?? 0), 0) * 10000) / 10000;
+  if (days.some(d => d.priceKnown === false)) return { days, total:{ days:days.length, bgYuan:null, mainYuan:null, acctYuan:null, ratioToMain:null, shareOfAccount:null } };
   const bg = sum('bgYuan'); const main = sum('mainYuan');
   const acct = Math.round(days.reduce((a, d) => a + Math.max(d.acctYuan ?? 0, d.mainYuan ?? 0), 0) * 10000) / 10000;
   return { days, total: { days: days.length, bgYuan: bg, mainYuan: main, acctYuan: acct, ratioToMain: main > 0 ? Math.round((bg / main) * 1000) / 1000 : null, shareOfAccount: shareOf(bg, acct, main) } };

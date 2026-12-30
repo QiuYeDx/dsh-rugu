@@ -28,13 +28,19 @@ export function createLlmSetup({ llm, setConfig, hostConfig, getPm }) {
     status: () => ({ ...llm.health(), catchUp: catchUp() }),
     summary: () => ({ plugin: pluginVersion(), ...llm.summary() }),
     /**
-     * @param {{target?: {provider: string, model: string}|'off', perUse?: {glance?: object|null, extract?: object|null}, fallbackToChat?: boolean}} p
+     * @param {{target?: {provider: string, model: string}|'follow'|'off', perUse?: {glance?: object|null, extract?: object|null}, fallbackToChat?: boolean}} p
      */
     save(p) {
       const patch = {};
-      if (p.target !== undefined) patch.target = p.target === 'off' ? 'off' : { provider: p.target.provider, model: p.target.model };
+      if (p.target !== undefined) patch.target = ['follow', 'off'].includes(p.target) ? p.target : { provider: p.target.provider, model: p.target.model };
+      if (p.target === 'follow') {
+        patch.perUse = { glance: null, extract: null };
+        patch.fallbackToChat = false;
+      } else if (isLlmPair(p.target) && !isLlmPair(hostConfig().llm?.target)) {
+        patch.fallbackToChat = false;
+      }
       if (p.perUse) {
-        patch.perUse = {};
+        patch.perUse ??= {};
         for (const u of ['glance', 'extract']) if (p.perUse[u] !== undefined) patch.perUse[u] = p.perUse[u] ? { provider: p.perUse[u].provider, model: p.perUse[u].model } : null;
       }
       if (typeof p.fallbackToChat === 'boolean') patch.fallbackToChat = p.fallbackToChat;

@@ -204,7 +204,7 @@ test('会话事件：她每一步之后的上下文 token 进滚动窗口；主�
   const { ctx, pm, host, cleanup } = await makeHost({ name: 'ctx-events' });
   const agent = fakeAgent({ id: 's-e', preset: 'zz-chat' });
   await ctx.preStep(agent, [userMessage('在吗', { id: 'u0' })]);
-  ctx.sessionEvent(agent.session, { type: 'assistant/message', seq: 3, data: { message: {}, usage: { inputTokens: 100, cacheReadTokens: 2000, cacheWriteTokens: 0, outputTokens: 50 } } });
+  ctx.sessionEvent(agent.session, { type: 'assistant/message', seq: 3, data: { message: { source:{kind:'model',provider:'deepseek-official',model:'deepseek-flash'} }, usage: { inputTokens: 100, cacheReadTokens: 2000, cacheWriteTokens: 0, outputTokens: 50 } } });
   const st = pm.named('step')[0].args;
   assert.equal(st[0], 's-e');
   assert.equal(st[1].contextTokens, 2150);
@@ -355,7 +355,7 @@ test('账户花费：所有会话的用量都进「余额还能撑几天」（�
   const { ctx, host, cleanup } = await makeHost({ name: 'ctx-acct' });
   const other = fakeAgent({ id: 'dev-1', preset: 'coding' });
   const usage = { inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0 };
-  ctx.sessionEvent(other.session, { type: 'assistant/message', seq: 1, data: { usage, source: { kind: 'model', provider: 'deepseek-official' } } });
+  ctx.sessionEvent(other.session, { type: 'assistant/message', seq: 1, data: { usage, message: { source: { kind: 'model', provider: 'deepseek-official', model:'deepseek-flash' } } } });
   ctx.sessionEvent(other.session, { type: 'assistant/message', seq: 2, data: { usage, source: { kind: 'model', provider: 'some-other-provider' } } });
   const b = host.status().budget.today;
   assert.ok(b.acctYuan > 0, '没认领的会话（主人写代码）也算进账户花费');
@@ -363,7 +363,8 @@ test('账户花费：所有会话的用量都进「余额还能撑几天」（�
   const one = b.acctYuan;
   ctx.sessionEvent(other.session, { type: 'assistant/message', seq: 3, data: { usage } });
   const two = host.status().budget.today.acctYuan;
-  assert.ok(Math.abs(two - 2 * one) < 1e-6, '不知道提供方的也算（宁可多估）；别的提供方的那条没算进去');
+  assert.equal(two, one, '缺少来源的旧流水没有定价依据，不把别站费用算到当前账号');
+  assert.equal(host.status().budget.priceKnown,false);
   await cleanup();
 });
 

@@ -1,6 +1,6 @@
 // 后台模型的健康状态（D168）：每一对「服务商 + 模型」最近一次成功、最近的错误、连续失败数、最近 24 小时按错误码的计数。
 // 存在数据目录的 host-llm.json（只有服务商 id、模型名、错误码和时间），重启不丢；同一个文件里还有升级前的配置第一次成功时
-// 自动钉住的那一对（pinned）和上一次「试一下」的结果（lastTest，不含任何输出内容）。
+// 兼容旧规则的固定记录（pinned）和上一次「试一下」的结果（lastTest，不含任何输出内容）。
 // 错误分三类（码以 DSH 0.2 的 @deepseek-ai/dsh-llm 和各适配器实际抛的为准，见 docs/实现/模块与接口.md D168）：
 //   配置类：出现一次就判「不工作」（INVALID_REQUEST 连着两次也算）——修好之前每次都一样失败，重试没用；
 //   额度类：沿用预算的余额保护（H5），这里只记数；
@@ -145,7 +145,6 @@ export function createLlmState({ file = null, now, log = { warn() {} } }) {
         lastErr: e.lastErr, nextProbeAt: e.nextProbeAt || 0, byCode, recent: { calls: recent.length, failed } };
     },
     pinned: () => s.pinned,
-    pin(pair) { s.pinned = { provider: pair.provider, model: pair.model, at: now() }; touch(); flush(); },
     lastTest: () => s.lastTest,
     setLastTest(r) { s.lastTest = r; touch(); },
     /** 有提炼因为后台模型不工作在等（恢复时要叫核心补）。 */

@@ -73,7 +73,7 @@ test('LLMPort 把每次真正发出去的调用都报给预算：成功、失败
   const r = await llm.complete({ use: 'summary', system: '系统', messages: [{ role: 'user', content: '内容' }] });
   assert.equal('estimated' in r, false, '给核心的结果形状不变');
   // 没配模型：根本没发出去
-  const bad = createLlmPort({ getLlm: () => ctx.llm, getDefaultSelection: () => ctx.agentDefaultModel.currentSelection(), hostConfig: () => ({ ...HOST_DEFAULTS, llm: { ...HOST_DEFAULTS.llm, models: {} } }), budget: b });
+  const bad = createLlmPort({ getLlm: () => ctx.llm, getDefaultSelection: () => ({ provider: 'incomplete' }), hostConfig: host, budget: b });
   await assert.rejects(() => bad.complete({ use: 'rewrite', system: '', messages: [] }), (e) => e.code === 'NO_MODEL');
   const u = b.status().today.byUse;
   assert.deepEqual([u.extract.calls, u.extract.in, u.extract.cached, u.extract.out], [1, 10, 5, 2]);

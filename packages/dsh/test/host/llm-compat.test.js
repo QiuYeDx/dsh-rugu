@@ -35,7 +35,7 @@ test('D169 LLMPort：DeepSeek flash 思考关的正常情形，请求参数逐�
     assert.equal(o.model, 'deepseek-flash');
   }
   assert.deepEqual(ctx.llmCalls.map((o) => o.maxTokens), [600, 600, 600, 260]);
-  assert.deepEqual(Object.keys(ctx.llmCalls[0]).sort(), ['maxTokens', 'messages', 'model', 'provider', 'reasoningEffort', 'signal', 'system', 'temperature']);
+  assert.deepEqual(Object.keys(ctx.llmCalls[0]).sort(), ['maxTokens', 'messages', 'model', 'provider', 'reasoningEffort', 'sessionId', 'signal', 'system', 'temperature']);
 });
 
 test('D169 LLMPort：temperature 被拒（INVALID_REQUEST / UNSUPPORTED_OPTION）→ 立刻不带重试一次，成了就记住这一对，之后直接不带', async () => {

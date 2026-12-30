@@ -33,7 +33,7 @@ function env(o = {}) {
 
 // ── 选择和迁移 ──────────────────────────────────────────────────────────
 
-test('主人现在的情形（DSH 默认 deepseek-account / deepseek-flash，配置里没有 host.llm）：8 个用途发出去的请求和改动前逐项相同', async () => {
+test('主人现在的情形（DSH 默认 deepseek-account / deepseek-flash，配置里没有 host.llm）：8 种用途保留原控制参数并带会话标识', async () => {
   const dir = tmpDir('llm-owner');
   const e = env({ dir, defaultSelection: { provider: 'deepseek-account', model: 'deepseek-flash' } });
   // 改动前（a6e9dd7）的端口在这个情形下发出去的就是这些（.tmp 里拿旧代码逐项比过，8 / 8 相同）：服务商跟着默认选择、模型一律 deepseek-flash、
@@ -44,22 +44,24 @@ test('主人现在的情形（DSH 默认 deepseek-account / deepseek-flash，配
     assert.deepEqual({ provider: o.provider, model: o.model, temperature: o.temperature, reasoningEffort: o.reasoningEffort, maxTokens: o.maxTokens, system: o.system },
       { provider: 'deepseek-account', model: 'deepseek-flash', temperature: 0.2, reasoningEffort: 'off', maxTokens: 321, system: `系统-${use}` }, use);
     assert.deepEqual(o.messages, [{ role: 'user', content: [{ type: 'text', text: `内容-${use}` }] }]);
-    assert.deepEqual(Object.keys(o).sort(), ['maxTokens', 'messages', 'model', 'provider', 'reasoningEffort', 'signal', 'system', 'temperature'], `${use}：没有多出来的参数`);
+    assert.deepEqual(Object.keys(o).sort(), ['maxTokens', 'messages', 'model', 'provider', 'reasoningEffort', 'sessionId', 'signal', 'system', 'temperature'], `${use}：没有多出来的参数`);
     assert.deepEqual(r, { text: 'ok', usage: { in: 100, cached: 50, out: 20 }, model: 'deepseek-flash', stopReason: 'end' });
   }
   // D169 的兼容逻辑在 DeepSeek 的正常情形下不改变任何请求参数：temperature 照带、maxTokens 不加余量，什么都没学到
   assert.ok(e.fake.state.calls.every((o) => o.temperature === 0.2 && o.maxTokens === 321));
   assert.deepEqual(e.port.summary().compat, []);
   assert.ok(e.port.health().pairs.every((r) => !r.thinkHeavy && !r.noTemp));
-  // 第一次成功就钉住了当时那一对（存在插件自己的状态文件里，不改配置文件）；之后 DSH 的默认换了也不跟着变
   e.port.dispose();
-  const st = JSON.parse(fs.readFileSync(path.join(dir, 'host-llm.json'), 'utf8'));
-  assert.deepEqual([st.pinned.provider, st.pinned.model], ['deepseek-account', 'deepseek-flash']);
+  const file = path.join(dir, 'host-llm.json');
+  const st = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(st.pinned, null);
+  // 模拟已有旧自动记录，不能阻止换站。
+  fs.writeFileSync(file, JSON.stringify({ ...st, pinned: { provider: 'deepseek-account', model: 'deepseek-flash' } }));
   const e2 = env({ dir, defaultSelection: { provider: 'deepseek-official', model: 'deepseek-v4-pro' } });
   await e2.port.complete(req('extract'));
-  assert.deepEqual([e2.last().provider, e2.last().model], ['deepseek-account', 'deepseek-flash'], '钉住以后不跟着 DSH 的默认服务商变');
-  assert.equal(e2.port.target('extract').source, 'pinned');
-  assert.equal(e2.port.health().pinned.provider, 'deepseek-account', '管理页能看到「后台模型定为 X」');
+  assert.deepEqual([e2.last().provider, e2.last().model], ['deepseek-official', 'deepseek-v4-pro']);
+  assert.equal(e2.port.target('extract').source, 'follow');
+  assert.equal(e2.port.health().pinned, null);
   e2.port.dispose();
   rmDir(dir);
 });
@@ -92,7 +94,7 @@ test('选定一对（target）：所有用途都用它，不看 models / allow�
   assert.equal(e.port.target('perceive').source, 'target', '看过的媒体不单独开放，跟着 target');
 });
 
-test('配置校验：target 是一对 / off / null，perUse 只认 glance 和 extract；写错的给 warning、照默认；换一对是有风险的改动（配置文件被改的先扣下）', () => {
+test('配置校验：target 是一对 / off / null，perUse 只认 glance 和 extract；目标写错时给 warning 并暂停；换一对是有风险的改动（配置文件被改的先扣下）', () => {
   const w = [];
   const h = mergeHost(HOST_DEFAULTS, { llm: { target: { provider: 'a', model: 'b' }, perUse: { glance: 'off', extract: { provider: ' x ', model: 'y' } }, fallbackToChat: false } }, '', w);
   assert.deepEqual(h.llm.target, { provider: 'a', model: 'b' });
@@ -101,7 +103,7 @@ test('配置校验：target 是一对 / off / null，perUse 只认 glance 和 ex
   assert.equal(h.llm.fallbackToChat, false);
   assert.equal(w.length, 1);
   const w2 = [];
-  assert.equal(mergeHost(HOST_DEFAULTS, { llm: { target: { provider: 'a' } } }, '', w2).llm.target, null);
+  assert.equal(mergeHost(HOST_DEFAULTS, { llm: { target: { provider: 'a' } } }, '', w2).llm.target, 'off');
   assert.match(w2[0], /host\.llm\.target/);
   assert.equal(mergeHost(HOST_DEFAULTS, { llm: { target: 'off' } }, '', []).llm.target, 'off');
   assert.equal(mergeHost(HOST_DEFAULTS, { llm: { perUse: { review: { provider: 'a', model: 'b' } } } }, '', w2).llm.perUse.review, undefined, '别的用途不开放');
@@ -379,14 +381,14 @@ test('试一下：试通了现在选的那一对，原来有提炼在等 → 恢
 
 // ── 列出、建议、认不认得 ─────────────────────────────────────────────────
 
-test('列出可选的：服务商和各自的模型目录、现在选的、建议的（DeepSeek 有 flash 就建议它，先挑聊天用的那条通道；否则建议聊天的那一对）', async () => {
+test('列出可选的：服务商和各自的模型目录、现在选的、建议的（建议 DSH 默认选择）', async () => {
   const e = env({ providers: { ...DS, broken: { models: [] } }, defaultSelection: { provider: 'deepseek-official', model: 'deepseek-v4-pro' } });
   e.fake.llm.listModels = async (id) => { if (id === 'broken') throw Object.assign(new Error('x'), { code: 'MISSING_CREDENTIAL' }); return (e.fake.state.providers[id].models).map((m) => ({ id: m, name: m })); };
   const l = await e.port.list();
   assert.equal(l.available, true);
   assert.deepEqual(l.providers.map((p) => p.id), ['deepseek-account', 'deepseek-official', 'broken']);
   assert.equal(l.providers[2].error, 'MISSING_CREDENTIAL');
-  assert.deepEqual(l.suggest, { provider: 'deepseek-official', model: 'deepseek-flash', why: 'deepseek' }, '主人聊天用的是 official 那条通道');
+  assert.deepEqual(l.suggest, { provider: 'deepseek-official', model: 'deepseek-v4-pro', why: 'chat' }, '建议使用完整的 DSH 默认选择');
   assert.deepEqual(l.current.target, null);
   assert.deepEqual(suggestFrom([{ id: 'my-openai', models: [{ id: 'gpt-x' }] }], { provider: 'my-openai', model: 'gpt-x' }), { provider: 'my-openai', model: 'gpt-x', why: 'chat' });
   assert.deepEqual(suggestFrom([{ id: 'deepseek-account', models: [] }], { provider: 'deepseek-account', model: 'deepseek-flash' }), { provider: 'deepseek-account', model: 'deepseek-flash', why: 'chat' }, '没登录、目录是空的：建议聊天那一对');

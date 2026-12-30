@@ -20,6 +20,8 @@
 //   - 节省档的 stage2Scope='direct'：第二段评估只在这一轮直接对她说（或她自己要回想）时放行——核心在 allow 的 meta.direct 里告诉这里；
 //     不带 direct 的调用（常驻区、管理页的模拟）不受这一条限制。
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
+import { pricedPair } from './llm.js';
 import { budgetLimits } from 'rugu-core';
 import { localDay, readJson, writeJsonAtomic } from '../host/util.js';
 
@@ -51,12 +53,21 @@ const byUseOf = (o) => Object.fromEntries(Object.entries(o && typeof o === 'obje
 /** 宿主的用量 → {in, cached, out}。in 是未命中缓存的输入；写缓存的 token（cacheWrite，DeepSeek 没有单独的价）也按未命中算。 */
 const usageNums = (u) => ({ in: n0(u?.in) + n0(u?.cacheWrite), cached: n0(u?.cached), out: n0(u?.out) });
 const roundUse = (e) => ({ calls: e.calls, failed: e.failed, estimated: e.estimated, in: e.in, cached: e.cached, out: e.out, yuan: round(e.yuan), ...(e.partial ? { partial: true } : {}) });
+// 是否能估价取决于当天实际使用过的模型。换回旧站后不补算第三方的金额。
+const priceState = d => ({ ...(d.providers ? { providers: [...d.providers] } : {}), ...(d.priceKnown === false ? {priceKnown:false} : {}) });
+function charge(t, usage, meta, prices, at) {
+  if (meta?.provider || meta?.model || meta?.unresolved) {
+    if (meta.provider && !t.providers?.includes(meta.provider)) t.providers = [...(t.providers ?? []), meta.provider];
+    if (!pricedPair(meta)) { t.priceKnown = false; return 0; }
+  }
+  return priceOf(usage, prices, at);
+}
 /** 一天收进历史的样子（D120）。 */
 function historyOf(d) {
   const byUse = Object.fromEntries(Object.entries(d.byUse ?? {}).map(([k, v]) => [k, roundUse(useEntry(v))]));
   const calls = Object.values(byUse).reduce((a, x) => a + x.calls, 0);
   const denied = Object.values(d.denied ?? {}).reduce((a, x) => a + n0(x), 0);
-  return { day: d.day, calls, failed: n0(d.failed), in: n0(d.uncached), cached: n0(d.cached), out: n0(d.out), bgYuan: round(d.bgYuan), bgPeakYuan: round(d.bgPeakYuan),
+  return { day: d.day, ...priceState(d), calls, failed: n0(d.failed), in: n0(d.uncached), cached: n0(d.cached), out: n0(d.out), bgYuan: round(d.bgYuan), bgPeakYuan: round(d.bgPeakYuan),
     byUse, denied, mainYuan: round(d.main?.yuan), acctYuan: round(d.acctYuan) };
 }
 /** 价目里的高峰时段（北京时间工作日 9–12、14–18 点，附录 G）。 */
@@ -99,7 +110,10 @@ export function createBudget({ coreConfig, hostConfig, file = null, now, log = {
   let history = [];               // 最近 90 天（D120）：historyOf() 的样子；更早的文件里只有 {day, bgYuan, mainYuan, acctYuan}
   let dirty = false;
   let saveTimer = null;
-  let quotaHitAt = 0;             // 宿主报了 QUOTA（402）：按余额用完处理，直到余额来源说恢复了
+  // 站点额度与全局日预算分开。切换提供商不能清空每日用量，也不能继承旧站 402。
+  const quotaHits = new Map();
+  const provider = (use) => { try { return providerOf(use) || ''; } catch { return ''; } };
+  let balanceOwner, balanceId;
   let balance = { value: null, at: 0, error: null };
   /** 最近 48 小时的余额读数（只在内存里）：余额每天掉多少 */
   let readings = [];
@@ -111,7 +125,11 @@ export function createBudget({ coreConfig, hostConfig, file = null, now, log = {
       if (v && typeof v === 'object') {
         if (v.today && typeof v.today.day === 'string') {
           d = { ...emptyDay(v.today.day), ...v.today, byUse: byUseOf(v.today.byUse) };
+          if (!Array.isArray(d.providers)) delete d.providers;
           d.main = { ...emptyDay('').main, ...(v.today.main && typeof v.today.main === 'object' ? v.today.main : {}) };
+        }
+        if (typeof v.balanceLink?.site === 'string' && typeof v.balanceLink?.id === 'string') {
+          balanceOwner = v.balanceLink.site; balanceId = v.balanceLink.id;
         }
         if (Array.isArray(v.history)) history = v.history.filter((h) => h && typeof h.day === 'string').slice(-HISTORY_DAYS);
       }
@@ -120,7 +138,7 @@ export function createBudget({ coreConfig, hostConfig, file = null, now, log = {
   const flush = () => {
     if (!file || !dirty) return;
     dirty = false;
-    try { writeJsonAtomic(file, { today: d, history }); } catch (e) { log.warn('budget.save', { error: e?.code ?? 'Error' }); }
+    try { writeJsonAtomic(file, { today: d, history, ...(balanceId && balanceOwner ? { balanceLink:{id:balanceId, site:balanceOwner} } : {}) }); } catch (e) { log.warn('budget.save', { error: e?.code ?? 'Error' }); }
   };
   const touch = () => {
     dirty = true;
@@ -166,14 +184,15 @@ export function createBudget({ coreConfig, hostConfig, file = null, now, log = {
   };
   /** 平均每天花多少元：最近 7 天，不够就用今天按时间外推；和余额每天掉多少取大的。 */
   const dailySpend = () => {
-    const recent = history.slice(-7).map((h) => spentOf(h.bgYuan, h.acctYuan, h.mainYuan)).filter((x) => x > 0);
+    const same = d => d.priceKnown !== false && (!d.providers || (d.providers.length === 1 && d.providers[0] === balanceOwner));
+    const recent = history.slice(-7).filter(same).map((h) => spentOf(h.bgYuan, h.acctYuan, h.mainYuan)).filter((x) => x > 0);
     let model = 0;
     if (recent.length) model = recent.reduce((a, b) => a + b, 0) / recent.length;
     else {
       const t = today();
       const start = new Date(now()); start.setHours(0, 0, 0, 0);
       const frac = Math.max(1 / 24, (now() - start.getTime()) / 86_400_000);
-      const spent = spentOf(t.bgYuan, t.acctYuan, t.main.yuan);
+      const spent = same(t) ? spentOf(t.bgYuan, t.acctYuan, t.main.yuan) : 0;
       model = spent > 0 ? spent / frac : 0;
     }
     return Math.max(model, balanceDrop());
@@ -184,13 +203,17 @@ export function createBudget({ coreConfig, hostConfig, file = null, now, log = {
     return per > 0 ? balance.value / per : Infinity;
   };
   /** 余额保护（§10.6）：剩余不够 balanceProtectDays 天的预计花费；宿主报过 QUOTA 也算。 */
-  const protectState = () => {
+  const protectState = (site = provider()) => {
     const L = limits();
-    const days = daysOfBalance();
+    const linked = balanceOwner === site && Number.isFinite(balance.value);
+    const days = linked ? daysOfBalance() : null;
     // 402 之后没有可信的余额读数（没配余额来源、或者读不到）：停一阵再放一次试试，不然充了值也永远停着
     const probeMs = Number(hostConfig().budget?.quotaProbeMs) > 0 ? Number(hostConfig().budget.quotaProbeMs) : 20 * 60_000;
-    if (quotaHitAt && !Number.isFinite(balance.value) && now() - quotaHitAt >= probeMs) { quotaHitAt = 0; log.info('budget.quotaProbe', {}); }
-    const quota = quotaHitAt > 0;
+    if (quotaHits.has(site) && !linked && now() - quotaHits.get(site) >= probeMs) {
+      quotaHits.delete(site);
+      log.info('budget.quotaProbe', {});
+    }
+    const quota = quotaHits.has(site);
     const low = L.balanceProtectDays > 0 && days != null && days < L.balanceProtectDays;
     return { paused: quota || low, reason: quota ? 'quota' : low ? 'balance' : null, days };
   };
@@ -224,12 +247,12 @@ export function createBudget({ coreConfig, hostConfig, file = null, now, log = {
         return true;
       }
       if (use === 'appraise' && L.stage2Scope === 'direct' && meta?.direct === false) return deny(use, 'scope');
-      if (protectState().paused) return deny(use, 'balance');
+      if (protectState(meta.provider ?? provider(use)).paused) return deny(use, 'balance');
       let over = null;
       if (t.calls >= L.dailyCalls) over = 'calls';
       else if (t.uncached + est > L.dailyUncachedTokens) over = 'tokens';
       else if (t.out >= L.dailyOutputTokens) over = 'output';
-      else if (L.mainChatRatioCap != null && t.main.yuan > 0 && t.bgYuan > L.mainChatRatioCap * t.main.yuan) over = 'ratio';
+      else if (t.priceKnown !== false && L.mainChatRatioCap != null && t.main.yuan > 0 && t.bgYuan > L.mainChatRatioCap * t.main.yuan) over = 'ratio';
       else if (meta.sourceKey && L.perSourceShare < 1 && (t.bySource[meta.sourceKey] ?? 0) + est > L.perSourceShare * L.dailyUncachedTokens) over = 'source';
       if (over) {
         // 第一眼（D106）超了以后还有自己的一小份预留（budget.glanceReservePerDay），大群刷屏也不让她听不懂私聊里刚说的话；余额保护照样挡
@@ -265,9 +288,10 @@ export function createBudget({ coreConfig, hostConfig, file = null, now, log = {
      * usage 是宿主报的用量（失败时多半没有，就只记一次失败）；estimated = 宿主没报用量、端口按字数估的。
      * @param {string} use
      * @param {{in?: number, cached?: number, out?: number, cacheWrite?: number}|null} usage
-     * @param {{sourceKey?: string, failed?: boolean, estimated?: boolean}} [meta]
+     * @param {{provider?: string, model?: string, sourceKey?: string, failed?: boolean, estimated?: boolean}} [meta]
      */
-    record(use, usage, { sourceKey, failed = false, estimated = false } = {}) {
+    record(use, usage, meta = {}) {
+      const { sourceKey, failed = false, estimated = false } = meta;
       const t = today();
       const key = USE_KEY.test(String(use)) ? String(use) : 'other';
       const e = (t.byUse[key] = useEntry(t.byUse[key]));
@@ -276,7 +300,7 @@ export function createBudget({ coreConfig, hostConfig, file = null, now, log = {
       if (usage) {
         const u = usageNums(usage);
         const prices = hostConfig().budget?.prices;
-        const yuan = priceOf(u, prices, now());
+        const yuan = charge(t, u, meta, prices, now());
         if (estimated) e.estimated += 1;
         e.in += u.in; e.cached += u.cached; e.out += u.out; e.yuan += yuan;
         t.uncached += u.in;
@@ -299,23 +323,32 @@ export function createBudget({ coreConfig, hostConfig, file = null, now, log = {
       try { mine = providerOf(); } catch { mine = null; }
       if (meta?.provider && mine && meta.provider !== mine) return;
       const t = today();
-      t.acctYuan = (t.acctYuan || 0) + priceOf(usageNums(usage), hostConfig().budget?.prices, now());
+      t.acctYuan = (t.acctYuan || 0) + charge(t, usageNums(usage), meta, hostConfig().budget?.prices, now());
       touch();
     },
     /** 她的会话里主聊天的用量（诊断区的基线，宽松档只用来观察，§10.6）。 */
-    recordMainChat(usage) {
+    recordMainChat(usage, meta = {}) {
       const t = today();
       const u = usageNums(usage);
       t.main.in += u.in; t.main.cached += u.cached; t.main.out += u.out;
-      t.main.yuan += priceOf(u, hostConfig().budget?.prices, now());
+      t.main.yuan += charge(t, u, meta, hostConfig().budget?.prices, now());
       touch();
     },
     /** 宿主报了 QUOTA（余额用完，H5）。 */
-    notifyQuota() { if (!quotaHitAt) { quotaHitAt = now(); log.warn('budget.quota', {}); } },
+    routePaused(site) { return protectState(site).paused; },
+    notifyQuota(site = provider()) {
+      if (!quotaHits.has(site)) { quotaHits.set(site, now()); log.warn('budget.quota', {}); }
+    },
     /** 余额来源（配置在私有 kit 里：一个 JSON 文件和字段路径）。读到大于 0 的余额就清掉 QUOTA 标记（充值后自动恢复）。 */
     refreshBalance() {
       const b = hostConfig().budget?.balance ?? {};
-      if (!b.file) { balance = { value: null, at: now(), error: null }; return balance; }
+      if (!b.file) { balance = { value: null, at: 0, error: null }; readings = []; return balance; }
+      // 同一个余额文件只绑定一个提供商，换站或重启不能把旧余额当成新站的可用额度。
+      const id = createHash('sha256').update(JSON.stringify([b.file,b.path])).digest('hex');
+      const site = b.provider || (id === balanceId && balanceOwner) || provider();
+      if (id !== balanceId || site !== balanceOwner) {
+        balanceId = id; balanceOwner = site; readings = []; balance = {value:null,at:0,error:null}; touch();
+      }
       if (balance.at && now() - balance.at < (b.everyMs ?? 600_000)) return balance;
       try {
         const v = pick(JSON.parse(fsImpl.readFileSync(b.file, 'utf8').replace(/^﻿/, '')), b.path);
@@ -323,7 +356,7 @@ export function createBudget({ coreConfig, hostConfig, file = null, now, log = {
         if (Number.isFinite(v)) {
           readings = [...readings.filter((r) => now() - r.at < 48 * 3_600_000), { value: v, at: now() }].slice(-400);
         }
-        if (Number.isFinite(v) && v > 0 && quotaHitAt) { quotaHitAt = 0; log.info('budget.resumed', {}); }
+        if (Number.isFinite(v) && v > 0 && quotaHits.delete(balanceOwner)) log.info('budget.resumed', {});
       } catch (e) { balance = { value: balance.value, at: now(), error: e?.code ?? 'READ_FAILED' }; }
       return balance;
     },
@@ -341,13 +374,13 @@ export function createBudget({ coreConfig, hostConfig, file = null, now, log = {
         limits: { dailyCalls: L.dailyCalls, dailyUncachedTokens: L.dailyUncachedTokens, dailyOutputTokens: L.dailyOutputTokens, perSourceShare: L.perSourceShare,
           mainChatRatioCap: L.mainChatRatioCap, balanceProtectDays: L.balanceProtectDays, egressReservePerDay: L.egressReservePerDay },
         // calls：放行的次数（失控上限按它算，不含外发审视）；byUse：真正发出去的调用（含外发审视），按用途分开
-        today: { day: t.day, calls: t.calls, uncachedTokens: t.uncached, cachedTokens: t.cached, outputTokens: t.out, reviews: t.review, reservedCalls: t.reservedCalls,
+        today: { day: t.day, ...priceState(t), calls: t.calls, uncachedTokens: t.uncached, cachedTokens: t.cached, outputTokens: t.out, reviews: t.review, reservedCalls: t.reservedCalls,
           byUse: Object.fromEntries(Object.entries(t.byUse).map(([k, v]) => [k, roundUse(useEntry(v))])), failed: n0(t.failed),
           sources: Object.keys(t.bySource).length, bgYuan: round(t.bgYuan), bgPeakYuan: round(t.bgPeakYuan), mainYuan: round(t.main.yuan), acctYuan: round(t.acctYuan), denied: { ...t.denied } },
         main: { uncachedTokens: t.main.in, cachedTokens: t.main.cached, outputTokens: t.main.out },
         egressReserve: { used: t.review, total: L.egressReservePerDay },
-        ratioToMain: t.main.yuan > 0 ? Math.round((t.bgYuan / t.main.yuan) * 1000) / 1000 : null,
-        balance: { known: Number.isFinite(balance.value), daysLeft: days, unlimited: p.days === Infinity, protecting: p.paused, error: balance.error,
+        ratioToMain: t.priceKnown !== false && t.main.yuan > 0 ? Math.round((t.bgYuan / t.main.yuan) * 1000) / 1000 : null,
+        balance: { known: balanceOwner === provider() && Number.isFinite(balance.value), daysLeft: days, unlimited: p.days === Infinity, protecting: p.paused, error: balance.error,
           dailySpend: round(dailySpend()), dropPerDay: round(balanceDrop()) },
         paused: p.paused, pausedReason: p.reason,
         history: history.map((h) => ({ ...h, ...(h.byUse ? { byUse: { ...h.byUse } } : {}) })),
@@ -356,7 +389,7 @@ export function createBudget({ coreConfig, hostConfig, file = null, now, log = {
         // 元是按这份价目估的（元 / 百万 token；改在 ~/.dsh/persona-memory.json 的 host.budget.prices）
         prices: pricesView(hostConfig().budget?.prices),
         // D168：价目只认 DeepSeek flash（附录 G）。后台用的是别的模型（或者在用聊天模型顶着）时 false：管理页不显示元，只显示用量
-        priceKnown: (() => { try { const p = pricing(); return p == null ? null : p.known === true; } catch { return null; } })(),
+        priceKnown: t.priceKnown === false ? false : (() => { try { const p = pricing(); return p == null ? null : p.known === true; } catch { return null; } })(),
       };
     },
     flush,

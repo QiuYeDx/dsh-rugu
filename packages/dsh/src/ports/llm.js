@@ -1,7 +1,6 @@
 // LLMPort（§3.3、§10.6）：自己包宿主的 ctx.llm.stream。宿主没有 purpose 字段（H4），用途、模型选择、排队、计数全在这里。
-//   - 后台用哪一对「服务商 + 模型」（D168）：配置里钉住的那一对（host.llm.target；第一眼、提炼可以在「高级」里单独指定，perUse）；
-//     还没选的（升级前的配置）照以前解析——服务商：配置 → DSH 当前默认的服务商；模型：各用途的 models，要在允许清单里——第一次成功就把
-//     那一对自动钉住（host-llm.json），之后不再跟着 DSH 的默认服务商变。没有写死的兜底：一对都选不出来就报 NO_PROVIDER（配置类）；
+//   - D203：按逻辑请求出队时读取 DSH 的完整默认选择。用户固定的组合、用途例外和关闭状态优先。
+//     自动固定记录只供旧手写规则迁移。测试和重试都不更改 DSH 默认选择。
 //   - 推理强度取模型支持的最低档，temperature 0.2；超时：提炼 60 秒，评估和审视 8 秒；
 //   - 别家模型（D169）：temperature 因「请求参数被拒」失败时不带它立刻重试一次，成了就记住这一对不带；关不掉思考的（输出 token 远多于正文）
 //     记住这一对，之后 maxTokens 乘余量（llm.thinkingHeadroom）；两样都按 provider/model 记在内存里，和思考档缓存放在一起（顶上用的那一对也各记各的）。
@@ -11,14 +10,14 @@
 //   - 用量从 usage 块取（未命中 / 命中 / 输出分开），报给 BudgetPort；失败的调用（超时、中止、报错）也报一次（D120），宿主报了用量就带上；宿主报余额用完（402：API key 提供方是 QUOTA，
 //     DeepSeek 账号提供方改写成 ACCOUNT_QUOTA）时通知预算进余额保护（H5）。
 //   - 健康状态（D168，llm-health.js）：每一对记成功和错误；配置类的错一次就判「不工作」，之后不再白调（直接抛 LLM_DOWN），
-//     每 probeMs 拿一次真实的调用去试原来那一对；开着「不工作时用聊天模型顶上」（fallbackToChat，默认开）时，这段时间改用 DSH 当前聊天的那一对，
+//     每 probeMs 拿一次真实的调用去试原来那一对；开着「不工作时用聊天模型顶上」（fallbackToChat，沿用旧固定项的设置）时，这段时间改用 DSH 当前聊天的那一对，
 //     通了就换回。错误上带通用的类别 kind（'config' / 'off' / 'quota' / 'transient' / 'output' / 'refused'），核心只看它（提炼不为配置类的错计重试）；
 //     恢复（不工作 → 通了、关 → 开、试一下通了）时调 onRecover，宿主叫核心把推迟的提炼提到现在补。
 // 失败一律抛错（带 code），核心按 fail closed / 降级处理。
 import { llmTrial } from 'rugu-core';
 import { TaskQueue } from './queue.js';
 import { anySignal, abortError } from '../host/util.js';
-import { HOST_DEFAULTS } from '../host/config.js';
+import { randomUUID } from 'node:crypto';
 import { createLlmState, errorKind, pairKey, CONFIG_CODES, QUOTA_CODES, REFUSED_CODES } from './llm-health.js';
 
 export { CONFIG_CODES, QUOTA_CODES, errorKind, pairKey };
@@ -33,9 +32,12 @@ const STOP_OF = { stop: 'end', 'max-tokens': 'length', 'tool-calls': 'other' };
 /** 内置价目认识的那几对（host.budget.prices 是 DeepSeek flash 的价，附录 G）：别的对管理页不显示元（D168）。 */
 const PRICED_PROVIDERS = new Set(['deepseek-account', 'deepseek-official']);
 const PRICED_MODELS = new Set(['deepseek-flash']);
-/** DeepSeek 自己的两条通道（新装时的建议值：有它、目录里有 deepseek-flash 就建议这一对）。 */
-const DEEPSEEK_PROVIDERS = ['deepseek-account', 'deepseek-official'];
-const SUGGEST_MODEL = 'deepseek-flash';
+// 仅用于还原旧手写配置省略的字段，新配置从不以该值选模。
+const LEGACY_DEFAULT = 'deepseek-flash';
+function legacyRules(c) {
+  return c.target == null && !!(c.provider || c.allow != null || Object.values(c.models ?? {}).some(Boolean));
+}
+const modeOf = (c) => c.target === 'off' ? 'off' : isPair(c.target) ? 'chosen' : legacyRules(c) ? 'legacy' : 'follow';
 /** 试一下：第一眼超过这么久就算「太慢」（回话前等第一眼最多 1.5–8 秒）；提炼超过这么久算慢。 */
 const SLOW_GLANCE_MS = 3000;
 const SLOW_EXTRACT_MS = 45_000;
@@ -50,7 +52,6 @@ export const PARAM_REJECT_CODES = Object.freeze(['INVALID_REQUEST', 'UNSUPPORTED
 const HEADROOM = Object.freeze({ ratio: 3, factor: 3, minTokens: 64 });
 const isPair = (v) => !!v && typeof v === 'object' && typeof v.provider === 'string' && v.provider !== '' && typeof v.model === 'string' && v.model !== '';
 const samePair = (a, b) => isPair(a) && isPair(b) && a.provider === b.provider && a.model === b.model;
-const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 /** 这几类错和模型通不通没关系，后台队列不为它们退避：配置类等健康状态管；请求本身的问题只是那一段的事，别的段照常（D192）。 */
 const NO_BACKOFF = new Set(['config', 'output', 'refused']);
 const codeOf = (e) => e?.code ?? e?.name ?? 'Error';
@@ -83,7 +84,7 @@ async function within(ms, fn) {
  * @param {{getLlm: () => any, getDefaultSelection?: () => ({provider?: string, model?: string, reasoningEffort?: string}|null), hostConfig: () => object,
  *          budget?: {record?: Function, notifyQuota?: Function, allow?: Function}, log?: object, now?: () => number,
  *          stateFile?: string|null, onRecover?: (why: string) => void}} opt
- *   stateFile：健康状态和自动钉住的那一对存在哪（host-llm.json；null = 只在内存里）；onRecover：后台模型恢复了（宿主叫核心补积压）
+ *   stateFile：健康状态和旧版选择记录存在哪（host-llm.json；null = 只在内存里）；onRecover：后台模型恢复了（宿主叫核心补积压）
  */
 export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostConfig, budget = {}, log = { warn() {}, info() {} }, now = () => Date.now(),
   stateFile = null, onRecover = () => {} }) {
@@ -100,7 +101,9 @@ export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostCo
   const noTemp = new Map();        // provider/model → true：不带 temperature 才成；false：不带也被拒，不再试
   const thinkHeavy = new Set();    // provider/model：关不掉思考（输出 token 远多于正文），之后 maxTokens 乘余量
   const headroom = () => ({ ...HEADROOM, ...(cfg().thinkingHeadroom ?? {}) });
-  const stats = { calls: 0, failures: 0, byUse: {}, lastError: null, backoffUntil: 0, bgFailures: 0 };
+  const stats = { calls: 0, failures: 0, byUse: {}, lastError: null };
+  const delays = new Map(); // 退避按本次失败的实际路线隔离
+  const retryAt = (key) => delays.get(key)?.until ?? 0;
   const health = createLlmState({ file: stateFile, now, log });
   let closed = false;
   /** 一对都选不出来（NO_PROVIDER 这类，没有对可以记在名下）：最近一次的错误。 */
@@ -109,31 +112,28 @@ export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostCo
 
   const probeMs = () => (Number(cfg().probeMs) > 0 ? Number(cfg().probeMs) : 30 * 60_000);
   const defaultSel = () => { try { const s = getDefaultSelection(); return s && typeof s === 'object' ? s : null; } catch { return null; } };
-  /** 升级前的配置：models / allow 是不是主人手写过的（手写过的照写的用，视为已经钉住）。 */
-  const handWritten = () => !sameJson(cfg().models, HOST_DEFAULTS.llm.models) || !sameJson(cfg().allow, HOST_DEFAULTS.llm.allow);
-
-  /**
-   * 这个用途现在选定的是哪一对（不看健康状态）。
-   * @returns {{off: true, source: 'off'} | {pair: {provider: string, model: string}, source: 'perUse'|'target'|'config'|'pinned'|'legacy'}}
-   */
   function selection(use) {
     const c = cfg();
     if (c.target === 'off') return { off: true, source: 'off' };
+    if (c.target != null && c.target !== 'follow' && !isPair(c.target)) throw llmError('NO_MODEL', '模型配置不完整', 'config');
     const per = PER_USE.includes(use) ? c.perUse?.[use] : null;
     if (isPair(per)) return { pair: { provider: per.provider, model: per.model }, source: 'perUse' };
     if (isPair(c.target)) return { pair: { provider: c.target.provider, model: c.target.model }, source: 'target' };
-    // 还没选（升级前的配置）：照以前解析，只是没有写死的兜底
-    const model = c.models?.[use];
-    if (!model) throw llmError('NO_MODEL', `用途 ${use} 没有配置模型`, 'config');
-    if (!(c.allow ?? []).includes(model)) throw llmError('MODEL_NOT_ALLOWED', `模型不在允许清单里（用途 ${use}）`, 'config');
-    const pinned = health.pinned();
-    const provider = c.provider || pinned?.provider || defaultSel()?.provider || '';
-    if (!provider) throw llmError('NO_PROVIDER', '没有选定后台模型，DSH 也没有默认的模型', 'config');
-    return { pair: { provider, model }, source: c.provider ? 'config' : pinned?.provider ? 'pinned' : 'legacy' };
+    const sel = defaultSel();
+    if (legacyRules(c)) {
+      const model = c.models?.[use] || LEGACY_DEFAULT;
+      if (!(c.allow ?? [LEGACY_DEFAULT]).includes(model)) throw llmError('MODEL_NOT_ALLOWED', '旧配置不允许此用途的模型', 'config');
+      const provider = c.provider || health.pinned()?.provider || sel?.provider;
+      if (!provider) throw llmError('NO_PROVIDER', '旧规则缺少提供商', 'config');
+      return { pair: { provider, model }, source: 'config' };
+    }
+    if (!isPair(sel)) throw llmError(sel?.provider ? 'NO_MODEL' : 'NO_PROVIDER', '请先在 DSH 选择模型', 'config');
+    return { pair: { provider: sel.provider, model: sel.model }, source: 'follow' };
   }
+  const allowFallback = () => cfg().fallbackToChat !== false && modeOf(cfg()) !== 'follow';
   /** 顶上用的那一对：DSH 当前聊天的那一对（服务商和模型一起）。开关关着、拿不到、就是出问题的那一对、它自己也不工作，都不顶。 */
   function fallbackFor(orig) {
-    if (cfg().fallbackToChat === false) return null;
+    if (!allowFallback()) return null;
     const s = defaultSel();
     if (!isPair(s) || samePair(s, orig)) return null;
     const p = { provider: s.provider, model: s.model };
@@ -199,6 +199,7 @@ export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostCo
     if (!llm?.stream) throw llmError('NO_LLM', '宿主没有模型服务');
     const k = pairKey(target);
     const effort = await effortFor(llm, target);
+    if (state.current && !state.current()) throw abortError();
     if (signal?.aborted) throw abortError();
     const deadline = performance.now() + timeoutMs;
     const timeout = AbortSignal.timeout(timeoutMs);
@@ -207,7 +208,7 @@ export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostCo
     state.withTemp = !state.dropTemp && noTemp.get(k) !== true;
     const baseMax = req.maxTokens ?? 2000;
     const opts = {
-      provider: target.provider, model: target.model, system: String(req.system ?? ''), messages: toHostMessages(req.messages, target),
+      sessionId: state.sessionId, provider: target.provider, model: target.model, system: String(req.system ?? ''), messages: toHostMessages(req.messages, target),
       maxTokens: thinkHeavy.has(k) ? Math.ceil(baseMax * headroom().factor) : baseMax,
       ...(state.withTemp ? { temperature: cfg().temperature ?? 0.2 } : {}), signal: sig, ...(effort ? { reasoningEffort: effort } : {}),
     };
@@ -216,7 +217,7 @@ export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostCo
     let finish = null;
     // 事件循环繁忙时，正常结束块也可能在超时回调之前晚到。交付前按单调时钟再核对一次。
     const interrupted = () => {
-      if (signal?.aborted) return abortError();
+      if (signal?.aborted || (state.current && !state.current())) return abortError();
       if (timeout.aborted || performance.now() >= deadline) return llmError('TIMEOUT');
       return null;
     };
@@ -263,11 +264,12 @@ export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostCo
    * state.sent 最后是重试那一次的（重试失败时调用方据它记那一次的失败）。
    */
   async function callCompat(req, target, timeoutMs, signal, state, use) {
+    state.sessionId = 'rugu-' + randomUUID();
     try { return await callOnce(req, target, timeoutMs, signal, state); } catch (e) {
       const k = pairKey(target);
       if (!state.withTemp || noTemp.has(k) || !PARAM_REJECT_CODES.includes(e?.code) || signal?.aborted) throw e;
-      if (state.sent) { try { budget.record?.(use, e?.usage ?? null, { sourceKey: req.meta?.sourceKey, failed: true }); } catch { /* 忽略 */ } }
-      const retry = { sent: false, dropTemp: true };
+      if (state.sent) { try { budget.record?.(use, e?.usage ?? null, { ...target, sourceKey: req.meta?.sourceKey, failed: true }); } catch { /* 忽略 */ } }
+      const retry = { sent: false, dropTemp: true, sessionId: state.sessionId, current: state.current };
       try {
         const r = await callOnce(req, target, timeoutMs, signal, retry);
         noTemp.set(k, true);
@@ -292,7 +294,7 @@ export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostCo
    */
   function healthView() {
     const c = cfg();
-    if (c.target === 'off') return { state: 'off', mode: 'off', pairs: [], fallback: null, fallbackToChat: c.fallbackToChat !== false, waiting: health.waiting() };
+    if (c.target === 'off') return { state: 'off', mode: 'off', pairs: [], fallback: null, fallbackToChat: allowFallback(), waiting: health.waiting() };
     const rows = [];
     for (const use of ['extract', ...PER_USE.filter((u) => u !== 'extract')]) {
       let s;
@@ -305,15 +307,15 @@ export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostCo
     const fb = health.fallback();
     const down = rows.find((r) => r.error || r.state === 'down');
     const flaky = rows.find((r) => r.state === 'flaky');
-    const fallback = isPair(fb) && down?.pair && pairKey(down.pair) === fb.from ? { provider: fb.provider, model: fb.model, since: fb.since } : null;
+    const fallback = allowFallback() && isPair(fb) && down?.pair && pairKey(down.pair) === fb.from ? { provider: fb.provider, model: fb.model, since: fb.since } : null;
     const state = down ? 'down' : flaky ? 'flaky' : rows.every((r) => r.state === 'unknown') ? 'unknown' : 'ok';
     return {
-      state, mode: isPair(c.target) ? 'chosen' : 'unchosen',
+      state, mode: modeOf(c),
       code: down ? (down.error ?? down.code ?? null) : flaky ? flaky.code ?? null : null,
       since: down?.since ?? null,
       pair: down?.pair ?? rows.find((r) => r.pair)?.pair ?? null,
-      pairs: rows, fallback, fallbackToChat: c.fallbackToChat !== false, waiting: health.waiting(),
-      pinned: health.pinned(), lastTest: health.lastTest(), resolveError,
+      pairs: rows, fallback, fallbackToChat: allowFallback(), waiting: health.waiting(),
+      pinned: legacyRules(c) ? health.pinned() : null, lastTest: health.lastTest(), resolveError,
     };
   }
 
@@ -332,15 +334,11 @@ export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostCo
     log.info('llm.recovered', { why });
     try { onRecover(why); } catch { /* 宿主的事，出错不影响这次调用 */ }
   }
-  /** 一对成功了：记健康；原来不工作的（或者有提炼在等）→ 恢复；升级前的配置第一次成功 → 钉住。 */
-  function succeeded(pair, via, source) {
+  /** 一对成功了：记健康；原来不工作的（或者有提炼在等）→ 恢复。 */
+  function succeeded(pair, via) {
     const was = health.ok(pairKey(pair));
     if (via === 'fallback') return;
     if (health.fallback()?.from === pairKey(pair) || via === 'probe') health.setFallback(null);
-    if (source === 'legacy' && !health.pinned()) {
-      health.pin(pair);
-      log.info('llm.pinned', { provider: pair.provider, model: pair.model });
-    }
     if (was || health.waiting()) recovered(was ? 'healthy' : 'first-ok');
   }
 
@@ -354,17 +352,16 @@ export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostCo
       const use = req?.use;
       const qn = QUEUE_OF[use];
       if (!qn) throw llmError('BAD_USE', `不认识的用途 ${use}`);
-      if (qn === 'bg' && stats.backoffUntil > now()) throw llmError('LLM_BACKOFF', 'LLM_BACKOFF', 'transient');
       const q = queues[qn];
       return q.run(async (signal) => {
         if (signal?.aborted) throw abortError();
         stats.calls += 1;
         stats.byUse[use] = (stats.byUse[use] ?? 0) + 1;
         let plan;
-        let source = null;
         let origKey = null;
         try {
-          try { const s = selection(use); source = s.source; origKey = s.pair ? pairKey(s.pair) : null; } catch { source = null; }
+          const s = selection(use);
+          origKey = s.pair ? pairKey(s.pair) : null;
           plan = route(use);
         } catch (e) {
           stats.failures += 1;
@@ -376,21 +373,30 @@ export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostCo
         let lastErr = null;
         for (let i = 0; i < plan.length; i++) {
           const { pair, via } = plan[i];
-          const state = { sent: false };
+          const key = pairKey(pair);
+          if (qn === 'bg' && retryAt(key) > now()) throw llmError('LLM_BACKOFF', 'LLM_BACKOFF', 'transient');
+          if (use !== 'review' && budget.routePaused?.(pair.provider)) throw llmError('BUDGET', '余额保护');
+          const state = { sent: false, current() {
+            const current = targetOf(use);
+            return current.allowed && pairKey(current) === origKey && (via !== 'fallback' || samePair(pair, defaultSel()));
+          } };
           try {
             const { estimated, reported, ...r } = await callCompat(req, pair, timeoutMs, signal, state, use);
-            if (qn === 'bg') { stats.bgFailures = 0; stats.backoffUntil = 0; }
+            if (!state.current()) throw withFailureInfo(abortError(), { usage:r.usage });
+            if (qn === 'bg') delays.delete(key);
             if (via === 'fallback' && origKey) health.setFallback({ from: origKey, ...pair });
-            succeeded(pair, via, source);
-            try { budget.record?.(use, r.usage, { sourceKey: req.meta?.sourceKey, ...(estimated ? { estimated: true } : {}), ...(via === 'fallback' ? { fallback: true } : {}) }); } catch { /* 计数失败不影响结果 */ }
+            succeeded(pair, via);
+            try { budget.record?.(use, r.usage, { ...pair, sourceKey: req.meta?.sourceKey, ...(estimated ? { estimated: true } : {}), ...(via === 'fallback' ? { fallback: true } : {}) }); } catch { /* 计数失败不影响结果 */ }
             return r;
           } catch (e0) {
             const e = e0 && typeof e0 === 'object' ? e0 : llmError('LLM_ERROR');
             const code = codeOf(e);
-            const kind = health.fail(pairKey(pair), code, probeMs());
+            const stale = !state.current();
+            const kind = stale ? null : health.fail(pairKey(pair), code, probeMs());
             // 真正发出去了的才算一次调用（没有模型服务这类没发出去的不算）；宿主报了用量就照记
-            if (state.sent) { try { budget.record?.(use, e?.usage ?? null, { sourceKey: req.meta?.sourceKey, failed: true }); } catch { /* 忽略 */ } }
-            if (QUOTA_CODES.includes(code)) { try { budget.notifyQuota?.(); } catch { /* 忽略 */ } }
+            if (state.sent) { try { budget.record?.(use, e?.usage ?? null, { ...pair, sourceKey: req.meta?.sourceKey, failed: true }); } catch { /* 忽略 */ } }
+            if (stale) throw abortError();
+            if (QUOTA_CODES.includes(code)) { try { budget.notifyQuota?.(pair.provider); } catch { /* 忽略 */ } }
             lastErr = kind ? withFailureInfo(e, { kind: REFUSED_CODES.includes(code) ? 'refused' : kind }) : e;
             // 试原来那一对没通（配置类）、后面还有顶上的那一对：接着用它，这一次不白等
             if (kind === 'config' && i + 1 < plan.length) continue;
@@ -405,9 +411,10 @@ export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostCo
         // 原来一段被拒，后面正常的段也跟着停 1 / 4 / 16 分钟
         if (qn === 'bg' && e?.code !== 'ABORTED' && e?.name !== 'AbortError' && !NO_BACKOFF.has(e?.kind)) {
           const steps = cfg().backoffMin ?? [1, 4, 16];
-          const m = steps[Math.min(stats.bgFailures, steps.length - 1)] ?? 1;
-          stats.bgFailures += 1;
-          stats.backoffUntil = now() + m * 60_000;
+          const key = pairKey(plan.at(-1).pair);
+          const failures = delays.get(key)?.failures ?? 0;
+          const m = steps[Math.min(failures, steps.length - 1)] ?? 1;
+          delays.set(key, { failures: failures + 1, until: now() + m * 60_000 });
         }
         log.warn('llm.failed', { use, error: stats.lastError });
         throw e;
@@ -456,7 +463,7 @@ export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostCo
     async list() {
       const llm = getLlm();
       const c = cfg();
-      const current = { target: c.target ?? null, perUse: { ...(c.perUse ?? {}) }, effective: targetOf('extract'), fallbackToChat: c.fallbackToChat !== false };
+      const current = { mode: modeOf(c), target: c.target ?? null, perUse: { ...(c.perUse ?? {}) }, effective: targetOf('summary'), fallbackToChat: allowFallback() };
       const sel = defaultSel();
       const defaultSelection = isPair(sel) ? { provider: sel.provider, model: sel.model } : null;
       if (typeof llm?.listProviders !== 'function') return { available: false, providers: [], current, suggest: defaultSelection ? { ...defaultSelection, why: 'chat' } : null, defaultSelection };
@@ -516,9 +523,9 @@ export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostCo
         const reqd = trial.request();
         const est = Math.ceil((reqd.system.length + reqd.messages[0].content.length) / 2);
         let ok = false;
-        try { ok = budget.allow ? budget.allow('test', est, {}) !== false : true; } catch { ok = false; }
+        try { ok = budget.allow ? budget.allow('test', est, { provider: pair.provider }) !== false : true; } catch { ok = false; }
         if (!ok) { steps[name] = { ok: false, code: 'BUDGET' }; return false; }
-        const state = { sent: false };
+        const state = { sent: false, current: () => isPair(pairIn) || samePair(pair, targetOf('extract')) };
         const t0 = now();
         const w0 = Date.now();
         try {
@@ -530,14 +537,14 @@ export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostCo
           const thinking = r.reported && r.usage.out > Math.max(200, textTokens * 3);
           steps[name] = { ok: true, ms, reported: r.reported, usage: r.usage, valid: parsed.valid, bad: parsed.bad, ...(parsed.expected ? { expected: parsed.expected } : {}), thinking };
           health.ok(pairKey(pair));
-          try { budget.record?.('test', r.usage, r.estimated ? { estimated: true } : {}); } catch { /* 忽略 */ }
+          try { budget.record?.('test', r.usage, { ...pair, estimated: r.estimated }); } catch { /* 忽略 */ }
           return true;
         } catch (e) {
           const code = codeOf(e);
           const kind = health.fail(pairKey(pair), code, probeMs());
           steps[name] = { ok: false, code, kind, ms: Math.max(now() - t0, Date.now() - w0) };
-          if (state.sent) { try { budget.record?.('test', e?.usage ?? null, { failed: true }); } catch { /* 忽略 */ } }
-          if (QUOTA_CODES.includes(code)) { try { budget.notifyQuota?.(); } catch { /* 忽略 */ } }
+          if (state.sent) { try { budget.record?.('test', e?.usage ?? null, { ...pair, failed: true }); } catch { /* 忽略 */ } }
+          if (QUOTA_CODES.includes(code)) { try { budget.notifyQuota?.(pair.provider); } catch { /* 忽略 */ } }
           return false;
         }
       };
@@ -590,22 +597,16 @@ export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostCo
 
     status() {
       return { calls: stats.calls, failures: stats.failures, byUse: { ...stats.byUse }, lastError: stats.lastError,
-        backoffUntil: stats.backoffUntil || null, queued: { bg: queues.bg.size, appraise: queues.appraise.size, review: queues.review.size, glance: queues.glance.size },
+        backoffUntil: retryAt(pairKey(targetOf('extract'))) || null, queued: { bg: queues.bg.size, appraise: queues.appraise.size, review: queues.review.size, glance: queues.glance.size },
         health: healthView() };
     },
     dispose() { closed = true; for (const q of Object.values(queues)) q.clear(); health.dispose(); },
   };
 }
 
-/** 新装时的建议值（D168）：DSH 里有 DeepSeek 的通道、目录里有 deepseek-flash → 这一对（先挑主人聊天用的那条通道）；否则 DSH 当前聊天的那一对。 */
-export function suggestFrom(providers, defaultSelection) {
-  const order = [...DEEPSEEK_PROVIDERS].sort((a, b) => (b === defaultSelection?.provider) - (a === defaultSelection?.provider));
-  for (const id of order) {
-    const p = providers.find((x) => x.id === id);
-    if (p && p.models.some((m) => m.id === SUGGEST_MODEL)) return { provider: id, model: SUGGEST_MODEL, why: 'deepseek' };
-  }
-  if (defaultSelection) return { ...defaultSelection, why: 'chat' };
-  return null;
+/** 列表顺序、是否安装某家适配器都不应改变后台模型。 */
+export function suggestFrom(_providers, defaultSelection) {
+  return isPair(defaultSelection) ? { provider: defaultSelection.provider, model: defaultSelection.model, why: 'chat' } : null;
 }
 
 /** 错误码 → 一句人话（试一下、总览提醒）。 */

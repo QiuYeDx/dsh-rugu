@@ -353,7 +353,7 @@ async function llmItems(add, llm, skipNetwork, at) {
       { hint: '到「设置 → 模型」选一对、点「试一下」', disables: ['background-llm'] });
   } else {
     const named = rows.map((r) => `${pairText(r.pair)}${r.use === 'glance' ? '（听到时的判断）' : ''}`).join('、');
-    const how = hv.mode === 'chosen' ? '' : rows[0]?.source === 'pinned' ? '（升级前的配置，第一次成功时自动钉住的）' : '（还没选，按升级前的做法：主聊天的服务商 + deepseek-flash）';
+    const how = hv.mode === 'follow' ? '（跟随 DSH，单独设置的用途除外）' : hv.mode === 'legacy' ? '（沿用手写配置）' : '（固定）';
     if (skipNetwork || typeof llm.recognize !== 'function') add('llm.target', 'models', 'info', `后台模型：${named}${how}`);
     else {
       const bad = [];

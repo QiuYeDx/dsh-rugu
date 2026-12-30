@@ -970,7 +970,7 @@ export function createActions(deps) {
       parse: (b) => {
         onlyKeys(b, ['action', 'target', 'perUse', 'fallbackToChat']);
         const p = {};
-        if (b.target !== undefined) p.target = b.target === 'off' ? 'off' : llmPair(b.target, 'target');
+        if (b.target !== undefined) p.target = ['follow', 'off'].includes(b.target) ? b.target : llmPair(b.target, 'target');
         if (b.perUse !== undefined) {
           if (!isPlainObject(b.perUse)) throw new InputError('perUse', '应为对象');
           onlyKeys(b.perUse, ['glance', 'extract'], 'perUse');

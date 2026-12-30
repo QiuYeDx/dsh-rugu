@@ -50,12 +50,12 @@ test('LLMPort：按用途选模型（允许清单、精确 id deepseek-flash）�
   assert.deepEqual(o.messages[0], { role: 'user', content: [{ type: 'text', text: '一段原文' }] });
   assert.equal(o.messages[1].role, 'assistant');
   assert.ok(o.signal instanceof AbortSignal, '每次调用都有超时信号');
-  assert.deepEqual(recorded, [{ use: 'extract', u: { in: 10, cached: 5, out: 2 }, m: { sourceKey: 's1' } }]);
+  assert.deepEqual(recorded, [{ use: 'extract', u: { in: 10, cached: 5, out: 2 }, m: { provider: 'deepseek-official', model: 'deepseek-flash', sourceKey: 's1' } }]);
   assert.equal(llm.status().byUse.extract, 1);
-  // 宿主的默认选择只决定提供方，不决定模型（§10.6：不跟随宿主的默认模型）
+  // 完整跟随服务商和模型
   const llm2 = createLlmPort({ getLlm: () => ctx.llm, getDefaultSelection: () => ({ provider: 'deepseek-api-key', model: 'deepseek-pro' }), hostConfig: hostWith() });
   await llm2.complete({ use: 'review', system: '', messages: [] });
-  assert.deepEqual([ctx.llmCalls[1].provider, ctx.llmCalls[1].model], ['deepseek-api-key', 'deepseek-flash']);
+  assert.deepEqual([ctx.llmCalls[1].provider, ctx.llmCalls[1].model], ['deepseek-api-key', 'deepseek-pro']);
 });
 
 test('LLMPort：不在允许清单里的模型、不认识的用途、没有模型服务都拒绝；finish 报错按 code 抛出；QUOTA 通知余额保护', async () => {

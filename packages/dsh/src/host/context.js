@@ -393,7 +393,9 @@ export function createContextAssembler({ getPm, claims, states, guard, hostConfi
       if (hub) { try { hub.emitMessage({ sessionId: sid, claim: claim ? { settingId: claim.settingId, adapterId: claim.adapterId } : null, type, data: event.data, seq: event.seq, session }); } catch { /* 订阅者出错不影响别人 */ } }
       // 余额能撑几天按整个账户的花费算（§10.6）：别的会话（主人写代码、子代理、桥接的辅助会话）花的也是同一份余额
       const usage = type === 'assistant/message' ? usageOf(event.data?.usage) : null;
-      if (usage) { try { budget?.recordAccountChat?.(usage, { provider: event.data?.source?.provider }); } catch { /* 只是诊断数字 */ } }
+      const source = usage && (event.data?.message?.source ?? event.data?.source);
+      const billing = { provider: source?.provider ?? event.data?.provider, model: source?.model ?? event.data?.model ?? event.data?.usage?.model, unresolved: true };
+      if (usage) { try { budget?.recordAccountChat?.(usage, billing); } catch { /* 只是诊断数字 */ } }
       if (!claim) return;
       const pm = getPm();
       if (!pm) return;
@@ -440,7 +442,7 @@ export function createContextAssembler({ getPm, claims, states, guard, hostConfi
       if (usage) {
         const tokens = usage.in + usage.cached + usage.cacheWrite + usage.out;
         if (tokens > 0) pm.sessions.step(sid, { contextTokens: tokens, at: now() });
-        try { budget?.recordMainChat?.({ in: usage.in, cached: usage.cached, cacheWrite: usage.cacheWrite, out: usage.out }); } catch { /* 只是诊断数字 */ }
+        try { budget?.recordMainChat?.({ in: usage.in, cached: usage.cached, cacheWrite: usage.cacheWrite, out: usage.out }, billing); } catch { /* 只是诊断数字 */ }
       }
       // 重新开始（主人在这个场合主动重置，§10.5、§17 Q6）：判断是重置还是退役由适配器负责
       // 核心清空工作记忆、只给常驻区（§17 Q6），并马上重新渲染常驻区：下一次 provider 换上新的

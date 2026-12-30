@@ -28,8 +28,8 @@ test('配置：写错只给 warning（不认识的键、类型不对、枚举外
   assert.equal(HOST_DEFAULTS.embedding.tier, 'standard');
   assert.equal(HOST_DEFAULTS.embedding.tiers.standard.model, 'qwen3-embedding:4b');
   assert.equal(HOST_DEFAULTS.embedding.tiers.light.model, 'qwen3-embedding:0.6b');
-  assert.deepEqual(HOST_DEFAULTS.llm.allow, ['deepseek-flash']);
-  assert.ok(Object.values(HOST_DEFAULTS.llm.models).every((m) => m === 'deepseek-flash'), '附录 G：后台模型精确 id deepseek-flash');
+  assert.equal(HOST_DEFAULTS.llm.allow, null);
+  assert.ok(Object.values(HOST_DEFAULTS.llm.models).every((m) => !m), '未选择时不指定模型名');
   assert.deepEqual(HOST_DEFAULTS.freeze.tools, ['qq_memory_append', 'qq_memory_remove', 'qq_memory_clear', 'qq_note_person']);
 });
 
