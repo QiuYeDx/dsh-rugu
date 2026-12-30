@@ -23,6 +23,7 @@
 //     回想那一轮开始时焦点这句话还在排队 / 在看：awaitAddressee 把它排到最前、等一小会儿（glance.recallWaitMs）。
 // 拥有的表：glances（迁移 013、014、021）。
 import { registerPromptVersion } from '../store/index.js';
+import { DEFAULTS } from '../config/defaults.js';
 import {
   dcfg, promptText, fence, parseJsonlObjects, timeoutSignal, metric, warn, errCode, soft, clamp01, hkey, raceDeadline, llmReady,
 } from './util.js';
@@ -486,7 +487,7 @@ async function look(core, key, targets, teller, me) {
   try { ok = core.ports.budget.allow('glance', est, { reserved: true, sourceKey: hkey(core, 'source', key) }); } catch { ok = false; }
   if (!ok) { fail('budget'); return; }
   const ver = promptVersion(core);
-  const ts = timeoutSignal(Math.max(500, cfg.timeoutMs ?? 6000), core.state.discretion.ctl?.signal);
+  const ts = timeoutSignal(Math.max(500, cfg.timeoutMs ?? DEFAULTS.discretion.glance.timeoutMs), core.state.discretion.ctl?.signal);
   let resp;
   try {
     resp = await llm.complete({ use: 'glance', system: GLANCE_SYSTEM, messages: [{ role: 'user', content }], maxTokens: Math.max(100, cfg.maxTokens ?? 600), signal: ts.signal });

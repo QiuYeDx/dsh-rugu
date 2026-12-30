@@ -549,7 +549,7 @@ export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostCo
         }
       };
       const t = cfg().timeoutMs ?? {};
-      // 第一眼平时 6 秒就放弃；试的时候多等一会儿，好知道到底多慢
+      // D204 第一眼默认单次请求最多 10 秒，核心任务共 12 秒。手动试调至少给 15 秒，用来诊断慢模型。
       const g = await run('glance', llmTrial.glance, Math.max(15_000, Number(t.glance) || 0));
       if (g || steps.glance?.kind !== 'config') await run('extract', llmTrial.extract, Number(t.extract) || 60_000);
       const r = judge(pair, steps);

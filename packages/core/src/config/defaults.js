@@ -512,7 +512,8 @@ export const DEFAULTS = deepFreeze({
     // 第一眼（D106，use='glance'）：感知落库后按场合排队，没有在跑的就马上看，在跑的话下一次把排着的一起看（没有定时器、没有防抖）；
     // 全局最多 concurrency 个同时在看，一对一和对她说的先看。只让分寸更准，从不决定她知不知道；失败的下一次有合格的事件再试 retries 次
     glance: {
-      enabled: true, maxLinesPerCall: 12, contextLines: 6, timeoutMs: 6000, concurrency: 2, retries: 1,
+      // D204 整个第一眼任务的时限，包含排队和一次可能的参数兼容重试。回想额外等待时间另由 recallWaitMs 控制。
+      enabled: true, maxLinesPerCall: 12, contextLines: 6, timeoutMs: 12_000, concurrency: 2, retries: 1,
       gistChars: 60, vagueChars: 30, quoteChars: 40, maxTokens: 600,
       lineChars: 160,                    // 卡片上每一行最多多少字
       replyScan: 8,                      // 「她回过他」：这一行之前看几条（条数），她回过这个人的话就算合格

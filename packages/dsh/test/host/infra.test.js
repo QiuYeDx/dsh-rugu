@@ -33,6 +33,29 @@ test('配置：写错只给 warning（不认识的键、类型不对、枚举外
   assert.deepEqual(HOST_DEFAULTS.freeze.tools, ['qq_memory_append', 'qq_memory_remove', 'qq_memory_clear', 'qq_note_person']);
 });
 
+test('D204 第一眼任务与单次请求分别限时，回想等待、其他用途和已有配置互不改变', t => {
+  const dir = tmpDir('glance-deadlines');
+  t.after(() => rmDir(dir));
+  const file = path.join(dir, 'persona-memory.json');
+  const read = (patch) => {
+    if (patch) fs.writeFileSync(file, JSON.stringify(patch));
+    const store = createConfigStore({ file });
+    const {core,host,warnings} = store.get();
+    assert.deepEqual(warnings, []);
+    assert.equal(host.llm.timeoutMs.extract, 60_000);
+    assert.equal(host.llm.timeoutMs.perceive, 8000);
+    assert.equal(core.discretion.glance.retries, 1);
+    return [core.discretion.glance.timeoutMs,host.llm.timeoutMs.glance,core.discretion.glance.recallWaitMs];
+  };
+  assert.deepEqual(read(), [12_000,10_000,1000]);
+  assert.equal(fs.existsSync(file), false);
+  assert.deepEqual(read({host:{llm:{timeoutMs:{glance:6000}}}}), [12_000,6000,1000]);
+  assert.deepEqual(read({discretion:{glance:{timeoutMs:7800}}}), [7800,10_000,1000]);
+  const saved={discretion:{glance:{timeoutMs:6000,recallWaitMs:425}},host:{llm:{timeoutMs:{glance:6000}}}};
+  assert.deepEqual(read(saved), [6000,6000,425]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file,'utf8')),saved);
+});
+
 test('配置文件：顶层是核心的参数表、host 是集成层的；改了文件热加载；坏了不覆盖、保持当前值；Cordis 行的 config 优先级更低', () => {
   const dir = tmpDir('cfg');
   const file = path.join(dir, 'persona-memory.json');
