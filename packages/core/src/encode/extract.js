@@ -1,6 +1,6 @@
 // 提炼任务（§7.3–§7.5，§3「写」的主流程）：背景 → 提示词 → LLM（use='extract'）→ parseJsonl → verify → taintCheck →
 // 对账（异步部分：向量相似度）→ 在 store.completeJob 的一个事务里写完全部输出（§12.8 第 3 条：任务已完成就跳过，重跑幂等）。
-// 预算不允许、没有 LLM：任务推迟（不花钱、不写东西，感知照常在缓冲里、原文照常可检索）。LLM 失败：按 1 / 4 / 16 分钟退避重排；
+// 预算不允许、没有 LLM：任务推迟（不花钱、不写东西，感知照常在缓冲里、原文照常可检索）。LLM 失败：通常按 1 / 4 / 16 分钟退避重排，连续两次格式失败提前停；
 // 重试用完了，这一段搁置（D136，stalled.js）：不挡后面的段，按更长的退避再试，什么都不替它编。
 // 输出被上限截断（D141）：这一次什么都不写，这一段对半拆成两段各自重做；一条消息还截断的走失败 / 搁置。
 import { enqueueJob, cancelJob, completeJob, failJob } from '../store/jobs.js';
@@ -47,12 +47,16 @@ function llmNotReady(core) {
 /** 等后台模型恢复的推迟原因（D168）：这类推迟的任务带 payload.waitLlm，恢复时由 resumeExtraction 提到现在。 */
 const WAIT_LLM = new Set(['no-llm', 'llm-down']);
 
+// D205：推迟会换任务号，之前的格式错误只带一个标记。新任务实际失败过就以新错误为准。
+const afterBadOutput = (job, payload) => job.last_error == null ? payload.retryFormat === true : job.last_error === 'BAD_OUTPUT';
+
 /** 推迟：这个任务作废，同一个范围另排一个，到点再跑（不消耗重试次数）。 */
 function defer(core, job, payload, reason) {
   const n = (payload.deferrals ?? 0) + 1;
   const base = param(core, 'extract.deferMs');
   const delay = Math.min(6 * HOUR, base * 2 ** Math.min(n - 1, 6));
-  const { waitLlm, ...rest } = payload;
+  const { waitLlm, retryFormat, ...rest } = payload;
+  if (afterBadOutput(job, payload)) rest.retryFormat = true;
   core.store.tx(() => {
     cancelJob(core.store, job.id);
     enqueueJob(core.store, {
@@ -729,6 +733,9 @@ export async function runExtract(core, job, opt = {}) {
     if (llmNotReady(core)) return defer(core, job, payload, 'llm-down');
     const background = await gatherBackground(core, seg, rows, opt);
     const prompt = buildExtractPrompt(core, seg, background);
+    // D205：沿用队列的退避和预算。只补格式说明，绝不把上次的原始输出拼回上下文。
+    const formatRetry = afterBadOutput(job, payload);
+    if (formatRetry) prompt.messages[0].content += '\n上一次没有可识别的提炼行。每行写一个完整 JSON 对象，必须有 type 字段。不要用代码块或自然语言确认。';
     try { registerPromptVersion(core.store, 'extract', prompt.promptVer, EXTRACT_STATIC); } catch { /* 只读或版本已登记 */ }
     const est = estimateTokens(prompt.system) + estimateTokens(prompt.messages[0].content);
     let allowed = false;
@@ -749,7 +756,7 @@ export async function runExtract(core, job, opt = {}) {
       core.log.warn('encode.extract.truncated', { jobId: job.id, percepts: rows.length, stopReason: res?.stopReason ?? null, out: usage.tokensOut });
     }
     if (parsed.errors) bumpMetric(core.store, 'encode.extract.badLines', parsed.errors);
-    if (!parsed.lines.length && !truncated) return fail(core, job, 'BAD_OUTPUT', usage);
+    if (!parsed.lines.length && !truncated) return fail(core, job, 'BAD_OUTPUT', usage, { retry: !formatRetry });
     // 拿不准的边界：置信度 > 0.7 才封口；没确认就什么都不写（下次段落延长后再提炼）。
     // 截断了、又没来得及给边界那一行：还不知道，拆开重做时由后一段接着判断
     let boundaryOk = seg.boundaryCertain;
@@ -769,6 +776,9 @@ export async function runExtract(core, job, opt = {}) {
       candidateCodes: prompt.candidateCodes, labels: prompt.labels, actorCodes: prompt.actorCodes, selfId,
     });
     for (const d of v.dropped) bumpMetric(core.store, `encode.verify.rule${d.rule}`);
+    // D205：只有边界或核验后一行内容都没留下时，不能建空情节把这段封口。
+    // 在隐私过滤前判断，避免把正常的隐私删减当成格式错误反复送出。
+    if (v.accepted.every((l) => l.type === 'boundary')) return fail(core, job, 'BAD_OUTPUT', usage, { retry: !formatRetry });
     const privateBg = background.private.map((b, i) => ({ ...b, code: `p${i + 1}` }));
     const lines = taintCheck(core, v.accepted, privateBg);
     // 对账的异步部分（向量相似度）：主体都已经认得出的先做；实体解析之后主体才定下来的在事务里同步补对

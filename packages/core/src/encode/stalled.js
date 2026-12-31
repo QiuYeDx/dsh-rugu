@@ -1,5 +1,5 @@
 // 提炼一直不成的段（D136，迁移 018 的 extract_stalled）。
-//   一个提炼任务把自己的重试（1 / 4 / 16 分钟）用完了，这段对话就「搁置」：
+//   一个提炼任务把自己的重试用完了（通常 1 / 4 / 16 分钟，连续两次格式不合格就提前停），这段对话就「搁置」：
 //   - 切段时跳过它（segment.js），后面的对话照常切段、提炼——以前它留在缓冲最前面，攒到 segment.scanLimit 条以后，
 //     这个场合的切段从头扫、扫不到后面，整个场合的提炼静默停掉；
 //   - 按退避再试，不会「再试一次就永远放弃」：第 n 轮隔 base × 2^(n−1)，最长 max（extract.stalled）。
@@ -112,6 +112,29 @@ export function resumeExtraction(core, opt = {}) {
   });
 }
 
+/**
+ * D205：仅移动格式错误段的到期时间，不创建新通路。先试一段或一小批。
+ * 跳过已有重叠任务或没有剩余原话的段。到期后仍由 retryStalled 检查范围、去重和轮次。
+ * @param {import('../core-types.js').CoreContext} core
+ * @param {number} limit
+ */
+export function advanceBadOutput(core, limit) {
+  if (limit !== 1 && limit !== 5) throw new RangeError('只能提前 1 段或最多 5 段');
+  if (core.readOnly || !core.ports.llm || core.ports.llm.ready?.('extract') === false) return { advanced: 0 };
+  const at = core.now();
+  return core.store.tx(() => {
+    const advanced = Number(core.store.run(`UPDATE extract_stalled SET next_at = ? WHERE id IN (
+      SELECT s.id FROM extract_stalled s WHERE s.last_error = 'BAD_OUTPUT' AND s.next_at > ?
+        AND EXISTS (SELECT 1 FROM percepts p WHERE p.setting_key = s.setting_key
+          AND p.id BETWEEN s.ep_from AND s.ep_to AND p.episode_id IS NULL AND p.text IS NOT NULL AND length(trim(p.text)) > 0)
+        AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.kind = 'extract' AND j.scope_key = s.setting_key
+          AND j.status IN ('queued','running') AND j.ep_from <= s.ep_to AND j.ep_to >= s.ep_from)
+      ORDER BY s.first_at, s.id LIMIT ?)`, at, at, limit).changes);
+    if (advanced) bumpMetric(core.store, 'encode.extract.resumed', advanced);
+    return { advanced };
+  });
+}
+
 /** 正在等后台模型、或者恢复后排着补的提炼任务有几段（D168，管理页「正在补之前没整理的 N 段」）。 */
 export function waitingForLlm(core) {
   return Number(core.store.get(`SELECT COUNT(*) AS n FROM jobs WHERE kind = 'extract' AND status IN ('queued','running')
@@ -124,15 +147,15 @@ export const RECENT_DAYS = 7;
 /**
  * 管理页诊断用（只有数字）：搁置了几段、一时的 / 稳定被拒的各几段、最多失败了几轮、最早的从什么时候起、下一次什么时候试；
  * 最近 RECENT_DAYS 天（按 UTC 日）提炼的输出被上限截断了几次、为此拆了几次（D141）；正在等后台模型、恢复后排着补的有几段（waitingLlm，D168）。
- * @returns {{segments: number, transient: number, rejected: number, maxRounds: number, oldestAt: number|null, nextAt: number|null,
+ * @returns {{segments: number, transient: number, rejected: number, badOutput: number, maxRounds: number, oldestAt: number|null, nextAt: number|null,
  *            truncated: number, splits: number, waitingLlm: number}}
  */
 export function stalledSummary(core) {
-  const r = core.store.get(`SELECT COUNT(*) AS n, SUM(reason = 'transient') AS t, SUM(reason = 'rejected') AS j, MAX(rounds) AS m,
+  const r = core.store.get(`SELECT COUNT(*) AS n, SUM(reason = 'transient') AS t, SUM(reason = 'rejected') AS j, SUM(last_error = 'BAD_OUTPUT') AS bad, MAX(rounds) AS m,
                                    MIN(first_at) AS first, MIN(next_at) AS next FROM extract_stalled`);
   const since = utcDay(core.now() - (RECENT_DAYS - 1) * DAY);
   const m = core.store.all(`SELECT name, SUM(value) AS v FROM metrics WHERE day >= ? AND name IN ('encode.extract.truncated','encode.extract.split') GROUP BY name`, since);
   const count = (name) => m.find((x) => x.name === name)?.v ?? 0;
-  return { segments: r?.n ?? 0, transient: r?.t ?? 0, rejected: r?.j ?? 0, maxRounds: r?.m ?? 0, oldestAt: r?.first ?? null, nextAt: r?.next ?? null,
+  return { segments: r?.n ?? 0, transient: r?.t ?? 0, rejected: r?.j ?? 0, badOutput: r?.bad ?? 0, maxRounds: r?.m ?? 0, oldestAt: r?.first ?? null, nextAt: r?.next ?? null,
     truncated: count('encode.extract.truncated'), splits: count('encode.extract.split'), waitingLlm: waitingForLlm(core) };
 }

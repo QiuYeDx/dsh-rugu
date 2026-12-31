@@ -615,6 +615,11 @@ function buildApi(core, { startup, files }) {
        * @returns {{jobs: number, stalled: number}}
        */
       resumeExtraction: (o) => (core.readOnly ? { jobs: 0, stalled: 0 } : core.mods.encode.resumeExtraction(core, { errorCodes: Array.isArray(o?.errorCodes) ? o.errorCodes : [] })),
+      /** 【D205】手动提前格式异常的旧段。只改下次尝试时间，保留其他任务和退避。
+       * @param {{limit: 1|5}} o
+       * @returns {{advanced: number}}
+       */
+      retryBadOutput: (o) => { writable(core); return core.mods.encode.advanceBadOutput(core, o?.limit); },
       /** 【补】每分钟左右一次的轻量维护（见 maintenance.js）。 */
       tick: (o) => tick(core, o),
     },

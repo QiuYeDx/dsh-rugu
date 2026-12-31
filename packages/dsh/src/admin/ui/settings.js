@@ -1565,16 +1565,36 @@ ${RECORD_EXAMPLE}
     };
     const devMore = more('开发者明细（只有数字，没有记忆内容）', devDetails(dg, d));
     if (ctx.route.params?.dev === '1') devMore.open = true;
+    const missed = dg?.store?.extract?.badOutput ?? 0;
+    const retryButton = (limit, label) => btn(label, { size: 'sm', ic: 'refresh', onclick: async (e) => {
+      const b = e.currentTarget;
+      b.disabled = true;
+      try {
+        const r = await R.api.confirmed('extract.retryBadOutput', { limit }, {
+          title: label, okText: '提前安排', danger: false,
+          consequence: `最多提前 ${limit} 段。处理时会把原话和相关背景交给当时用于提炼的模型，可能产生费用。按原有预算和间隔执行，拆段或重试可能产生多次调用。`,
+        });
+        if (r) {
+          ok(r.advanced ? `已提前安排 ${r.advanced} 段，等待后台整理` : '没有可提前的段。请检查后台模型，或稍后查看进度。');
+          ctx.reload();
+        }
+      } catch (err) { fail(err); } finally { b.disabled = false; }
+    } });
+    const retryBox = missed > 0 ? section('等待补整理的记忆', null,
+      h('p', { class: 'sdesc' }, `有 ${missed} 段的模型回复不符合提炼格式。如故会自动重试。可以先在后台模型设置里试一下，再提前安排一小批。`),
+      dg.store.readOnly ? h('p', { class: 'fhint' }, '记忆库当前只读。') :
+        h('div', { class: 'set-acts' }, retryButton(1, '先试 1 段'), missed > 1 ? retryButton(5, '提前补最多 5 段') : null)) : null;
     const evalBox = evalSection(dg, ctx);
     R.clear(box,
       section('自查', d.selfCheckAt ? `启动自检 ${fmt.ago(d.selfCheckAt)}` : null,
         h('p', { class: 'sdesc' }, '每一项一句结论；有问题的，按右边的按钮去修。'),
-        problems.length ? list(problems.map(itemRow)) : h('p', { class: 'set-allok' }, icon('checkc', 16), '没发现问题。'),
+        problems.length ? list(problems.map(itemRow)) : missed ? null : h('p', { class: 'set-allok' }, icon('checkc', 16), '没发现问题。'),
         fine.length ? h('div', { class: 'set-gap-s' }, more(`其余 ${fine.length} 项`, list(fine.map(itemRow)))) : null,
         h('div', { class: 'set-acts set-gap-s' },
           btn('重新检查', { size: 'sm', ic: 'refresh', onclick: async (e) => { const b = e.currentTarget; b.disabled = true; try { await R.api.act('selfcheck.run'); ok('检查完了'); ctx.reload(); } catch (err) { fail(err); b.disabled = false; } } }),
           btn('复制诊断信息', { size: 'sm', ic: 'file', onclick: () => copyText(JSON.stringify(d.summary, null, 2), '已复制（不含任何聊天内容）') })),
         h('p', { class: 'fhint' }, '「复制诊断信息」复制的是版本、上面每一项的结论、后台模型的状态和几个计数，不含聊天内容、名字、群名、账号和路径。提 Issue 时贴上它。')),
+      retryBox,
       evalBox,
       h('div', { class: 'set-more' }, devMore));
     /** 能直接在这里做的（D192：恢复停着的对话）。 */
@@ -1636,7 +1656,7 @@ ${RECORD_EXAMPLE}
         grp('记忆库', [['状态', s.readOnly ? `只读（${s.readOnlyReason ?? '原因不明'}）` : '能写'], ['数据版本', s.schemaVersion != null ? `v${s.schemaVersion}${s.codeSchemaVersion !== s.schemaVersion ? `（插件 v${s.codeSchemaVersion}）` : ''}` : '—'],
           ['表结构', s.schema?.ok === false ? '对不上' : '一致'], ['在用的入口', (s.adapters ?? []).join('、') || '—'],
           ['启动', s.startup ? (() => { const bad = Object.entries(s.startup).filter(([, v]) => v && typeof v === 'object' && v.error); return bad.length ? `${bad.length} 步失败：${bad.map(([k]) => k).join('、')}` : `${Object.keys(s.startup).length} 步都正常`; })() : '—'],
-          ['整理一直不成', ex?.segments ? `${ex.segments} 段（一时出错 ${ex.transient ?? 0}、一直被拒 ${ex.rejected ?? 0}）${ex.nextAt ? `，下次 ${fmt.when(ex.nextAt)}` : ''}` : '没有']]),
+          ['整理一直不成', ex?.segments ? `${ex.segments} 段（一时出错 ${ex.transient ?? 0}、持续失败 ${ex.rejected ?? 0}，其中格式错误 ${ex.badOutput ?? 0}）${ex.nextAt ? `，下次 ${fmt.when(ex.nextAt)}` : ''}` : '没有']]),
         grp('夜里整理', sl ? [['上次', fmt.when(sl.at)], ['模型调用', `${sl.llmCalls ?? 0} / ${sl.llmMax ?? '—'}`], ['到上限少做的', (sl.capped ?? []).map((k) => SLEEP_STEP[k] ?? k).join('、') || '没有'],
           sl.generalize ? ['归纳', `问了 ${sl.generalize.asked ?? 0} 组，写了 ${sl.generalize.written ?? 0} 条`] : null, sl.diary ? ['日记', `写了 ${sl.diary.written ?? 0} 天${sl.diary.pending ? `，还缺 ${sl.diary.pending} 天` : ''}`] : null] : [['上次', '还没跑过（每天 04:30）']]),
         grp('想起来', [['后台线程', e.mode === 'thread' ? '正常' : e.mode ? '退回主线程' : '—'], ['按「意思」找', e.dense ? '能用' : e.breakerOpen ? '连续失败，先停一会儿' : '用不了'], ['等着算', e.queue?.pending ?? '—'],

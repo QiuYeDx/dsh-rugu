@@ -149,8 +149,8 @@ export function segment(core, opt) { return seg.segment(core, opt); }
  * 【D136】提炼一直不成、搁置着的段（管理页诊断，只有数字）：几段、一时的 / 稳定被拒的各几段、最多失败了几轮、
  * 最早的从什么时候起、下一次什么时候再试。【D141】最近 7 天提炼的输出被上限截断了几次（truncated）、为此拆了几次（splits）。
  * @param {import('../core-types.js').CoreContext} core
- * @returns {{segments: number, transient: number, rejected: number, maxRounds: number, oldestAt: number|null, nextAt: number|null,
- *            truncated: number, splits: number}}
+ * @returns {{segments: number, transient: number, rejected: number, badOutput: number, maxRounds: number, oldestAt: number|null, nextAt: number|null,
+ *            truncated: number, splits: number, waitingLlm: number}}
  */
 export function stalledSummary(core) { return st.stalledSummary(core); }
 
@@ -162,6 +162,13 @@ export function stalledSummary(core) { return st.stalledSummary(core); }
  * @returns {{jobs: number, stalled: number}}
  */
 export function resumeExtraction(core, opt) { return st.resumeExtraction(core, opt ?? {}); }
+
+/** 【D205】只提前因输出格式而搁置的段。到期后仍由原来的提炼队列处理。
+ * @param {import('../core-types.js').CoreContext} core
+ * @param {number} limit
+ * @returns {{advanced: number}}
+ */
+export function advanceBadOutput(core, limit) { return st.advanceBadOutput(core, limit); }
 
 /**
  * 【D168】「试一下」后台模型用的提炼形状的请求（真实的提炼提示词 + 编的几句对话）和它的解析（真实的解析器）。纯函数，不碰库。

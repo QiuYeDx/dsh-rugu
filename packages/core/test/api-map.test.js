@@ -43,6 +43,7 @@ export const API_MAP = [
   ['maintenance.runJobs', [{ maxJobs: 0 }], '(顶层)'],
   ['maintenance.sleep', [], 'consolidate.sleep'],
   ['maintenance.resumeExtraction', [{ errorCodes: ['UNKNOWN_MODEL'] }], 'encode.resumeExtraction'],
+  ['maintenance.retryBadOutput', [{ limit: 1 }], 'encode.advanceBadOutput'],
   // 【补】（§7 的 D2、D4、D5 和管理页）
   ['cursor', ['zz', 'file'], 'intake.cursor'],
   ['modeOf', ['S1'], 'admin.modeFor'],

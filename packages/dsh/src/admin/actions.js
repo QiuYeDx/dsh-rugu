@@ -902,6 +902,20 @@ export function createActions(deps) {
       },
       run: async (p) => ({ warnings: warningsOf(await setGpu({ gameMode: { on: p.on, ...(p.hours != null ? { hours: p.hours } : {}) } }, false)) }),
     },
+    // D205：只能提前旧的格式错误段，段数与一次性确认绑定。页面不能指定原文、范围或模型。
+    'extract.retryBadOutput': {
+      parse: (b) => {
+        onlyKeys(b, ['action', 'limit']);
+        if (b.limit !== 1 && b.limit !== 5) throw new InputError('limit', '只支持提前 1 段或最多 5 段');
+        return { limit: b.limit };
+      },
+      needsConfirm: () => true,
+      run: (p) => {
+        if (typeof pm.maintenance?.retryBadOutput !== 'function') throw unavailable('提前补整理');
+        const { advanced } = pm.maintenance.retryBadOutput(p);
+        return { advanced };
+      },
+    },
     // 停着的对话（消息写的地方和绑定的场合对不上，C1）放开，下一条消息重新认（D192）。还对不上会再停，所以不用确认
     'sessions.resume': {
       parse: (b) => (onlyKeys(b, ['action']), {}),
