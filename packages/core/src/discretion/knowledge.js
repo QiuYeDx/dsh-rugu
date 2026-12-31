@@ -369,16 +369,31 @@ export function strictTarget(core, target, memo = new Map()) {
   return list.some((a) => !a || !a.known || a.publicLike || (a.preSendGate === false && !managerOnly(core, a, memo)));
 }
 
+// D207：同一个成员会和多条记忆的时间比较。只在当前判断的 memo 中按场合、身份
+// 缓存时间边界，连「没记录」也缓存。按场合和时间扫描会把整段群史反复读很多遍。
+// percepts_actor 从迁移 002 起就有。三种证据分开查，能确定结果就不用再查下一种。
+const EVIDENCE_TIME = {
+  firstPercept: `SELECT MIN(at) AS at FROM percepts INDEXED BY percepts_actor
+    WHERE setting_key = ? AND actor_entity_id = ? AND ${IN_SETTING}`,
+  lastJoin: `SELECT MAX(at) AS at FROM percepts INDEXED BY percepts_actor
+    WHERE setting_key = ? AND actor_entity_id = ? AND kind = 'presence'`,
+  firstMember: `SELECT MIN(at) AS at FROM presence_sets WHERE setting_key = ? AND private = 0
+    AND EXISTS (SELECT 1 FROM json_each(members_json) WHERE value = ?)`,
+};
+
+function evidenceTime(core, kind, entityId, settingKey, memo) {
+  const k = `evidence:${kind}:${entityId}:${settingKey}`;
+  if (memo?.has(k)) return memo.get(k);
+  const at = core.store.get(EVIDENCE_TIME[kind], settingKey, entityId)?.at ?? null;
+  memo?.set(k, at);
+  return at;
+}
+
 /** 某个人第一次出现在这个场合的时间（出现集合或亲自发言）；没有记录返回 null。 */
 export function firstSeen(core, entityId, settingKey, memo) {
-  const k = `first:${entityId}:${settingKey}`;
-  if (memo?.has(k)) return memo.get(k);
-  const a = core.store.get(`SELECT MIN(at) AS at FROM presence_sets WHERE setting_key = ? AND private = 0 AND EXISTS (SELECT 1 FROM json_each(members_json) WHERE value = ?)`, settingKey, entityId)?.at;
-  const b = core.store.get(`SELECT MIN(at) AS at FROM percepts WHERE setting_key = ? AND actor_entity_id = ? AND ${IN_SETTING}`, settingKey, entityId)?.at;
-  const v = [a, b].filter((x) => x != null).reduce((m, x) => Math.min(m, x), Infinity);
-  const out = Number.isFinite(v) ? v : null;
-  memo?.set(k, out);
-  return out;
+  const a = evidenceTime(core, 'firstMember', entityId, settingKey, memo);
+  const b = evidenceTime(core, 'firstPercept', entityId, settingKey, memo);
+  return a == null ? b : b == null ? a : Math.min(a, b);
 }
 
 /**
@@ -396,14 +411,17 @@ export function joinedAfter(core, entityId, settingKey, since, memo) {
   if (ps && ps.completeness === 'exact') {
     out = !eq.some((x) => ps.members.includes(x));
   } else {
-    const ph = eq.map(() => '?').join(',');
-    const before = core.store.get(`SELECT 1 AS x FROM percepts WHERE setting_key = ? AND actor_entity_id IN (${ph}) AND at <= ? AND ${IN_SETTING} LIMIT 1`, settingKey, ...eq, since)
-      ?? core.store.get(`SELECT 1 AS x FROM presence_sets WHERE setting_key = ? AND at <= ? AND private = 0 AND EXISTS (SELECT 1 FROM json_each(members_json) WHERE value IN (${ph})) LIMIT 1`,
-        settingKey, since, ...eq);
-    if (!before) {
-      out = !!core.store.get(`SELECT 1 AS x FROM percepts WHERE setting_key = ? AND kind = 'presence' AND actor_entity_id IN (${ph}) AND at > ? LIMIT 1`,
-        settingKey, ...eq, since);
-    }
+    // 先找已经在场的证据，避免给长期活跃的成员翻遍发言找入场记录。
+    // 任一已确认身份当时在场，就不能凭另一身份后来加入把同一个人算成新成员。
+    const seenByThen = (kind) => eq.some((id) => {
+      const first = evidenceTime(core, kind, id, settingKey, memo);
+      return first != null && first <= since;
+    });
+    const laterJoin = (id) => {
+      const last = evidenceTime(core, 'lastJoin', id, settingKey, memo);
+      return last != null && last > since;
+    };
+    out = !seenByThen('firstPercept') && eq.some(laterJoin) && !seenByThen('firstMember');
   }
   memo?.set(k, out);
   return out;
