@@ -41,18 +41,20 @@ const n0 = (x) => (Number.isFinite(Number(x)) && Number(x) > 0 ? Number(x) : 0);
 /**
  * 一个用途一天的计数。D120 以前的文件里 byUse 只有放行的次数（数字）：换成 {calls, partial:true}，那天的 token 和元没按用途分开记。
  * @param {any} v
- * @returns {{calls: number, failed: number, estimated: number, in: number, cached: number, out: number, yuan: number, partial?: boolean}}
+ * @returns {{calls: number, failed: number, estimated: number, in: number, cached: number, out: number, yuan: number, unconfirmed?: number, partial?: boolean}}
  */
 export function useEntry(v) {
   if (typeof v === 'number') return { ...emptyUse(), calls: n0(v), partial: true };
   if (!v || typeof v !== 'object') return emptyUse();
   const e = { calls: n0(v.calls), failed: n0(v.failed), estimated: n0(v.estimated), in: n0(v.in), cached: n0(v.cached), out: n0(v.out), yuan: n0(v.yuan) };
+  // D206 前只记失败次数。旧数据不能倒推出哪些请求缺回执。
+  if (n0(v.unconfirmed)) e.unconfirmed = Math.min(n0(v.unconfirmed), e.failed);
   return v.partial ? { ...e, partial: true } : e;
 }
 const byUseOf = (o) => Object.fromEntries(Object.entries(o && typeof o === 'object' ? o : {}).filter(([k]) => USE_KEY.test(k)).map(([k, v]) => [k, useEntry(v)]));
 /** 宿主的用量 → {in, cached, out}。in 是未命中缓存的输入；写缓存的 token（cacheWrite，DeepSeek 没有单独的价）也按未命中算。 */
 const usageNums = (u) => ({ in: n0(u?.in) + n0(u?.cacheWrite), cached: n0(u?.cached), out: n0(u?.out) });
-const roundUse = (e) => ({ calls: e.calls, failed: e.failed, estimated: e.estimated, in: e.in, cached: e.cached, out: e.out, yuan: round(e.yuan), ...(e.partial ? { partial: true } : {}) });
+const roundUse = (e) => ({ calls: e.calls, failed: e.failed, estimated: e.estimated, in: e.in, cached: e.cached, out: e.out, yuan: round(e.yuan), ...(e.unconfirmed ? { unconfirmed: e.unconfirmed } : {}), ...(e.partial ? { partial: true } : {}) });
 // 是否能估价取决于当天实际使用过的模型。换回旧站后不补算第三方的金额。
 const priceState = d => ({ ...(d.providers ? { providers: [...d.providers] } : {}), ...(d.priceKnown === false ? {priceKnown:false} : {}) });
 function charge(t, usage, meta, prices, at) {
@@ -296,9 +298,15 @@ export function createBudget({ coreConfig, hostConfig, file = null, now, log = {
       const key = USE_KEY.test(String(use)) ? String(use) : 'other';
       const e = (t.byUse[key] = useEntry(t.byUse[key]));
       e.calls += 1;
-      if (failed) { e.failed += 1; t.failed = n0(t.failed) + 1; }
+      const u = usageNums(usage ?? {});
+      if (failed) {
+        e.failed += 1;
+        t.failed = n0(t.failed) + 1;
+        // DSH 已开始调用。超时或中断可能在流末尾的用量块之前，零值也不能证明免费。
+        if (!u.in && !u.cached && !u.out) e.unconfirmed = (e.unconfirmed ?? 0) + 1;
+        if (!usage) charge(t, u, meta, hostConfig().budget?.prices, now()); // 只标记实际路由，不补造 token
+      }
       if (usage) {
-        const u = usageNums(usage);
         const prices = hostConfig().budget?.prices;
         const yuan = charge(t, u, meta, prices, now());
         if (estimated) e.estimated += 1;

@@ -817,12 +817,16 @@ Rugu.define('settings', (R) => {
     if (!keys.length) return h('p', { class: 'fhint' }, '今天还没有后台调用。');
     const n = (x) => (x == null ? '—' : fmt.num(x));
     const t = bud.today;
-    const rows = keys.map((k) => { const x = by[k]; return [USE[k] ?? '其他', `${x.calls}${x.failed ? `（失败 ${x.failed}）` : ''}`, n(x.in), n(x.cached), n(x.out), known ? fmt.yuan(x.yuan) : '—']; });
+    const rows = keys.map((k) => {
+      const x = by[k];
+      const failed = x.failed ? `（失败 ${x.failed}${x.unconfirmed ? `，其中用量未确认 ${x.unconfirmed}` : ''}）` : '';
+      return [USE[k] ?? '其他', `${x.calls}${failed}`, n(x.in), n(x.cached), n(x.out), known ? fmt.yuan(x.yuan) : '—'];
+    });
     if (keys.length > 1) rows.push(['合计', String(t.calls ?? ''), n(t.uncached), n(t.cached), n(t.out), known ? fmt.yuan(t.bgYuan) : '—']);
     return h('div', null, h('div', { class: 'set-tblw' }, h('table', { class: 'set-tbl' },
       h('thead', null, h('tr', null, ['用途', '次数', '没命中缓存', '命中缓存', '输出', '约'].map((x) => h('th', { scope: 'col' }, x)))),
       h('tbody', null, rows.map((r, i) => h('tr', { class: i === rows.length - 1 && keys.length > 1 ? 'sum' : '' }, r.map((c) => h('td', null, c))))))),
-      h('p', { class: 'fhint set-after' }, `次数和用量是 DSH 每次调用报回来的（单位 token）。${t.bgPeakYuan ? `其中高峰时段约 ${fmt.yuan(t.bgPeakYuan)}。` : ''}${t.failed ? `失败的调用 ${t.failed} 次（DSH 报了用量的照样算钱）。` : ''}`));
+      h('p', { class: 'fhint set-after' }, `次数和用量是 DSH 每次调用报回来的（单位 token）。${t.bgPeakYuan ? `其中高峰时段约 ${fmt.yuan(t.bgPeakYuan)}。` : ''}${t.failed ? `失败的调用 ${t.failed} 次，已返回的用量计入上表。超时或中断可能没有返回用量，服务商仍可能收费，实际金额请核对账单。` : ''}`));
   }
   function limitsBlock(bud, bc, ro, setBudget) {
     const L = bud.limits ?? {};

@@ -89,7 +89,7 @@ export const HOST_DEFAULTS = deepFreeze({
     // 关不掉思考的模型（D169）：一次调用输出 token ≥ minTokens 且 > ratio × 正文字数，就记住这一对，之后 maxTokens × factor
     thinkingHeadroom: { ratio: 3, factor: 3, minTokens: 64 },
     timeoutMs: { extract: 60_000, sleep: 60_000, summary: 20_000, rewrite: 8000, appraise: 8000, review: 8000, glance: 10_000, perceive: 8000 },
-    concurrency: { bg: 1, appraise: 2, review: 1, glance: 2 },   // glance：第一眼（D106）单独一条队列，不和第二段抢
+    concurrency: { bg: 1, appraise: 2, rewrite: 2, review: 1, glance: 2 },   // glance：第一眼（D106）单独一条队列，不和第二段抢
     bgMinSpacingMs: 5000,
     backoffMin: [1, 4, 16],          // 后台队列连续失败的退避
   },

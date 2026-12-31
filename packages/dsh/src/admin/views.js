@@ -1112,7 +1112,8 @@ function useRows(o) {
     if (!/^[\w-]{1,32}$/.test(k)) continue;
     if (typeof v === 'number') { out[k] = { calls: num(v) ?? 0, failed: 0, estimated: 0, in: null, cached: null, out: null, yuan: null, partial: true }; continue; }
     if (!isObj(v)) continue;
-    out[k] = { calls: num(v.calls) ?? 0, failed: num(v.failed) ?? 0, estimated: num(v.estimated) ?? 0, in: num(v.in), cached: num(v.cached), out: num(v.out), yuan: num(v.yuan), ...(v.partial ? { partial: true } : {}) };
+    out[k] = { calls: num(v.calls) ?? 0, failed: num(v.failed) ?? 0,
+      ...(num(v.unconfirmed) > 0 ? { unconfirmed: Math.min(num(v.unconfirmed), num(v.failed) ?? 0) } : {}), estimated: num(v.estimated) ?? 0, in: num(v.in), cached: num(v.cached), out: num(v.out), yuan: num(v.yuan), ...(v.partial ? { partial: true } : {}) };
   }
   return out;
 }

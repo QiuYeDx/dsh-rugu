@@ -32,7 +32,7 @@ test('每个用途分开记：次数、失败、未命中 / 命中 / 输出、�
   b.record('glance', { in: 600, cached: 0, out: 50 }, { estimated: true });
   b.record('review', { in: 1400, cached: 0, out: 100 });
   const t = b.status().today;
-  assert.deepEqual(t.byUse.extract, { calls: 2, failed: 1, estimated: 0, in: 4000, cached: 2500, out: 700, yuan: Math.round(off({ in: 4000, cached: 2500, out: 700 }) * 1e4) / 1e4 });
+  assert.deepEqual(t.byUse.extract, { calls: 2, failed: 1, unconfirmed: 1, estimated: 0, in: 4000, cached: 2500, out: 700, yuan: Math.round(off({ in: 4000, cached: 2500, out: 700 }) * 1e4) / 1e4 });
   assert.equal(t.byUse.appraise.failed, 1);
   assert.equal(t.byUse.appraise.in, 1800, '失败的调用报了用量也照记');
   assert.equal(t.byUse.glance.estimated, 1);

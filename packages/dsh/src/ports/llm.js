@@ -5,8 +5,8 @@
 //   - 别家模型（D169）：temperature 因「请求参数被拒」失败时不带它立刻重试一次，成了就记住这一对不带；关不掉思考的（输出 token 远多于正文）
 //     记住这一对，之后 maxTokens 乘余量（llm.thinkingHeadroom）；两样都按 provider/model 记在内存里，和思考档缓存放在一起（顶上用的那一对也各记各的）。
 //     被拒、随后不带 temperature 重试成了的那一次不算这一对的失败（D168 的健康状态只看重试的结果），被拒的那次照样报给预算；
-//   - 四条队列：提炼和夜间整理（并发 1、两次至少隔 5 秒、连续失败按 1 / 4 / 16 分钟退避），第二段评估（并发 2），外发审视（单独一条），
-//     第一眼（use='glance'，并发 2，D106）；
+//   - 五条队列：提炼和夜间整理（并发 1、两次至少隔 5 秒、连续失败按 1 / 4 / 16 分钟退避），第二段评估（并发 2），外发审视（单独一条），
+//     第一眼（use='glance'，并发 2，D106），预取改写（D206，独立排队，避免影响分寸评估）。
 //   - 用量从 usage 块取（未命中 / 命中 / 输出分开），报给 BudgetPort；失败的调用（超时、中止、报错）也报一次（D120），宿主报了用量就带上；宿主报余额用完（402：API key 提供方是 QUOTA，
 //     DeepSeek 账号提供方改写成 ACCOUNT_QUOTA）时通知预算进余额保护（H5）。
 //   - 健康状态（D168，llm-health.js）：每一对记成功和错误；配置类的错一次就判「不工作」，之后不再白调（直接抛 LLM_DOWN），
@@ -23,7 +23,7 @@ import { createLlmState, errorKind, pairKey, CONFIG_CODES, QUOTA_CODES, REFUSED_
 export { CONFIG_CODES, QUOTA_CODES, errorKind, pairKey };
 
 // perceive（D116：她看过的媒体摘一句）和第一眼一样又小又快，排在第一眼那条队列里；test 是管理页的「试一下」（D168），不排队
-const QUEUE_OF = { extract: 'bg', sleep: 'bg', summary: 'bg', appraise: 'appraise', rewrite: 'appraise', review: 'review', glance: 'glance', perceive: 'glance' };
+const QUEUE_OF = { extract: 'bg', sleep: 'bg', summary: 'bg', appraise: 'appraise', rewrite: 'rewrite', review: 'review', glance: 'glance', perceive: 'glance' };
 /** 能在「高级」里单独指定一对的用途（D168）：第一眼要快，提炼要好；别的跟着 target。 */
 export const PER_USE = Object.freeze(['glance', 'extract']);
 const LOW_EFFORTS = ['off', 'none', 'minimal', 'low'];
@@ -92,6 +92,8 @@ export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostCo
   const queues = {
     bg: new TaskQueue({ concurrency: cfg().concurrency?.bg ?? 1, minSpacingMs: cfg().bgMinSpacingMs ?? 5000, now }),
     appraise: new TaskQueue({ concurrency: cfg().concurrency?.appraise ?? 2, now }),
+    // 预取任务排在自己的队列，不能占着两个评估名额等慢回复。
+    rewrite: new TaskQueue({ concurrency: Math.max(1, Math.floor(cfg().concurrency?.rewrite ?? 2)), now }),
     review: new TaskQueue({ concurrency: cfg().concurrency?.review ?? 1, now }),
     // 第一眼（D106）：单独一条，不和第二段、提炼抢；它只让分寸更准，排不上、失败了她照样知道
     glance: new TaskQueue({ concurrency: cfg().concurrency?.glance ?? 2, now }),
@@ -597,7 +599,7 @@ export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostCo
 
     status() {
       return { calls: stats.calls, failures: stats.failures, byUse: { ...stats.byUse }, lastError: stats.lastError,
-        backoffUntil: retryAt(pairKey(targetOf('extract'))) || null, queued: { bg: queues.bg.size, appraise: queues.appraise.size, review: queues.review.size, glance: queues.glance.size },
+        backoffUntil: retryAt(pairKey(targetOf('extract'))) || null, queued: { bg: queues.bg.size, appraise: queues.appraise.size, rewrite: queues.rewrite.size, review: queues.review.size, glance: queues.glance.size },
         health: healthView() };
     },
     dispose() { closed = true; for (const q of Object.values(queues)) q.clear(); health.dispose(); },

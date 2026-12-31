@@ -45,6 +45,7 @@ const CACHEABLE_TRIGGERS = new Set(['message', 'reminder', 'relay', 'idle', 'pre
 export function init(core) {
   core.state.retrieve = {
     prefetch: new Map(),          // 场合键 → {key: 最新感知 id, cueHash, full, set, queryVectors, at}
+    pending: new Map(),           // 每个场合只保留当前一轮预取
     timers: new Map(),            // 场合键 → {timer, full}（预取防抖）
     breaker: { failures: 0, openUntil: 0 },   // 查询嵌入熔断（§8.8）
     exemplars: new Map(),         // 「看起来在问过去」的示例问法向量（按语言 + 空间）
@@ -61,6 +62,8 @@ export function dispose(core) {
   st.disposed = true;
   for (const t of st.timers.values()) clearTimeout(t.timer);
   st.timers.clear();
+  for (const job of st.pending.values()) job.controller.abort();
+  st.pending.clear();
   st.prefetch.clear();
 }
 
