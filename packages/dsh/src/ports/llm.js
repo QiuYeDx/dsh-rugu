@@ -16,6 +16,7 @@
 // 失败一律抛错（带 code），核心按 fail closed / 降级处理。
 import { llmTrial } from 'rugu-core';
 import { TaskQueue } from './queue.js';
+import { createShortCalls } from './short-call.js';
 import { anySignal, abortError } from '../host/util.js';
 import { randomUUID } from 'node:crypto';
 import { createLlmState, errorKind, pairKey, CONFIG_CODES, QUOTA_CODES, REFUSED_CODES } from './llm-health.js';
@@ -98,6 +99,7 @@ export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostCo
     // 第一眼（D106）：单独一条，不和第二段、提炼抢；它只让分寸更准，排不上、失败了她照样知道
     glance: new TaskQueue({ concurrency: cfg().concurrency?.glance ?? 2, now }),
   };
+  const short = createShortCalls();
   const efforts = new Map();       // provider/model → 档位（undefined = 不传）
   // D169：别家模型的参数和能力差异，和思考档一样按 provider/model 记在内存里（重启后重新探）；顶上用的那一对按它自己的键记
   const noTemp = new Map();        // provider/model → true：不带 temperature 才成；false：不带也被拒，不再试
@@ -165,19 +167,19 @@ export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostCo
     throw llmError('LLM_DOWN', `后台模型不工作（${v.code ?? '配置有问题'}）`, 'config');
   }
 
-  async function effortFor(llm, target) {
+  async function effortFor(llm, target, signal) {
     const want = cfg().effort ?? 'lowest';
     if (want && want !== 'lowest') return want;
     const k = pairKey(target);
     if (efforts.has(k)) return efforts.get(k);
     let e;
     try {
-      const info = await llm.resolveModelInfo?.(target.provider, target.model);
+      const info = await llm.resolveModelInfo?.(target.provider, target.model, signal);
       const ids = (info?.reasoning?.efforts ?? []).map((x) => x?.id ?? x);
       e = LOW_EFFORTS.find((x) => ids.includes(x));
       if (!e && ids.length === 0 && info) e = undefined;
     } catch { e = undefined; }
-    efforts.set(k, e);
+    if (!signal?.aborted) efforts.set(k, e);
     return e;
   }
 
@@ -197,15 +199,47 @@ export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostCo
    * @param {{sent: boolean}} state  真正发给宿主了就置 true（失败的调用也要报给预算：钱可能已经花了）
    */
   async function callOnce(req, target, timeoutMs, signal, state) {
+    const use = req.use;
+    if (use !== 'glance' && use !== 'rewrite') return runOnce(req, target, timeoutMs, signal, state);
+    if (signal?.aborted || closed) throw abortError();
+    const deadline = performance.now() + timeoutMs;
+    const timer = new AbortController();
+    const handle = setTimeout(() => timer.abort(), timeoutMs);
+    const guard = short.open(use, pairKey(target), queues[use].concurrency, anySignal([signal, timer.signal]), state.current);
+    let code;
+    function check() {
+      if (closed || (state.current && !state.current())) return abortError();
+      if (signal?.aborted) return signal.reason?.name === 'TimeoutError' ? llmError('TIMEOUT') : abortError();
+      if (timer.signal.aborted || performance.now() >= deadline) return llmError('TIMEOUT');
+      return guard.signal.aborted ? abortError() : null;
+    }
+    try {
+      return await runOnce(req, target, timeoutMs, signal, state, { ...guard, check, expire: () => {
+        if (performance.now() >= deadline && !timer.signal.aborted) timer.abort();
+      } });
+    } catch (e) {
+      const reason = check();
+      code = reason?.code ?? e?.code;
+      if (!reason) throw e;
+      throw e?.usage ? withFailureInfo(reason, { usage: e.usage }) : reason;
+    } finally {
+      clearTimeout(handle);
+      guard.finish(code, state.sent, state.hadText);
+    }
+  }
+
+  async function runOnce(req, target, timeoutMs, signal, state, guard) {
     const llm = getLlm();
     if (!llm?.stream) throw llmError('NO_LLM', '宿主没有模型服务');
     const k = pairKey(target);
-    const effort = await effortFor(llm, target);
+    const effort = guard ? await guard.bounded(() => effortFor(llm, target, guard.signal)) : await effortFor(llm, target);
     if (state.current && !state.current()) throw abortError();
-    if (signal?.aborted) throw abortError();
+    if (signal?.aborted || closed) throw abortError();
+    const stoppedEarly = guard?.check();
+    if (stoppedEarly) throw stoppedEarly;
     const deadline = performance.now() + timeoutMs;
-    const timeout = AbortSignal.timeout(timeoutMs);
-    const sig = anySignal([signal, timeout]);
+    const timeout = guard ? null : AbortSignal.timeout(timeoutMs);
+    const sig = guard?.signal ?? anySignal([signal, timeout]);
     // D169：拒收 temperature 的不带；关不掉思考的 maxTokens 乘余量（思考也算在输出上限里，短输出的用途会被吃光）
     state.withTemp = !state.dropTemp && noTemp.get(k) !== true;
     const baseMax = req.maxTokens ?? 2000;
@@ -218,20 +252,26 @@ export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostCo
     let usage = null;
     let finish = null;
     // 事件循环繁忙时，正常结束块也可能在超时回调之前晚到。交付前按单调时钟再核对一次。
-    const interrupted = () => {
+    const interrupted = guard?.check ?? (() => {
       if (signal?.aborted || (state.current && !state.current())) return abortError();
       if (timeout.aborted || performance.now() >= deadline) return llmError('TIMEOUT');
       return null;
-    };
+    });
     // 失败时宿主报过用量就带上（结果丢了，钱照样花了）
     const fail = (e) => (usage ? withFailureInfo(e, { usage: usageOf(usage) }) : e);
-    state.sent = true;
-    try {
-      for await (const ch of llm.stream(opts)) {
-        if (ch?.type === 'text-delta' && typeof ch.text === 'string') text += ch.text;
-        else if (ch?.type === 'usage') usage = ch.usage;
-        else if (ch?.type === 'finish') finish = ch;
+    const start = () => { state.sent = true; return llm.stream(opts); };
+    const accept = (ch) => {
+      if (ch?.type === 'text-delta' && typeof ch.text === 'string') {
+        if (ch.text) state.hadText = true;
+        if (!sig.aborted) text += ch.text;
       }
+      else if (ch?.type === 'usage') usage = ch.usage;
+      else if (ch?.type === 'finish') finish = ch;
+      guard?.expire();
+    };
+    try {
+      if (guard) await guard.read(start, accept);
+      else for await (const ch of start()) accept(ch);
     } catch (e) {
       throw fail(interrupted() ?? (e && typeof e === 'object' ? e : llmError('LLM_ERROR')));
     }
@@ -570,6 +610,7 @@ export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostCo
 
     /** 配置改了（D168）：从「不用」切回来 → 恢复；选定的那一对换了 → 新的一对马上可以试。 */
     configChanged() {
+      short.changed();
       const mode = cfg().target === 'off' ? 'off' : 'on';
       const was = lastMode;
       lastMode = mode;
@@ -598,11 +639,11 @@ export function createLlmPort({ getLlm, getDefaultSelection = () => null, hostCo
     },
 
     status() {
-      return { calls: stats.calls, failures: stats.failures, byUse: { ...stats.byUse }, lastError: stats.lastError,
+      return { shortCalls: short.status(), calls: stats.calls, failures: stats.failures, byUse: { ...stats.byUse }, lastError: stats.lastError,
         backoffUntil: retryAt(pairKey(targetOf('extract'))) || null, queued: { bg: queues.bg.size, appraise: queues.appraise.size, rewrite: queues.rewrite.size, review: queues.review.size, glance: queues.glance.size },
         health: healthView() };
     },
-    dispose() { closed = true; for (const q of Object.values(queues)) q.clear(); health.dispose(); },
+    dispose() { closed = true; short.changed(true); for (const q of Object.values(queues)) q.clear(); health.dispose(); },
   };
 }
 

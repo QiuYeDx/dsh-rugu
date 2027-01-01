@@ -24,7 +24,7 @@ export const REFUSED_CODES = Object.freeze(['CONTENT_REFUSED']);
  */
 const OUTPUT_CODES = new Set(['CONTEXT_WINDOW_EXCEEDED', 'INVALID_REQUEST', 'IMAGE_OFFLOAD_REQUIRED', 'INVALID_TOOL_ARGUMENTS', ...REFUSED_CODES]);
 /** 不是模型的问题（取消、插件自己的退避和排队、预算没放行）：不记。 */
-const IGNORED = new Set(['ABORTED', 'AbortError', 'LLM_BACKOFF', 'CLOSED', 'BAD_USE', 'BUDGET', 'LLM_OFF']);
+const IGNORED = new Set(['ABORTED', 'AbortError', 'LLM_BACKOFF', 'LLM_BUSY', 'CLOSED', 'BAD_USE', 'BUDGET', 'LLM_OFF']);
 const CONFIG = new Set(CONFIG_CODES);
 
 const DAY = 86_400_000;

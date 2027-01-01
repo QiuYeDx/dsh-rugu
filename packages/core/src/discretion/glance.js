@@ -2,7 +2,7 @@
 // 事实）。第一眼是之后轻轻地、异步地看一下这句话：对说的人来说有多私密（sens）、他有没有叮嘱别外传（limit + 原话 quote）、是谁的事
 // （about）、是不是要她做点什么（asks）、一句话的大概（gist）、不带名字数字细节的说法（vague）、是不是改掉了他前面的哪一句（replaces）。
 // 它只让说出口的分寸更准、更快，从不决定她知不知道；唯一的例外是收紧：别人的事、他叮嘱别外传而又没要她做什么（discretion/working.js）。
-//   - 排队按场合，没有定时器、没有防抖：这个场合没有在看的就马上看；在看的话排着，下一次把排着的一起看（最多 maxLinesPerCall 条）。
+//   - 按场合排队。普通多人场合从第一句起短等连发，急需即启动。已有在看的就排着，下一次把排着的一起看（最多 maxLinesPerCall 条）。
 //     全局最多 concurrency 个同时在看，一对一和对她说的先看。
 //   - 卡片：要看的几行 + 前面 contextLines 行（按条数，不按时间），围栏里是数据；说话人只写「他 / 你 / 其他人A…」，不写名字。
 //     一张卡片只看一个人（他）的话和她回他的话；卡片上有别人写的字（mixed）时输出只能收紧，asks 不算数。
@@ -68,6 +68,8 @@ function G(core) {
   st.glance.waiters ??= [];
   st.glance.backoff ??= new Map();
   st.glance.urgent ??= new Set();
+  st.glance.holds ??= new Map();
+  st.glance.claims ??= new Map();
   return st.glance;
 }
 function gcfg(core) { return dcfg(core).glance ?? {}; }
@@ -166,23 +168,32 @@ export function onPercepts(core, key, rows) {
     if (core.readOnly || core.store.closed || cfg.enabled === false || !core.ports.llm) return;
     const st = G(core);
     const at = core.now();
+    const eligibleRows = (rows ?? []).filter(p => p?.setting_key === key && eligible(core, p));
+    if (!eligibleRows.length) return;
     const add = [];
-    for (const p of rows ?? []) {
-      if (p?.setting_key !== key || !eligible(core, p)) continue;
-      add.push(p.id);
-      if (ADDRESSED.has(p.addressed) || oneOnOneRow(core, p)) st.hot.add(key);
-    }
-    const retry = Math.max(0, Math.floor(cfg.retries ?? 1));
-    const failed = core.store.all("SELECT percept_id AS id FROM glances WHERE setting_key = ? AND state = 'failed' AND attempts <= ? ORDER BY percept_id DESC LIMIT ?",
-      key, retry, Math.max(1, cfg.maxLinesPerCall ?? 12)).map((r) => r.id);
-    if (!add.length && !failed.length) return;
+    let hot = false, fresh = false;
     core.store.tx(() => {
-      for (const id of add) {
-        core.store.run("INSERT INTO glances(percept_id, setting_key, state, created_at) VALUES (?, ?, 'pending', ?) ON CONFLICT(percept_id) DO NOTHING", id, key, at);
+      for (const p of eligibleRows) {
+        if (st.live.has(p.id) || st.queue.get(key)?.has(p.id)) continue;
+        const inserted = core.store.run("INSERT INTO glances(percept_id, setting_key, state, created_at) VALUES (?, ?, 'pending', ?) ON CONFLICT(percept_id) DO NOTHING", p.id, key, at);
+        if (inserted.changes) fresh = true;
+        else if (!core.store.get("SELECT 1 AS ok FROM glances WHERE percept_id = ? AND setting_key = ? AND state = 'pending'", p.id, key)) continue;
+        add.push(p.id);
+        if (p.actor_self || ADDRESSED.has(p.addressed) || oneOnOneRow(core, p)) hot = true;
       }
-      for (const id of failed) core.store.run("UPDATE glances SET state = 'pending' WHERE percept_id = ? AND state = 'failed'", id);
+      // 只有新的合格感知才带上旧失败。重放、回填和无关的旁听不启动重试。
+      if (!fresh) return;
+      const retry = Math.max(0, Math.floor(cfg.retries ?? 1));
+      const failed = core.store.all("SELECT percept_id AS id FROM glances WHERE setting_key = ? AND state = 'failed' AND attempts <= ? ORDER BY percept_id DESC LIMIT ?",
+        key, retry, Math.max(1, cfg.maxLinesPerCall ?? 12));
+      for (const { id } of failed) {
+        core.store.run("UPDATE glances SET state = 'pending' WHERE percept_id = ? AND state = 'failed'", id);
+        add.push(id);
+      }
     });
-    enqueue(core, key, [...add, ...failed]);
+    if (!add.length) return;
+    if (hot) st.hot.add(key);
+    enqueue(core, key, add, !hot);
   } catch (e) {
     warn(core, 'glance.onPercepts', { error: errCode(e) });
     metric(core, 'glance.error');
@@ -205,8 +216,13 @@ export function ensureGlances(core, ids, opt = {}) {
                                    AND percept_id IN (${ids.map(() => '?').join(',')})`, ...ids);
     const by = new Map();
     const revive = [];
+    const immediate = new Set();
     for (const r of rows) {
-      if (st.live.has(r.id) || st.queue.get(r.k)?.has(r.id)) continue;
+      if (st.live.has(r.id)) continue;
+      if (st.queue.get(r.k)?.has(r.id)) {
+        if (opt.urgent && st.holds.has(r.k)) immediate.add(r.k);
+        continue;
+      }
       if (r.state === 'failed') {
         const n = (st.backoff.get(r.id) ?? 0) + 1;
         const need = 2 ** Math.min(Math.max(0, (r.attempts ?? 1) - 1), 5);
@@ -223,6 +239,7 @@ export function ensureGlances(core, ids, opt = {}) {
       metric(core, 'glance.retried', revive.length);
     }
     for (const [k, list] of by) { metric(core, 'glance.requeued', list.length); enqueue(core, k, list); }
+    for (const k of immediate) if (st.holds.has(k)) flushBatch(core, k);
   } catch (e) { warn(core, 'glance.ensure', { error: errCode(e) }); }
 }
 
@@ -254,8 +271,7 @@ export async function waitForGlances(core, ids, ms) {
   ensureGlances(core, ids, { urgent: true });
   const busy = () => ids.some((id) => st.live.has(id) || [...st.queue.values()].some((q) => q.has(id)));
   if (!busy()) return;
-  const p = new Promise((r) => { st.waiters.push({ busy, r }); });
-  await raceDeadline(p, ms);
+  await waitUntilReady(st, busy, ms);
 }
 
 /**
@@ -272,7 +288,9 @@ export async function awaitAddressee(core, id, ms, signal = null) {
     const row = core.store.get('SELECT state FROM glances WHERE percept_id = ?', id);
     if (row?.state !== 'pending') return 'none';
     const st = G(core);
+    if (signal?.aborted) return 'timeout';
     st.urgent.add(id);
+    st.claims.set(id, (st.claims.get(id) ?? 0) + 1);
     try {
       ensureGlances(core, [id], { urgent: true });   // 重启后留下的 pending：重新排上
       const busy = () => st.live.has(id) || [...st.queue.values()].some((q) => q.has(id));
@@ -281,13 +299,15 @@ export async function awaitAddressee(core, id, ms, signal = null) {
       const k = [...st.queue.entries()].find(([, q]) => q.has(id))?.[0];
       const at = k != null ? st.waiting.indexOf(k) : -1;
       if (at > 0) { st.waiting.splice(at, 1); st.waiting.unshift(k); }
-      const p = new Promise((r) => { st.waiters.push({ busy, r }); });
-      const aborted = signal ? new Promise((r) => { if (signal.aborted) r(); else signal.addEventListener('abort', () => r(), { once: true }); }) : null;
-      const got = await raceDeadline(aborted ? Promise.race([p, aborted]) : p, ms);
+      const got = await waitUntilReady(st, busy, ms, signal);
       const done = got.done && !busy();
       metric(core, done ? 'glance.recallWait.done' : 'glance.recallWait.timeout');
       return done ? 'done' : 'timeout';
-    } finally { st.urgent.delete(id); }
+    } finally {
+      const remaining = st.claims.get(id) - 1;
+      if (remaining > 0) st.claims.set(id, remaining);
+      else { st.urgent.delete(id); st.claims.delete(id); }
+    }
   } catch (e) {
     warn(core, 'glance.awaitAddressee', { error: errCode(e) });
     return 'none';
@@ -295,6 +315,21 @@ export async function awaitAddressee(core, id, ms, signal = null) {
 }
 
 /** 等着某几行的（waitForGlances）：那几行都不在看、也不在排了，就叫醒。 */
+async function waitUntilReady(st, busy, ms, signal) {
+  const waiter = { busy, r: null };
+  const ready = new Promise(r => { waiter.r = r; st.waiters.push(waiter); });
+  const abort = () => waiter.r();
+  try {
+    if (signal?.aborted) return { done: false };
+    signal?.addEventListener('abort', abort, { once: true });
+    return await raceDeadline(ready, ms);
+  } finally {
+    signal?.removeEventListener('abort', abort);
+    const i = st.waiters.indexOf(waiter);
+    if (i >= 0) st.waiters.splice(i, 1);
+  }
+}
+
 function wake(st) {
   if (!st.waiters?.length) return;
   const keep = [];
@@ -302,12 +337,37 @@ function wake(st) {
   st.waiters = keep;
 }
 
-function enqueue(core, key, ids) {
+function enqueue(core, key, ids, merge = false) {
   const st = G(core);
   if (!st.queue.has(key)) st.queue.set(key, new Set());
   const q = st.queue.get(key);
   for (const id of ids) if (!st.live.has(id)) q.add(id);
-  if (!q.size) return;
+  if (!q.size || st.inflight.has(key) || st.waiting.includes(key)) return;
+  const ms = Math.min(1000, Math.max(0, Math.floor(gcfg(core).groupMergeMs ?? DEFAULTS.discretion.glance.groupMergeMs)));
+  if (merge && ms > 0 && !st.hot.has(key) && q.size < (gcfg(core).maxLinesPerCall ?? 12)) {
+    // 固定上界，从第一条算。新消息不续时，也不提前占住并发槽位。
+    if (!st.holds.has(key)) {
+      const timer = setTimeout(() => {
+        if (st.holds.get(key) === timer) flushBatch(core, key);
+      }, ms);
+      st.holds.set(key, timer);
+    }
+    return;
+  }
+  flushBatch(core, key);
+}
+
+function flushBatch(core, key) {
+  const st = G(core);
+  clearTimeout(st.holds.get(key));
+  st.holds.delete(key);
+  if (core.store.closed || core.state.discretion.ctl?.signal.aborted || gcfg(core).enabled === false) {
+    st.queue.delete(key);
+    st.hot.delete(key);
+    wake(st);
+    if (!core.store.closed) next(core);
+    return;
+  }
   pump(core, key);
 }
 
@@ -332,7 +392,7 @@ function next(core) {
   const st = G(core);
   const conc = Math.max(1, Math.floor(gcfg(core).concurrency ?? 2));
   while (st.active < conc && st.waiting.length) {
-    // 回想正等着的那一句先看（D158）；再是一对一、对她说的（没有定时器：谁先完谁让位）
+    // 回想正等着的那一句先看（D158），再是一对一、对她说的。
     let i = st.urgent.size ? st.waiting.findIndex((k) => !st.inflight.has(k) && [...(st.queue.get(k) ?? [])].some((id) => st.urgent.has(id))) : -1;
     if (i < 0) i = st.waiting.findIndex((k) => hotKey(core, k) && !st.inflight.has(k));
     if (i < 0) i = st.waiting.findIndex((k) => !st.inflight.has(k));
@@ -379,6 +439,8 @@ export function whenIdle(core) {
 export function disposeGlance(core) {
   const st = core.state.discretion?.glance;
   if (!st) return;
+  for (const timer of st.holds?.values() ?? []) clearTimeout(timer);
+  st.holds?.clear();
   st.queue.clear();
   st.waiting.length = 0;
   for (const w of st.waiters ?? []) { try { w.r(); } catch { /* 忽略 */ } }
@@ -403,13 +465,17 @@ async function runCall(core, key) {
   const rows = new Map(core.store.all(`SELECT * FROM percepts WHERE id IN (${queued.map(() => '?').join(',')})`, ...queued).map((r) => [r.id, r]));
   const tellerOf = (p) => (p.actor_self ? previousOther(core, p)?.actor_entity_id ?? null : p.actor_entity_id ?? null);
   for (const id of queued) if (!rows.has(id)) q.delete(id);
-  const first = queued.find((id) => rows.has(id) && st.urgent.has(id)) ?? queued.find((id) => rows.has(id));
+  const first = queued.find((id) => rows.has(id) && st.urgent.has(id))
+    ?? queued.find((id) => ADDRESSED.has(rows.get(id)?.addressed))
+    ?? queued.find((id) => rows.has(id));
   if (first == null) return;
   const teller = tellerOf(rows.get(first));
   const max = Math.max(1, Math.floor(cfg.maxLinesPerCall ?? 12));
   const targets = queued.filter((id) => rows.has(id) && tellerOf(rows.get(id)) === teller).slice(0, max);
+  if (!targets.includes(first)) targets[targets.length - 1] = first;
   for (const id of targets) { q.delete(id); st.live.add(id); }
-  st.hot.delete(key);
+  if (![...q].some(id => ADDRESSED.has(rows.get(id)?.addressed))) st.hot.delete(key);
+  if (!q.size) st.queue.delete(key);
   try {
     await look(core, key, targets.map((id) => rows.get(id)), teller, me);
   } finally {

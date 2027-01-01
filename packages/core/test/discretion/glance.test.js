@@ -1,4 +1,4 @@
-// 第一眼（D106）：合格的话感知落库后排队看一眼；没有定时器（不在看就马上看，在看就排着、下一次一起看）；代码核对原话、改掉了哪一条、
+// 第一眼（D106）：合格的话感知落库后排队看一眼；一对一和明确称呼不防抖，普通多人场合短等连发；代码核对原话、改掉了哪一条、
 // 不带细节的说法；失败、预算不给 → failed，下一次合格的事件再试；重启后留下的 pending 轮到它被想起时重新排上；级联删除和原文到期。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -30,7 +30,7 @@ test('合格：一对一里的、对她说的、她刚回过的人说的、她�
   } finally { await w.close(); }
 });
 
-test('排队没有定时器：这个场合在看时排着，看完马上把排着的一起看；全局最多 concurrency 个同时在看', async () => {
+test('私聊和明确称呼不等合并：这个场合在看时排着，看完马上把排着的一起看；全局最多 concurrency 个同时在看', async () => {
   const gates = [];
   const calls = [];
   const llm = new FakeLLM({ fallback: { glance: async (req) => { const g = deferred(); gates.push(g); calls.push(readGlanceCard(req).targets.length); await g.promise; return glancer()(req); } } });

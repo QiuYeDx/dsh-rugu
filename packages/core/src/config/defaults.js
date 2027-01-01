@@ -514,6 +514,7 @@ export const DEFAULTS = deepFreeze({
     glance: {
       // D204 整个第一眼任务的时限，包含排队和一次可能的参数兼容重试。回想额外等待时间另由 recallWaitMs 控制。
       enabled: true, maxLinesPerCall: 12, contextLines: 6, timeoutMs: 12_000, concurrency: 2, retries: 1,
+      groupMergeMs: 450,                  // D212 普通群聊首句起算，最多 1 秒。私聊、明确称呼、回想正等的一句立即排。0 关闭。
       gistChars: 60, vagueChars: 30, quoteChars: 40, maxTokens: 600,
       lineChars: 160,                    // 卡片上每一行最多多少字
       replyScan: 8,                      // 「她回过他」：这一行之前看几条（条数），她回过这个人的话就算合格
