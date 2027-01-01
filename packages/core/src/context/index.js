@@ -238,15 +238,17 @@ export function abortPending(core, sessionId) {
 
 /**
  * 压缩（§10.5）：start → intake.sealBuffers（只记检查点；给场合键，D53，插件重启后还没重新绑定的会话也记得上）；
- * end → cycle + 1、清空已发名单、标 warm_pending、常驻区标脏。
+ * end → cycle + 1，只保留仍可见且曾确认的注入，标 warm_pending、常驻区标脏。
  * restart（主人主动重新开始）→ 清空工作记忆，只给常驻区，等下一次压缩再恢复暖启动（§17 Q6）。
  * end / restart 之后常驻区马上重新渲染并换上（压缩结束是允许换文本的时机，§10.4）。不抛错。
  * @param {import('../core-types.js').CoreContext} core
  * @param {string} sessionId
  * @param {'start'|'end'|'restart'} phase
+ * @param {{retainedNonces?: string[]}} [surface] 宿主已提交的上下文中仍然可见的记忆块。仅 end 采用，缺省清空已发名单。
  */
-export function compaction(core, sessionId, phase) {
+export function compaction(core, sessionId, phase, surface) {
   ledger.compaction(core, sessionId, phase, {
+    retainedNonces: surface?.retainedNonces,
     residentItemsOf: (key) => res.residentItemsOf(core, key),
     onResidentDirty: (key) => {
       res.markDirty(core, key);

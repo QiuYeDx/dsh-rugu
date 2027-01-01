@@ -630,7 +630,7 @@ function buildApi(core, { startup, files }) {
       injected: (inj) => { writable(core); return core.mods.context.recordInjection(core, inj); },
       confirm: (sessionId, nonce) => { if (!core.readOnly) core.mods.context.confirmInjection(core, sessionId, nonce); },
       abort: (sessionId) => { if (!core.readOnly) core.mods.context.abortPending(core, sessionId); },
-      compaction: (sessionId, phase) => { if (!core.readOnly) core.mods.context.compaction(core, sessionId, phase); },
+      compaction: (sessionId, phase, surface) => { if (!core.readOnly) core.mods.context.compaction(core, sessionId, phase, surface); },
       markTurnTaint: (sessionId, m) => { if (!core.readOnly) core.mods.context.markTurnTaint(core, sessionId, { ...m, at: m?.at ?? at() }); },
       step: (sessionId, s) => { if (!core.readOnly) core.mods.context.recordStep(core, sessionId, { ...s, at: s?.at ?? at() }); },
       get: (sessionId) => core.mods.context.sessionInfo(core, sessionId),

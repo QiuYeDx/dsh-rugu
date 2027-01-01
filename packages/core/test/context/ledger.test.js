@@ -441,3 +441,39 @@ test('D133：诊断看得到注入预算——每天超了几轮、因为预算�
   assert.ok(!JSON.stringify(h.injectBudget).includes('sess-aaaa-1111'), '会话 id 只给前几位');
   assert.deepEqual(ctx.recallHealth(core, { sessions: 0 }).injectBudget, [], '启动自检不用看各会话');
 }));
+
+test('部分压缩只沿用同会话同场合可见的已确认条目，不重复记账或扩大暗示权限', () => withWorld(async ({ core }) => {
+  const ctx=core.mods.context;
+  const bind=(sessionId,settingId)=>ctx.bindSession(core,{sessionId,settingId,adapterId:ADAPTER,confidence:'specific'});
+  bind('here',GROUP);bind('there',GROUP);
+  const put=(s,nonce,items,mode='live',sent=true)=>{
+    inject(core,s,nonce,gated(core,items),{mode});
+    if(sent)ctx.confirmInjection(core,s,nonce);
+  };
+  put('here','visible',[['a1'],['e2','aware_private','awarePrivate']]);
+  put('here','removed',[['a3']]);
+  put('here','queued',[['a4']],'live',false);
+  put('here','shadow',[['a5']],'shadow');
+  put('there','foreign',[['a3'],['a6']]);
+  const count=()=>core.store.get('SELECT COUNT(*) AS n FROM injections').n;
+  const sum=count();
+  const keep={retainedNonces:['foreign','shadow','queued','unknown',...Array.from({length:88},(_,i)=>'bad-'+i),'visible','visible']};
+  for(let i=1;i<=2;i++){
+    ctx.compaction(core,'here','start');ctx.compaction(core,'here','end',keep);
+    const after=loadSession(core,'here');
+    assert.equal(after.cycle,i);
+    assert.deepEqual(after.pending,[]);
+    assert.deepEqual([...sentTags(core,after)].sort(),['a1','e2~aware']);
+    assert.deepEqual(ctx.taintLedger(core,'here'),['a1']);
+    assert.equal(count(),sum);
+  }
+  ctx.compaction(core,'here','restart',keep);
+  assert.deepEqual(loadSession(core,'here').sent,[]);
+  ctx.compaction(core,'here','end',keep);
+  assert.deepEqual(loadSession(core,'here').sent,[]);
+  put('here','pre-bind',[['a8']]);
+  bind('here',DM);
+  ctx.compaction(core,'here','end',{retainedNonces:['pre-bind']});
+  assert.deepEqual(loadSession(core,'here').sent,[]);
+  assert.deepEqual(ctx.taintLedger(core,'here'),[]);
+}));

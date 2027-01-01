@@ -2,7 +2,7 @@
 //   - 「已发过」：注入块先记成待确认（pending），会话事件里看到 nonce 才算发过（confirmInjection），条目进本周期的已发名单；
 //     回合中止没发出去的丢掉（abortPending），下次照常可以发。
 //   - 污点账本 = 本周期已确认送达、带内容的注入条目 + 本周期常驻区放进过这个会话的条目（推出来，不另存）。
-//   - 压缩周期：compaction end / restart 时 cycle + 1，已发名单清空。
+//   - 压缩周期：end 时只沿用仍可见的已确认条目，restart 时清空。两者都开启新周期。
 //   - 预算：每会话每天的字数从注入日志算；滚动窗口按 recordStep 记下的上下文 token 算（§10.4）。
 import { bumpMetric, parseRef, expireInBatches } from '../store/index.js';
 import { ContractError, LAYERS, ITEM_VERDICTS, SPEAK_LEVELS, WORKING_UNITS, isOpaqueId } from '../contract/index.js';
@@ -204,11 +204,31 @@ export function abortPending(core, sessionId) {
 
 // ── 压缩周期 ──────────────────────────────────────────────────────────────
 
+// The host can point only at a retained injection. It cannot add arbitrary
+// memory ids, mark a pending packet delivered, promote a hint to full text,
+// resurrect a tag after restart or create a second billable injection.
+function retainedTags(core,s,values) {
+  if (!s.setting_key || !Array.isArray(values) || !values.length || !s.sent.length) return [];
+  const ids=[...new Set(values.filter(v=>typeof v==='string' && isOpaqueId(v)))];
+  const previous=new Set(s.sent), keep=new Set();
+  for(let i=0;i<ids.length;i+=64){
+    const batch=ids.slice(i,i+64);
+    const rows=core.store.all(`SELECT items_json FROM injections
+      WHERE session_id=? AND setting_key=? AND mode='live' AND seen=1
+      AND nonce IN (${batch.map(()=>'?').join(',')})`,s.session_id,s.setting_key,...batch);
+    for(const row of rows) for(const item of safeJson(row.items_json,[])) {
+      const tag=sentTag(item);
+      if(tag && previous.has(tag))keep.add(tag);
+    }
+  }
+  return [...keep];
+}
+
 /**
  * @param {(key: string) => string[]} residentItemsOf  当前冻结的常驻区条目（新周期一开始上下文里就有它）
  * @param {(key: string) => void} onResidentDirty      标脏并安排重新渲染
  */
-export function compaction(core, sessionId, phase, { residentItemsOf, onResidentDirty }) {
+export function compaction(core, sessionId, phase, { residentItemsOf, onResidentDirty, retainedNonces }) {
   quiet(core, 'compaction', () => {
     const s = loadSession(core, sessionId);
     if (!s) { bumpMetric(core.store, 'context.compaction.unknown'); return; }
@@ -216,9 +236,10 @@ export function compaction(core, sessionId, phase, { residentItemsOf, onResident
     if (phase !== 'end' && phase !== 'restart') { bumpMetric(core.store, 'context.compaction.badPhase'); return; }
     const at = core.now();
     const residentNow = s.setting_key ? residentItemsOf(s.setting_key) : [];
-    core.store.run(`UPDATE sessions SET cycle = cycle + 1, cycle_started_at = ?, sent_items_json = '[]', pending_json = '[]',
+    const retained = phase==='end' ? quiet(core,'retained',()=>retainedTags(core,s,retainedNonces)) : [];
+    core.store.run(`UPDATE sessions SET cycle = cycle + 1, cycle_started_at = ?, sent_items_json = ?, pending_json = '[]',
                     resident_items_json = ?, warm_pending = ?, restart_marker = ?, updated_at = ? WHERE session_id = ?`,
-    at, JSON.stringify(residentNow), phase === 'end' ? 1 : 0, phase === 'restart' ? at : null, at, sessionId);
+    at, JSON.stringify(retained??[]), JSON.stringify(residentNow), phase === 'end' ? 1 : 0, phase === 'restart' ? at : null, at, sessionId);
     if (s.setting_key) onResidentDirty(s.setting_key);
   });
 }
@@ -517,6 +538,9 @@ export function taintLedger(core, sessionId, { residentLive }) {
     sessionId, s.cycle)) {
     for (const it of safeJson(row.items_json, [])) if (CONTENT.has(it.verdict) && parseRef(it.id)) out.add(it.id);
   }
+  // Retained blocks may have been delivered in an older cycle. Preserve
+  // disclosure review for actual content only. id~aware is not a parseable ref.
+  for (const id of s.sent) if (parseRef(id)) out.add(id);
   if (s.setting_key && residentLive(s.setting_key)) for (const id of s.residentItems) if (parseRef(id)) out.add(id);
   return [...out];
 }

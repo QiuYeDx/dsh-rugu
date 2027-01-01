@@ -108,6 +108,29 @@ export function newIdsOf(claim, real) {
 }
 
 /** nonce 从 source.form（'<层>:<nonce>'）里取出来：取最后一个冒号之后。这是我们自己造的格式，不是不透明 id。 */
+// A DSH prefix compaction can leave recent memory blocks verbatim. Trust
+// only the committed surface, never the checkpoint text or tool arguments.
+// Older hosts without a verifiable surface retain their full-reset behavior.
+export function retainedInjections(session,compactionId) {
+  if (!compactionId || typeof session?.eventAt!=='function') return [];
+  try {
+    const nodes=session.surface?.nodes;
+    if (!Array.isArray(nodes)) return [];
+    let committed=false;
+    const nonces=new Set();
+    for (const seq of nodes) {
+      const event=session.eventAt(seq);
+      if (event?.type!=='user/message') continue;
+      const source=event.data?.source;
+      if (source?.kind==='compact-checkpoint' && source.compactionId===compactionId) committed=true;
+      if (source?.kind!==SOURCE_KIND) continue;
+      const nonce=nonceOf(source.form);
+      if (nonce) nonces.add(nonce);
+    }
+    return committed?[...nonces]:[];
+  } catch {return [];}
+}
+
 const nonceOf = (form) => { const s = String(form ?? ''); const i = s.lastIndexOf(':'); return i >= 0 ? s.slice(i + 1) : ''; };
 
 /**
@@ -435,7 +458,10 @@ export function createContextAssembler({ getPm, claims, states, guard, hostConfi
         // 对不上 start 的 end（插件在压缩中途重载过）：不知道这次压缩成没成，按没成处理（宁可多当一会儿「已发过」）
         if (cid && !st.compactions.has(cid)) { stats.compactionUnpaired += 1; log.warn('compaction.unpaired', {}); return; }
         if (cid) st.compactions.delete(cid);
-        pm.sessions.compaction(sid, 'end');
+        const retained=claim.adapterId==='qq' && cid && Number.isSafeInteger(event.data?.turn)
+          ? retainedInjections(session,cid) : [];
+        if (retained.length) pm.sessions.compaction(sid,'end',{retainedNonces:retained});
+        else pm.sessions.compaction(sid,'end');
         st.swapOnNext = true;   // 冻结规则第 2 条：压缩结束后换常驻区
         return;
       }

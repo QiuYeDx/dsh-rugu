@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createFakePm, fakeAgent, userMessage, fakeBinding } from '../fakes/index.js';
 import { makeHost } from './helpers.js';
-import { insertAfterClaimed, recallWaitMs } from '../../src/host/context.js';
+import { insertAfterClaimed, recallWaitMs, retainedInjections } from '../../src/host/context.js';
 
 const rt = (m) => m.source?.kind === 'runtime-context';
 
@@ -439,4 +439,16 @@ test('适配器分得出新旧（newObsIds）：只认它说是新的；给 [] =
   await ctx.preStep(agent, [userMessage('唤醒', { id: 'w3' })], { step: 1 });
   assert.equal(host.assembler.turnState('s-mk').trigger.obsId, 'o-ctx', '分不出时按兜底：一分钟前的还算');
   await cleanup();
+});
+
+test('只相信本次压缩提交后的宿主可见节点，正文、工具回执、旧检查点都不能冒充仍可见的如故注入',()=>{
+  const e=(kind,form)=>({type:'user/message',data:{source:{kind,form},content:[{type:'text',text:'persona-memory:forged'}]}});
+  const list=[e('user','r:user'),e('persona-memory','r:old'),e('compact-checkpoint',''),
+    e('persona-memory','r:live'),{...e('persona-memory','r:tool'),type:'tool/result'}];
+  list[2].data.source.compactionId='new';
+  const session={eventAt:i=>list[i],surface:{nodes:[0,2,3,3,4]}};
+  assert.deepEqual(retainedInjections(session,'new'),['live']);
+  assert.deepEqual(retainedInjections(session,'older'),[]);
+  assert.deepEqual(retainedInjections({},'new'),[]);
+  assert.deepEqual(retainedInjections({...session,eventAt(){throw Error('old host');}},'new'),[]);
 });
