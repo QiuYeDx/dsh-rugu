@@ -729,8 +729,12 @@ export function createQqBridgeAdapter(deps) {
       const at = Number.isFinite(t) && t > 0 ? (t < 1e12 ? t * 1000 : t) : now;
       const claimed = typeof n.userId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(n.userId) ? peerActor(n.userId)
         : typeof n.sender === 'string' && n.sender.trim() ? { claims: [{ kind: 'display-name', name: n.sender.trim().slice(0, 60), scope: settingId, observedAt: at }] } : undefined;
+      // D213：桥接分页和点选图片都带原始的一基序号。保持旧整页和无序号结果的
+      // 零基位置，仅在续读同一节点的后续片段时区分字符偏移。作者仍是未经核实的转述。
+      const position = Number.isSafeInteger(n.index) && n.index > 0 ? n.index - 1 : i;
+      const part = Number.isSafeInteger(n.textOffset) && n.textOffset > 0 ? `${position}:${n.textOffset}` : position;
       const o = {
-        id: opaqueFrom(salt, 'qq/fwd', key, String(fid ?? ''), i, textHash(text)),
+        id: opaqueFrom(salt, 'qq/fwd', key, String(fid ?? ''), part, textHash(text)),
         settingId, visibleTo: 'setting-audience', at, perceivedAt: Math.max(now, at),
         actor: { claims: [] }, kind: 'content', text: scrubAccounts(text, known),
         addressed: 'ambient', attention: 'attended', evidential: true, standing: 'material',

@@ -516,6 +516,29 @@ test('读消息工具的结果（来源 E）：本会话消息 attended；替主
   assert.deepEqual(b.fromToolResult({ tool: `${PREFIX}qq_get_unread_messages`, args: { key: w.K.g }, content: '查询失败：超时' }), []);
 });
 
+test('D213：分页和按图回看指向同一素材；不同页同文、同一条不同段不会串在一起', () => {
+  const w = world();
+  const read = (nodes) => okObs(w.adapter.binding.fromToolResult({
+    tool: `${PREFIX}qq_get_forward_msg`, args: { key: w.K.g, id: 'f1' },
+    content: [{ type: 'text', text: JSON.stringify({ messages: nodes }) }],
+  }));
+  const a = { sender: '甲', text: '重复的正文', index: 1 };
+  const b = { sender: '乙', text: '重复的正文', index: 2 };
+  const [first, second] = read([a, b]);
+  const [page] = read([b]);
+  assert.notEqual(page.id, first.id, '第二页不能误去重成第一页同文');
+  assert.equal(page.id, second.id, '同一节点分页和按图回看仍然认得');
+  assert.equal(read([{ text: a.text }])[0].id, first.id, '没有 index 的旧客户端沿用原 ID');
+  assert.equal(read([{ ...a, index: -1, textOffset: -5 }])[0].id, first.id);
+  const [part] = read([{ ...b, textOffset: 500 }]);
+  assert.notEqual(part.id, page.id);
+  assert.equal(part.id, read([{ ...b, textOffset: 500 }])[0].id);
+  assert.notEqual(part.id, read([{ ...b, textOffset: 2500 }])[0].id);
+  assert.equal(page.forwarded.authorVerified, false);
+  assert.equal(page.standing, 'material');
+  assert.equal(page.forwarded.claimedAuthor.claims[0].name, '乙');
+});
+
 test('D118：合并转发记得是谁发来的——主人转的带主人的证据、群友转的是那个群友（平台核实）、不知道的照旧是空的；嵌套的也算；原始 id 不出现', () => {
   const w = world();
   const T = w.timers.now();
