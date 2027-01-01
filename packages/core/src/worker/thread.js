@@ -1,5 +1,5 @@
 // worker 线程的入口（§8.7、§7.7 第 10 步，H1）。三种角色：
-//   - search：常驻；向量库的只读连接 + 内存索引（热温层 int8 + 二值、原文层二值），做稠密扫描；
+//   - search：常驻；向量库的只读连接 + 内存索引（热温层 int8 + 二值、原文层二值、预算内的冷层 int8），做稠密扫描；
 //   - db：常驻；主库和向量库的只读连接，做词法查询、词频统计、图扩散、取已存向量；
 //   - maint：临时；跑一个运维任务（副本上的完整性检查、FTS 小步合并、增量 vacuum）就退出。
 // 只读连接直接用 DatabaseSync({readOnly: true})（不经 store 的写者锁：同一进程里第二个写者锁会把主线程的锁当成过期锁删掉）。
@@ -27,6 +27,7 @@ if (role === 'maint') {
       vec: vecFile ? openRo(vecFile) : null,
       chunkRows: opts.chunkRows,
       loadBatch: opts.loadBatch,
+      coldCacheMiB: opts.coldCacheMiB,
     });
     parentPort.postMessage({ kind: 'ready', data: { role, readOnly: engine.readOnlyCheck() } });
   } catch (e) {

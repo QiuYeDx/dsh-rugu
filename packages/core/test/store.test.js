@@ -434,3 +434,31 @@ test('向量缓存库：版本或主库对不上就清空重建；清扫删掉�
     vec.close();
   } finally { main.close(); }
 }));
+
+test('D211：清扫按空间分别比较，同号向量独立失效，小批翻页和重复执行不漏项', withDir('vec-paging', async (dir) => {
+  const main = await openStore({ file: path.join(dir, 'm.db') });
+  const vec = openVectorStore({ file: path.join(dir, 'v.db'), mainDbId: mainDbIdOf(main) });
+  try {
+    const text = (id, status, space) => main.run(`INSERT INTO embed_texts(
+      id,owner_kind,owner_id,chunk_no,kind,layer,text,hash,priority,status,space_id,created_at,updated_at)
+      VALUES (?, 'assertion', ?, 0, 'text', 'memory', 'demo', ?, ?, ?, ?, 1, 1)`,
+    id, id, 'h' + id, id % 3, status, space);
+    const add = (space, id, hash = 'h' + id) => vec.run(`INSERT INTO vectors(
+      space_id,embed_text_id,owner_kind,owner_id,chunk_no,kind,layer,text_hash,q8,q8_scale,bin,created_at)
+      VALUES (?, ?, 'assertion', ?, 0, 'text', 'memory', ?, ?, 1, ?, 1)`, space, id, id, hash, new Uint8Array(4), new Uint8Array(1));
+    for (const id of [1, 2, 7, 18, 21, 41]) text(id, 'done', 'active');
+    text(71, 'done', 'other'); text(101, 'failed', 'active');
+    add('active', 1); add('other', 1, 'old');
+    add('active', 2, 'old'); add('other', 2);
+    add('active', 7); add('other', 7); add('other', 18);
+    add('active', 31); add('other', 31); add('active', 41);
+    const sweep = (batch) => sweepVectorCache(main, vec, { activeSpaceId: 'active', batch });
+    assert.deepEqual(sweep(2), { removed: 4, requeued: 3 });
+    assert.deepEqual(sweep(1), { removed: 0, requeued: 0 });
+    const survivors = vec.all('SELECT space_id, embed_text_id FROM vectors ORDER BY space_id, embed_text_id');
+    assert.deepEqual(survivors.map(r => [r.space_id, r.embed_text_id]),
+      [['active', 1], ['active', 7], ['active', 41], ['other', 2], ['other', 7], ['other', 18]]);
+    assert.deepEqual(main.all('SELECT id, status FROM embed_texts ORDER BY id').map(r => [r.id, r.status]),
+      [[1, 'done'], [2, 'pending'], [7, 'done'], [18, 'pending'], [21, 'pending'], [41, 'done'], [71, 'done'], [101, 'failed']]);
+  } finally { vec.close(); main.close(); }
+}));

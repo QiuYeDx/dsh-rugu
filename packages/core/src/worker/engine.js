@@ -66,14 +66,15 @@ export function rowRanges(sorted, maxRanges = 4) {
 
 export class Engine {
   /**
-   * @param {{main: DbHandle, vec: DbHandle|null, chunkRows?: number, loadBatch?: number}} opt
+   * @param {{main: DbHandle, vec: DbHandle|null, chunkRows?: number, loadBatch?: number, coldCacheMiB?: number}} opt
    */
-  constructor({ main, vec, chunkRows = 8192, loadBatch = 4000 }) {
+  constructor({ main, vec, chunkRows = 8192, loadBatch = 4000, coldCacheMiB = 64 }) {
     this.main = main;
     this.vec = vec;
     this.chunkRows = chunkRows;
     this.loadBatch = loadBatch;
-    /** @type {Map<string, {dim: number, memory: VectorLayer, raw: VectorLayer, cold: Map<number, {key: number, chunkNo: number}>, loadedAt: number}>} */
+    this.coldLimit = Number.isFinite(coldCacheMiB) ? Math.floor(Math.min(64, Math.max(0, coldCacheMiB)) * 1048576) : 0;
+    /** @type {Map<string, {dim: number, memory: VectorLayer, raw: VectorLayer, coldBytes: number, cold: Map<number, {key: number, chunkNo: number, q: Int8Array|null, scale: number}>, loadedAt: number}>} */
     this.spaces = new Map();
     this.graph = new GraphReader(main);
     this.docCounts = new Map();   // FTS 表 → {n, at}
@@ -94,7 +95,7 @@ export class Engine {
   }
 
   /**
-   * 从向量库冷加载一个空间（热温层 int8 + 二值、原文层二值；冷层只记 id）。可以重复调用（整体重建）。
+   * 从向量库冷加载一个空间（热温层 int8 + 二值、原文层二值、冷层编号和预算内的 int8）。可以重复调用（整体重建）。
    * ifMissing：已经加载过、维数也对得上就什么都不做（启动后 ensureSpace 再发一次 loadSpace 时不重复冷加载）。
    * @param {{spaceId: string, dim?: number, ifMissing?: boolean}} a
    */
@@ -108,10 +109,11 @@ export class Engine {
       dim: d,
       memory: new VectorLayer(d, { withQ8: true, chunkRows: this.chunkRows }),
       raw: new VectorLayer(d, { withQ8: false, chunkRows: this.chunkRows }),
-      cold: new Map(),
+      cold: new Map(), coldBytes: 0,
       loadedAt: wallNow(),
     };
     const cold = this.#coldOwners();
+    const limit = this.#spaceBudget(spaceId);
     let after = -1;
     let loaded = 0;
     for (;;) {
@@ -119,24 +121,46 @@ export class Engine {
                                  WHERE space_id = ? AND embed_text_id > ? ORDER BY embed_text_id LIMIT ?`, spaceId, after, this.loadBatch);
       if (!rows.length) break;
       after = rows.at(-1).id;
-      for (const r of rows) if (this.#place(sp, r, cold)) loaded++;
+      for (const r of rows) if (this.#place(sp, r, cold, limit)) loaded++;
     }
     this.spaces.set(spaceId, sp);
     return { loaded, memory: sp.memory.size, raw: sp.raw.size, cold: sp.cold.size };
   }
 
-  #place(sp, r, coldSet) {
+  // 装入空间时量化向量已经随索引行读入。不缓存原话、查找范围、召回结果或可见性判断。
+  #spaceBudget(spaceId) {
+    let available = this.coldLimit;
+    for (const [id, sp] of this.spaces) if (id !== spaceId) available -= sp.coldBytes;
+    return Math.max(0, available);
+  }
+
+  #dropCold(sp, id) {
+    const old = sp.cold.get(id);
+    if (!old) return false;
+    sp.coldBytes -= old.q?.byteLength ?? 0;
+    return sp.cold.delete(id);
+  }
+
+  #place(sp, r, coldSet, limit) {
     const kindIdx = KIND_INDEX[r.owner_kind];
     if (kindIdx === undefined) return false;
     const b = blobToU32(r.bin);
     const key = ownerKey(kindIdx, r.owner_id);
-    if (r.layer === 'raw') return sp.raw.upsert({ id: r.id, kindIdx, ownerId: r.owner_id, chunkNo: r.chunk_no, scale: r.q8_scale, b });
+    this.#dropCold(sp, r.id);
+    if (r.layer === 'raw') {
+      sp.memory.remove(r.id);
+      return sp.raw.upsert({ id: r.id, kindIdx, ownerId: r.owner_id, chunkNo: r.chunk_no, scale: r.q8_scale, b });
+    }
+    sp.raw.remove(r.id);
     if (coldSet.has(key)) {
       sp.memory.remove(r.id);
-      sp.cold.set(r.id, { key, chunkNo: r.chunk_no });
+      // 拷贝精确长度，避免视图留住整个批次或调用方复用底层缓冲。
+      const bytes = blobToI8(r.q8);
+      const q = bytes?.length === sp.dim && sp.coldBytes + sp.dim <= limit ? bytes.slice() : null;
+      sp.coldBytes += q?.byteLength ?? 0;
+      sp.cold.set(r.id, { key, chunkNo: r.chunk_no, q, scale: r.q8_scale });
       return true;
     }
-    sp.cold.delete(r.id);
     return sp.memory.upsert({ id: r.id, kindIdx, ownerId: r.owner_id, chunkNo: r.chunk_no, scale: r.q8_scale, b, q: blobToI8(r.q8) });
   }
 
@@ -156,10 +180,9 @@ export class Engine {
   add({ spaceId, rows }) {
     const sp = this.spaces.get(spaceId);
     if (!sp) return { added: 0 };
-    let cold = null;
+    const cold = new Set();
     const memRows = rows.filter((r) => r.layer === 'memory');
     if (memRows.length) {
-      cold = new Set();
       for (const r of memRows) {
         try {
           const t = this.main.get('SELECT tier FROM activation WHERE owner_kind = ? AND owner_id = ?', r.owner_kind, r.owner_id);
@@ -168,7 +191,8 @@ export class Engine {
       }
     }
     let added = 0;
-    for (const r of rows) if (this.#place(sp, r, cold ?? new Set())) added++;
+    const limit = this.#spaceBudget(spaceId);
+    for (const r of rows) if (this.#place(sp, r, cold, limit)) added++;
     return { added };
   }
 
@@ -176,7 +200,7 @@ export class Engine {
   remove({ ids }) {
     let n = 0;
     for (const sp of this.spaces.values()) {
-      for (const id of ids) { if (sp.memory.remove(id) || sp.raw.remove(id) || sp.cold.delete(id)) n++; }
+      for (const id of ids) { if (sp.memory.remove(id) || sp.raw.remove(id) || this.#dropCold(sp, id)) n++; }
     }
     return { removed: n };
   }
@@ -188,7 +212,7 @@ export class Engine {
     let n = 0;
     for (const sp of this.spaces.values()) {
       n += sp.memory.removeOwners(keys) + sp.raw.removeOwners(keys);
-      for (const [id, c] of sp.cold) if (keys.has(c.key)) { sp.cold.delete(id); n++; }
+      for (const [id, c] of sp.cold) if (keys.has(c.key)) { this.#dropCold(sp, id); n++; }
     }
     return { removed: n };
   }
@@ -215,12 +239,15 @@ export class Engine {
   /**
    * 稠密扫描（§8.7）：每层二值粗排前 coarseTopK → int8 精排；每条记忆取各查询向量、各块里的最高分。
    * 【D153】only（记忆引用的数组）：只在这些记忆里比；条数 ≤ exactMax 时不走二值粗排，逐条用存的 int8 精确比
-   * （记忆层常驻内存的 int8、原文层从磁盘取的 int8、冷层同样从磁盘取），多了照常粗排但只在 only 里。没给 only 和原来一样。
+   * （记忆层常驻内存的 int8、原文层从磁盘取的 int8、冷层优先用预存副本，其余仍从磁盘取），多了照常粗排但只在 only 里。没给 only 和原来一样。
    * @param {{spaceId: string, vectors: Float32Array[], layers: string[], topK: {memory?: number, raw?: number}, includeCold?: boolean,
-   *          exclude?: string[], coarseTopK?: number, only?: string[], exactMax?: number, deadlineAt: number}} a
+   *          exclude?: string[], coarseTopK?: number, only?: string[], exactMax?: number, deadlineAt: number, stop?: Int32Array}} a
    * @param {(partial: {layer: string, hits: object[]}) => void} [onPartial]
    */
   dense(a, onPartial) {
+    const cancelled = () => !!a.stop && Atomics.load(a.stop, 0) !== 0;
+    const expired = () => cancelled() || wallNow() > a.deadlineAt;
+    if (expired()) return { hits: [], timedOut: true, scanned: 0 };
     let sp = this.spaces.get(a.spaceId);
     if (!sp && this.vec) { this.loadSpace({ spaceId: a.spaceId }); sp = this.spaces.get(a.spaceId); }
     if (!sp) return { hits: [], timedOut: false, scanned: 0 };
@@ -243,14 +270,15 @@ export class Engine {
     let scanned = 0;
     for (const layer of a.layers ?? ['memory', 'raw']) {
       if (layer !== 'memory' && layer !== 'raw') continue;
-      if (wallNow() > a.deadlineAt) { timedOut = true; break; }
+      if (expired()) { timedOut = true; break; }
       const topK = Math.max(0, a.topK?.[layer] ?? (layer === 'memory' ? DEFAULTS.recall.dense.memoryTopK : DEFAULTS.recall.dense.rawTopK));
       if (!topK) continue;
       const L = sp[layer];
       const c = exact
-        ? L.select(only, exclude.size ? exclude : null, a.deadlineAt)
-        : L.coarse(queries.map((x) => x.b), k, exclude.size ? exclude : null, a.deadlineAt, only);
+        ? L.select(only, exclude.size ? exclude : null, a.deadlineAt, cancelled)
+        : L.coarse(queries.map((x) => x.b), k, exclude.size ? exclude : null, a.deadlineAt, only, cancelled);
       scanned += c.scanned;
+      if (cancelled()) return { hits, scanned, timedOut: true };
       if (c.timedOut) timedOut = true;
       const best = new Map();   // ownerKey → {score, chunkNo}
       const offer = (key, score, chunkNo) => {
@@ -263,7 +291,7 @@ export class Engine {
           offer(ownerKey(m.kindIdx, m.ownerId), L.scoreQ8(slot, queries), m.chunkNo);
         }
         if (a.includeCold && sp.cold.size && !timedOut) {
-          const r = this.#scanCold(a.spaceId, sp, queries, exclude, a.deadlineAt, offer, only);
+          const r = this.#scanCold(a.spaceId, sp, queries, exclude, expired, offer, only);
           scanned += r.scanned;
           if (r.timedOut) timedOut = true;
         }
@@ -272,6 +300,7 @@ export class Engine {
         const metas = new Map(c.slots.map((s) => { const m = L.meta(s); return [m.id, m]; }));
         const ids = [...metas.keys()];
         for (let i = 0; i < ids.length; i += 400) {
+          if (expired()) { timedOut = true; break; }
           const part = ids.slice(i, i + 400);
           const rows = this.vec.all(`SELECT embed_text_id AS id, q8, q8_scale FROM vectors WHERE space_id = ? AND embed_text_id IN (${part.map(() => '?').join(',')})`, a.spaceId, ...part);
           for (const r of rows) {
@@ -293,27 +322,46 @@ export class Engine {
     return { hits, timedOut, scanned };
   }
 
-  /** 冷层从磁盘扫（只在有意回想时）：直接 int8 精排。 */
-  #scanCold(spaceId, sp, queries, exclude, deadlineAt, offer, only = null) {
-    const ids = only ? [...sp.cold].filter(([, c]) => only.has(c.key)).map(([id]) => id) : [...sp.cold.keys()];
+  /** 冷层仍按原范围逐块精确比较。缓存不足只回读缺的行，绝不丢掉较早的记忆。 */
+  #scanCold(spaceId, sp, queries, exclude, expired, offer, only) {
     let scanned = 0;
-    for (let i = 0; i < ids.length; i += 500) {
-      if (wallNow() > deadlineAt) return { scanned, timedOut: true };
-      const part = ids.slice(i, i + 500);
-      const rows = this.vec.all(`SELECT embed_text_id AS id, owner_kind, owner_id, chunk_no, q8, q8_scale FROM vectors
-                                 WHERE space_id = ? AND embed_text_id IN (${part.map(() => '?').join(',')})`, spaceId, ...part);
-      for (const r of rows) {
-        const kindIdx = KIND_INDEX[r.owner_kind];
-        if (kindIdx === undefined) continue;
-        const key = ownerKey(kindIdx, r.owner_id);
-        if (exclude.has(key)) continue;
-        const q8 = blobToI8(r.q8);
+    const ids = [];
+    const flush = () => {
+      const missing = ids.filter((id) => !sp.cold.get(id).q);
+      let disk;
+      if (missing.length) {
+        const rows = this.vec.all(`SELECT embed_text_id AS id, q8, q8_scale FROM vectors
+          WHERE space_id = ? AND embed_text_id IN (${missing.map(() => '?').join(',')}) ORDER BY embed_text_id`, spaceId, ...missing);
+        disk = new Map(rows.map((r) => [r.id, r]));
+      }
+      // 一批内保持和库里相同的编号顺序，避免同分时命中的分块随缓存容量变化。
+      ids.sort((a, b) => a - b);
+      for (const id of ids) {
+        const item = sp.cold.get(id);
+        const row = item.q ? null : disk?.get(id);
+        const q8 = item.q ?? blobToI8(row?.q8);
         if (q8?.length !== sp.dim) continue;
+        const scale = item.q ? item.scale : row.q8_scale;
         scanned++;
         let s = -Infinity;
-        for (const q of queries) { const v = dotQ8(q8, 0, q.q, sp.dim) * r.q8_scale * q.s; if (v > s) s = v; }
-        offer(key, s, r.chunk_no);
+        for (const q of queries) { const v = dotQ8(q8, 0, q.q, sp.dim) * scale * q.s; if (v > s) s = v; }
+        offer(item.key, s, item.chunkNo);
       }
+      ids.length = 0;
+    };
+    let visited = 0;
+    for (const [id, item] of sp.cold) {
+      if ((visited++ & 511) === 0 && expired()) return { scanned, timedOut: true };
+      if (exclude.has(item.key) || (only && !only.has(item.key))) continue;
+      ids.push(id);
+      if (ids.length === 500) {
+        if (expired()) return { scanned, timedOut: true };
+        flush();
+      }
+    }
+    if (ids.length) {
+      if (expired()) return { scanned, timedOut: true };
+      flush();
     }
     return { scanned, timedOut: false };
   }

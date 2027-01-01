@@ -117,7 +117,7 @@ test('指回去的那一行（D146，pointBack 层）不改早先给过的结论
   } finally { await W.cleanup(); }
 });
 
-test('说得多细看讲到了多少（§5.6、S14）：换个代词把整件事讲了一遍 = 讲全了（扩充已知圈）；只沾到人名、讲了一点点 = 说了个大概', async () => {
+test('说得多细看讲到了多少（§5.6、S14）：换个代词把整件事讲了一遍 = 讲全了（扩充已知圈）；仅提名字不记，部分实质内容才记大概', async () => {
   const { W, owner, ming, hong, group, fact } = await scene('t-coverage');
   try {
     W.session('s-g', group.key, { ledger: [W.ref(fact)] });
@@ -126,13 +126,16 @@ test('说得多细看讲到了多少（§5.6、S14）：换个代词把整件事
     W.D.onSelfUtterance(W.core, W.core.store.get('SELECT * FROM percepts WHERE id = ?', p1));
     assert.equal(W.core.store.get('SELECT level FROM told_log WHERE utterance_percept_id = ?', p1)?.level, 'full', '换了代词的复述也是讲全了');
     assert.ok(W.D.knownCircle(W.core, fact, W.now()).entities.has(ming), '讲全了：阿明现在知道了（told_by_her）');
-    // 另一条更长的记忆：只提到主人和一点点（对得上，但细节没讲）
+    // 另一条更长的记忆：称呼与感叹不能证明她讲过面试的事
     const long = W.assertion({ text: '主人在找新工作，下周三去一家做游戏的公司面试，公司在杭州，他挺紧张的', subjects: [owner], sources: [{ speaker: owner }] });
     W.D.writeNorm(W.core, long, { sensitivity: 0.3 });
     W.session('s-g2', group.key, { ledger: [W.ref(long)] });
     const p2 = W.percept({ settingKey: group.key, actor: W.me, text: '主人最近挺忙的', presence: [W.me, hong], completeness: 'recent-speakers', sessionId: 's-g2' });
     W.D.onSelfUtterance(W.core, W.core.store.get('SELECT * FROM percepts WHERE id = ?', p2));
-    assert.equal(W.core.store.get('SELECT level FROM told_log WHERE owner_id = ? AND utterance_percept_id = ?', long.id, p2)?.level, 'vague', '只沾到一点：说了个大概');
+    assert.equal(W.core.store.get('SELECT level FROM told_log WHERE owner_id = ? AND utterance_percept_id = ?', long.id, p2), undefined);
+    const p3 = W.percept({ settingKey: group.key, actor: W.me, text: '主人在找新工作，下周三去一家公司面试', presence: [W.me, hong], completeness: 'recent-speakers', sessionId: 's-g2' });
+    W.D.onSelfUtterance(W.core, W.core.store.get('SELECT * FROM percepts WHERE id = ?', p3));
+    assert.equal(W.core.store.get('SELECT level FROM told_log WHERE owner_id = ? AND utterance_percept_id = ?', long.id, p3)?.level, 'vague');
     assert.equal(W.D.knownCircle(W.core, long, W.now()).entities.has(hong), false, '说了个大概不扩充已知圈（D64）');
   } finally { await W.cleanup(); }
 });

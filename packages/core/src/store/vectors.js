@@ -83,19 +83,23 @@ export const mainDbIdOf = (main) => getMeta(main, 'db_id');
 export function sweepVectorCache(main, vec, { batch = 2000, activeSpaceId = null } = {}) {
   let removed = 0;
   let requeued = 0;
-  let after = -1;
-  for (;;) {
-    const rows = vec.all('SELECT DISTINCT embed_text_id AS id FROM vectors WHERE embed_text_id > ? ORDER BY embed_text_id LIMIT ?', after, batch);
-    if (!rows.length) break;
-    after = rows.at(-1).id;
-    const ids = rows.map((r) => r.id);
-    const live = new Map(main.all(`SELECT id, hash FROM embed_texts WHERE id IN (${ids.map(() => '?').join(',')})`, ...ids)
-      .map((r) => [r.id, r.hash]));
-    const stale = vec.all(`SELECT space_id, embed_text_id, text_hash FROM vectors WHERE embed_text_id IN (${ids.map(() => '?').join(',')})`, ...ids)
-      .filter((v) => live.get(v.embed_text_id) !== v.text_hash);
-    if (stale.length) {
+  // D211：按复合主键逐空间翻页。只按文本编号分组后再批量取摘要，
+  // 在较大的向量库上可能每批都遍历所有空间，且会反复读取大字段所在的页。
+  for (const { space_id: space } of vec.all('SELECT DISTINCT space_id FROM vectors')) {
+    let after = -1;
+    for (;;) {
+      const rows = vec.all(`SELECT embed_text_id AS id, text_hash FROM vectors
+                             WHERE space_id = ? AND embed_text_id > ? ORDER BY embed_text_id LIMIT ?`,
+      space, after, batch);
+      if (!rows.length) break;
+      after = rows.at(-1).id;
+      const ids = rows.map((r) => r.id);
+      const live = new Map(main.all(`SELECT id, hash FROM embed_texts WHERE id IN (${ids.map(() => '?').join(',')})`, ...ids)
+        .map((r) => [r.id, r.hash]));
+      const stale = rows.filter((r) => live.get(r.id) !== r.text_hash);
+      if (!stale.length) continue;
       vec.tx((db) => {
-        for (const v of stale) db.run('DELETE FROM vectors WHERE space_id = ? AND embed_text_id = ?', v.space_id, v.embed_text_id);
+        for (const r of stale) db.run('DELETE FROM vectors WHERE space_id = ? AND embed_text_id = ?', space, r.id);
       });
       removed += stale.length;
     }
@@ -103,7 +107,8 @@ export function sweepVectorCache(main, vec, { batch = 2000, activeSpaceId = null
   if (activeSpaceId) {
     let from = -1;
     for (;;) {
-      const done = main.all("SELECT id FROM embed_texts WHERE status = 'done' AND space_id = ? AND id > ? ORDER BY id LIMIT ?", activeSpaceId, from, batch);
+      // 这里沿整数主键从上一批末尾往后读。队列索引按优先级分段，不能直接给出编号顺序。
+      const done = main.all("SELECT id FROM embed_texts NOT INDEXED WHERE status = 'done' AND space_id = ? AND id > ? ORDER BY id LIMIT ?", activeSpaceId, from, batch);
       if (!done.length) break;
       from = done.at(-1).id;
       const ids = done.map((r) => r.id);

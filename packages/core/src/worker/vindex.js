@@ -100,16 +100,17 @@ export class VectorLayer {
    * @param {Set<number>|null} exclude ownerKey
    * @param {number} deadlineAt 墙钟毫秒（performance.timeOrigin + now）
    * @param {Set<number>|null} [include] 【D153】只看这些记忆（ownerKey）；不给 = 全部
+   * @param {() => boolean} [cancelled] 只检查当前请求的取消位
    * @returns {{slots: number[], timedOut: boolean, scanned: number}}
    */
-  coarse(qbins, k, exclude, deadlineAt, include = null) {
+  coarse(qbins, k, exclude, deadlineAt, include = null, cancelled = undefined) {
     const all = this.size <= k * 2;
     const heaps = all ? null : qbins.map(() => new MaxHeap(k));
     const slots = [];
     let timedOut = false;
     let scanned = 0;
     for (let slot = 0; slot < this.used; slot++) {
-      if ((slot & 4095) === 4095 && wallNow() > deadlineAt) { timedOut = true; break; }
+      if ((slot & 4095) === 4095 && (wallNow() > deadlineAt || cancelled?.())) { timedOut = true; break; }
       const c = this.#chunk(slot);
       const i = slot % this.C;
       if (!c.alive[i]) continue;
@@ -132,13 +133,14 @@ export class VectorLayer {
    * @param {Set<number>} include
    * @param {Set<number>|null} exclude
    * @param {number} deadlineAt
+   * @param {() => boolean} [cancelled] 只检查当前请求的取消位
    * @returns {{slots: number[], timedOut: boolean, scanned: number}}
    */
-  select(include, exclude, deadlineAt) {
+  select(include, exclude, deadlineAt, cancelled = undefined) {
     const slots = [];
     let timedOut = false;
     for (let slot = 0; slot < this.used; slot++) {
-      if ((slot & 4095) === 4095 && wallNow() > deadlineAt) { timedOut = true; break; }
+      if ((slot & 4095) === 4095 && (wallNow() > deadlineAt || cancelled?.())) { timedOut = true; break; }
       const c = this.#chunk(slot);
       const i = slot % this.C;
       if (!c.alive[i]) continue;

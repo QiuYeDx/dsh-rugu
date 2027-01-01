@@ -691,6 +691,7 @@ export const DEFAULTS = deepFreeze({
     countTtlMs: MIN,                     // FTS 行数缓存
     chunkRows: 8192,                     // 内存索引按块分配
     loadBatch: 4000,                     // 冷加载每批
+    coldCacheMiB: 64,                    // D209：同一检索引擎所有空间共用的冷层 int8 预算，0 只读磁盘
     maintTimeoutMs: 10 * MIN,
     ftsMerge: { pages: 200, segments: 8 },   // §7.7 第 10 步 merge=200,8
     vacuumPages: 1000,                   // incremental_vacuum 没给页数时

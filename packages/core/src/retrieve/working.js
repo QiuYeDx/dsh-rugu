@@ -336,7 +336,7 @@ export function recentPartners(core, q, opt = {}) {
   const rows = [...toHer, ...replied].filter((r) => Number.isSafeInteger(r.e) && r.e !== me).sort((x, y) => y.id - x.id);
   // 以前亲自在这里说过话（走 percepts_actor 索引，只问有没有）
   const spokeHere = (id) => !!safe(core, 'partnersHere', () => core.store.get(
-    `SELECT 1 AS x FROM percepts WHERE actor_entity_id = ? AND setting_key = ? AND actor_self = 0 AND kind IN (${kinds}) LIMIT 1`, id, here, ...TRIGGER_KINDS), null);
+    `SELECT 1 AS x FROM percepts INDEXED BY percepts_actor WHERE actor_entity_id = ? AND setting_key = ? AND actor_self = 0 AND kind IN (${kinds}) LIMIT 1`, id, here, ...TRIGGER_KINDS), null);
   const out = [];
   const seen = new Set();
   for (const r of rows) {
@@ -696,7 +696,7 @@ function isHere(core, id, here) {
 function lastHere(core, here, people, focusId) {
   const ph = people.map(() => '?').join(',');
   const before = Number.isSafeInteger(focusId) ? focusId : Number.MAX_SAFE_INTEGER;
-  const r = safe(core, 'workingLastHere', () => core.store.get(`SELECT MAX(at) AS at FROM percepts WHERE setting_key = ? AND actor_entity_id IN (${ph})
+  const r = safe(core, 'workingLastHere', () => core.store.get(`SELECT MAX(at) AS at FROM percepts INDEXED BY percepts_actor WHERE setting_key = ? AND actor_entity_id IN (${ph})
       AND id < ? AND kind IN ('utterance','action')`, here, ...people, before), null);
   return Number.isFinite(r?.at) ? r.at : null;
 }

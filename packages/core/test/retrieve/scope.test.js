@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { workerCore, addText, drainQueue, insertRow } from '../worker/_helpers.js';
 import { ftsInsert, ensurePerceptShard } from '../../src/store/index.js';
 import { rowRanges } from '../../src/worker/engine.js';
+import { inWindow } from '../../src/retrieve/pipeline.js';
 
 const H = 3_600_000;
 const DAY = 24 * H;
@@ -294,4 +295,54 @@ test('only：worker 线程和主线程本地引擎结果一致', async () => {
     for (let i = 0; i < thDense.hits.length; i++) assert.ok(Math.abs(thDense.hits[i].score - localDense.hits[i].score) < 1e-9);
     assert.deepEqual(await W(core).lexicalSearch(core, lq, { deadlineMs: 2000 }), localLex);
   } finally { await W(core).stop(core); await cleanup(); }
+});
+
+test('D210：同一事实有很多来源时，按来源顺序取第一条合适场合，保留无场合和仅导入记录', async () => {
+  const { core, cleanup } = await workerCore({ name: 'scope-first-source' });
+  try {
+    const { D, day } = seed(core);
+    const db = core.store;
+    const insert = (id, key, p = null) => insertRow(db, 'sources', {
+      owner_kind: 'assertion', owner_id: id, percept_id: p, perceived_in: key, mode: 'imported', at: D
+    });
+    db.tx(() => {
+      db.run("DELETE FROM sources WHERE owner_kind = 'assertion' AND owner_id IN (1,2,9)");
+      insert(1, null); insert(1, 'k-import');
+      insert(1, 'wrong', 12);
+      insert(1, 'k-one');
+      insert(2, null);
+      for (let i = 0; i < 500; ++i) insert(9, 'k-extra');
+      insert(9, 'k-one');
+    });
+    const settings = (...keys) => {
+      const s = R(core).scopeOf(core, { timeWindows: [day], settingKeys: keys });
+      assert.ok(!s.failed);
+      return new Map(s.rows.map(r => [r.ref, r.settingKey]));
+    };
+    const all = settings();
+    assert.equal(all.get('a1'), 'k-import');
+    assert.equal(all.get('a2'), null);
+    assert.equal(all.get('a9'), 'k-extra');
+    const selected = settings('k-one', 'k-two');
+    assert.equal(selected.get('a1'), 'k-two', '来源顺序优先于传入顺序，真实感知优先于 perceived_in');
+    assert.equal(selected.has('a2'), false);
+    assert.equal(selected.get('a9'), 'k-one');
+    assert.equal(settings('wrong').has('a1'), false);
+  } finally { await cleanup(); }
+});
+
+test('D210：只排除两个端点都在当前对话的原文窗口，兼容早期重叠窗口的逆序编号', async () => {
+  const { core, cleanup } = await workerCore({ name: 'scope-window-bounds' });
+  try {
+    seed(core);
+    const rows = (...ids) => inWindow(core, {
+      settingKey: 'k-one', window: ids.map(perceptId => ({ perceptId }))
+    });
+    assert.ok(rows(14, 15, 16, 17).has('w7'));
+    assert.ok(!rows(14, 15, 16).has('w7'));
+    assert.ok(!rows(15, 16, 17).has('w7'));
+    assert.ok(rows(14, 15, 16).has('w8'));
+    assert.ok(rows(13).has('w3'));
+    assert.ok(!rows(10, 11, 12).has('w2'));
+  } finally { await cleanup(); }
 });

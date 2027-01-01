@@ -122,7 +122,7 @@ test('二值粗排 → int8 精排的召回率：对 f32 精确扫描的 recall@
   } finally { await cleanup(); }
 });
 
-test('冷层不进内存：不自主回想找不到，有意回想（includeCold）从磁盘扫到', async () => {
+test('低频条目只参与指定 includeCold 的回想，驻留与否不改变范围', async () => {
   const { core, cleanup } = await workerCore({ name: 'worker-cold' });
   try {
     addText(core, 'assertion', 1, '主人提过他的生日在三月十二号');

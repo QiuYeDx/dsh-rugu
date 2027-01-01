@@ -200,8 +200,10 @@ export function inWindow(core, cues) {
   for (const id of ids) out.add(`p${id}`);
   const lo = Math.min(...ids);
   const hi = Math.max(...ids);
+  // 只排除两个端点都在眼前的窗口。末条给出双边界，避免扫描本场合此前所有窗口。
+  // 旧库的重叠窗口可能首尾编号逆序，首条也需要同时检查上下界。
   for (const r of safe(core, 'windowRaw', () => core.store.all(
-    'SELECT id FROM raw_windows WHERE setting_key = ? AND first_percept >= ? AND last_percept <= ?', cues.settingKey, lo, hi), []) ?? []) {
+    'SELECT id FROM raw_windows WHERE setting_key = ? AND last_percept BETWEEN ? AND ? AND first_percept BETWEEN ? AND ?', cues.settingKey, lo, hi, lo, hi), []) ?? []) {
     out.add(`w${r.id}`);
   }
   return out;

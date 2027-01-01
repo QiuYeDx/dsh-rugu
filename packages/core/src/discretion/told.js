@@ -4,7 +4,8 @@ import { parseRef, refOf, enqueueJob, completeJob } from '../store/index.js';
 import { dcfg, clip, parseJson, hkey, metric, warn, errCode, soft, softAsync, raceDeadline, newToken, TURN_TAINT_MARK, HOUR } from './util.js';
 import { matchTexts, memoryFacts, selfId, settingInfo, descriptorTraits, rightsEquivalents } from './facts.js';
 import { circleOf, presenceMembers, audienceOf, audiencePeople, recordKnowledge, firstSeen } from './knowledge.js';
-import { features, addMentions, overlapScore, coverage, idfFor, sentenceVector, storedVectors, cosine } from './match.js';
+import { coverage, idfFor, sentenceVector, storedVectors, cosine } from './match.js';
+import { retellingFeatures, retellingScore, vectorEvidence, contentOverlap } from './retelling.js';
 import { expireMemoryCache } from './norms.js';
 
 const LOG_KINDS = ['aware_private', 'omit', 'pending', 'reconsider', 'hold', 'unappraised'];
@@ -139,10 +140,13 @@ export function writeTold(core, p, matched) {
   core.store.tx((db) => {
     const memo = new Map();
     const listeners = listenersOf(core, p, memo);
+    const subjects = new Set();
     for (const { mref, level, byContent } of matched) {
       if (db.get('SELECT id FROM told_log WHERE owner_kind = ? AND owner_id = ? AND utterance_percept_id = ?', mref.kind, mref.id, p.id)) continue;
       const before = circleOf(core, mref, new Map());
-      const heard = earlierListeners(core, mref, p, memo);
+      // D208：只有圈外听众才需要查最近 50 次讲给过谁。仍按原来的听众和时间重算。
+      const unknown = before.settings.has(p.setting_key) ? [] : listeners.filter((id) => !before.entities.has(id));
+      const heard = unknown.length ? earlierListeners(core, mref, p, memo) : null;
       db.run('INSERT INTO told_log(owner_kind, owner_id, at, setting_key, presence_set_id, utterance_percept_id, level) VALUES (?, ?, ?, ?, ?, ?, ?)',
         mref.kind, mref.id, p.at, p.setting_key, p.presence_set_id ?? null, p.id, level === 'vague' ? 'vague' : 'full');
       n += 1;
@@ -154,14 +158,15 @@ export function writeTold(core, p, matched) {
         if (entries.length) recordKnowledge(core, mref, entries);
       }
       // 讲给新听众：每个听众一次（对同一批人复述不算又遇到一次，§6.4）。以前听她讲过的（哪怕只是个大概）不算新听众
-      const fresh = before.settings.has(p.setting_key) ? [] : listeners.filter((x) => !before.entities.has(x) && !heard.has(x));
+      const fresh = heard ? unknown.filter((x) => !heard.has(x)) : [];
       for (const who of fresh) {
         soft(core, 'dynamics.addTrace', () => core.mods.dynamics.addTrace(core, mref, {
           t: p.at, w: cfg.activation.events.retellNewAudience, sourceKey: hkey(core, 'retell', mref.kind, mref.id, who), reason: 'retell',
         }), null);
       }
       expireMemoryCache(core, mref);
-      expireSubjectCache(core, mref, p.setting_key, memo);
+      // 每项仍只取前十个主体。同一事务、同一受众下的失效操作可以合并。
+      for (const id of [...memoryFacts(core, mref, memo).subjects].slice(0, 10)) subjects.add(id);
       // 意图被执行了（对象在这个场合才算，以人为单位，§5.5 第 8 条）。「在这个场合」：在这句话的听众里，或者以前亲自在这里出现过
       //（D134：成员列不全的群里半小时没开口的人照样是这里的人）
       if (mref.kind === 'intention') {
@@ -176,23 +181,24 @@ export function writeTold(core, p, matched) {
         }
       }
     }
+    if (subjects.size) expireSubjectCache(core, [...subjects], p.setting_key);
   });
   if (n) metric(core, 'told.written', n);
   return n;
 }
 
 /** 任何 told_log 写入，都让同一主体在同一受众下的缓存失效（§9.3.3）。 */
-function expireSubjectCache(core, mref, settingKey, memo) {
-  const subjects = [...memoryFacts(core, mref, memo).subjects].slice(0, 10);
-  if (!subjects.length) return;
+function expireSubjectCache(core, subjects, settingKey) {
   const now = core.now();
-  const ph = subjects.map(() => '?').join(',');
-  // 关于同一主体的：事实、人物卡（实体本身）、印象
-  core.store.run(`UPDATE appraisals SET expires_at = ? WHERE cache_key IS NOT NULL AND (expires_at IS NULL OR expires_at > ?) AND setting_key = ? AND (
-                    (memory_kind = 'assertion' AND memory_id IN (SELECT assertion_id FROM assertion_entities WHERE role = 'subject' AND entity_id IN (${ph})))
-                    OR (memory_kind = 'entity' AND memory_id IN (${ph}))
-                    OR (memory_kind = 'impression' AND memory_id IN (SELECT id FROM entity_impressions WHERE entity_id IN (${ph}))))`,
-  now, now, settingKey, ...subjects, ...subjects, ...subjects);
+  // 用 006 已有的部分索引，只访问真正带缓存键的行。JSON 数组是单个绑定参数，
+  // 不随条目数增长为不同的 SQL，也不把不同场合和已到期的记录一起改掉。
+  core.store.run(`WITH people(id) AS (SELECT value FROM json_each(?))
+    UPDATE appraisals INDEXED BY appraisals_cache SET expires_at = ?
+    WHERE cache_key IS NOT NULL AND (expires_at IS NULL OR expires_at > ?) AND setting_key = ? AND (
+      (memory_kind = 'assertion' AND memory_id IN (SELECT assertion_id FROM assertion_entities WHERE role = 'subject' AND entity_id IN people))
+      OR (memory_kind = 'entity' AND memory_id IN people)
+      OR (memory_kind = 'impression' AND memory_id IN (SELECT id FROM entity_impressions WHERE entity_id IN people)))`,
+  JSON.stringify(subjects), now, now, settingKey);
 }
 
 /**
@@ -203,23 +209,21 @@ function expireSubjectCache(core, mref, settingKey, memo) {
  */
 export function matchSync(core, p, cands, memo) {
   const cfg = dcfg(core);
-  const batch = { many: cands.size >= 32 };
-  const uf = features(core, p.text, { settingKey: p.setting_key, memo, batch });
+  const batch = { many: cands.size >= 32, ranges: true, unordered: true };
+  const uf = retellingFeatures(core, p.text, { settingKey: p.setting_key, memo, batch });
   const matched = [];
-  // 以下候选的名字和实体只参与集合交集、覆盖率，不挑第一个命中，不需要激活排序。
-  batch.unordered = true;
+  if (!uf.hasContent) return { uf, matched };
   const texts = cands.size >= 8 ? soft(core, 'told.texts', () => matchTexts(core, cands.values()), null) : null;
-  // 发言没有区分性词、也没提到实体时，两项交集必为空。先只算词元重合，
-  // 达标且要核对覆盖率时再认名字，仍然排除被代词替换的名字词元。
-  const termsOnly = !!texts && !uf.distinct.size && !uf.entities.size;
   for (const [ref, c] of cands) {
     const text = texts?.has(ref) ? texts.get(ref) : memoryFacts(core, c.mref, memo).text;
     if (!text) continue;
-    const mf = features(core, text, { memo, batch, termsOnly });
-    const s = overlapScore(core, uf, mf, { memo });
-    if (s < cfg.told.minOverlap) continue;
-    if (termsOnly && c.verdict !== 'share_vague' && s < cfg.told.minOverlap * 2) addMentions(core, String(text), mf, { memo, batch });
-    const full = c.verdict !== 'share_vague' && (s >= cfg.told.minOverlap * 2 || coverage(uf, mf) >= cfg.told.fullCoverage);
+    const mf = retellingFeatures(core, text, { memo, batch });
+    const s = retellingScore(core, uf, mf, memo);
+    if (s < cfg.told.minOverlap || !s) continue;
+    // 指代未消歧时至多记个大概，不扩张已知范围，也不据此结清意图。
+    const ambiguous = uf.ambiguous || mf.ambiguous;
+    if (ambiguous && c.mref.kind === 'intention') continue;
+    const full = !ambiguous && c.verdict !== 'share_vague' && coverage(uf, mf) >= cfg.told.fullCoverage;
     matched.push({ mref: c.mref, level: full ? 'full' : 'vague', ...(c.byContent ? { byContent: 'sync' } : {}) });
   }
   return { uf, matched };
@@ -297,8 +301,8 @@ export function onSelfUtterance(core, percept) {
     // 比对不上、但有区分性词的：排一个异步的比对（向量 + 全库）。这里拿不到 IDF（同步），只能认出数字和名字；
     // 话有一定长度的也排上，任务里先按 IDF 判一次有没有区分性词，没有就直接结束（不花嵌入）。
     // 同步没对上的意图（短句多半对不上）也排：有待比的意图就排，任务里先比意图（scan=false 时只比意图，原来的全库比对照旧只在上面的条件下做）
-    const scan = !original.length && (uf.distinct.size || uf.entities.size || uf.terms.size >= cfg.told.scanMinTerms);
-    if (scan || pendingIntents.length) {
+    const scan = !original.length && uf.hasContent && (uf.distinct.size || uf.people.size || uf.terms.size >= cfg.told.scanMinTerms);
+    if (scan || (uf.hasContent && pendingIntents.length)) {
       soft(core, 'store.enqueueJob', () => enqueueJob(core.store, {
         kind: JOB_TOLD_SCAN, dedupeKey: hkey(core, 'told-scan', p.id),
         payload: { perceptId: p.id, candidates: [...cands.keys()].slice(0, 100), intentions: pendingIntents, scan: !!scan },
@@ -334,7 +338,9 @@ export async function runToldScan(core, job, opt = {}) {
   const intentIds = (Array.isArray(payload.intentions) ? payload.intentions : []).filter((x) => Number.isSafeInteger(x)).slice(0, OPEN_INTENTIONS_MAX);
   const intentTexts = intentIds.length ? openIntentionTexts(core, intentIds) : new Map();
   const idf = await idfFor(core, [p.text, ...[...intentTexts.values()].flat()], ms.idf);
-  const uf = features(core, p.text, { idf, settingKey: p.setting_key, memo });
+  const batch = { ranges: true, unordered: true };
+  const uf = retellingFeatures(core, p.text, { idf, settingKey: p.setting_key, memo, batch });
+  if (!uf.hasContent) { completeJob(core.store, job.id, () => 0); return { told: 0 }; }
   // 整句向量只取一次（意图和下面的比对共用）；先不取，免得寒暄这类话也花嵌入
   let vec;
   const vecOf = async () => (vec !== undefined ? vec : (vec = await sentenceVector(core, p.text, ms.vector, opt.signal)));
@@ -345,8 +351,8 @@ export async function runToldScan(core, job, opt = {}) {
     completeJob(core.store, job.id, () => { told = writeTold(core, p, list); return told; });
     return { told };
   };
-  // 原有的比对：同步那一步就对上了别的（只为意图排的任务，scan = false）、或者按 IDF 没有区分性词（数字、高 IDF 的词、名字）的寒暄，不比
-  if (payload.scan === false || (!uf.distinct.size && !uf.entities.size)) return finish(intentHits);
+  // 原有的比对：同步那一步就对上了别的（只为意图排的任务，scan = false）、或者除称呼外没有可核对内容的寒暄，不比
+  if (payload.scan === false || (!uf.distinct.size && !uf.people.size)) return finish(intentHits);
   await vecOf();
   const matched = new Map();
   const candRefs = (payload.candidates ?? []).filter((r) => parseRef(r));
@@ -354,7 +360,15 @@ export async function runToldScan(core, job, opt = {}) {
     const stored = await storedVectors(core, candRefs, ms.vector);
     for (const r of candRefs) {
       const c = cosine(vec.vec, stored.get(r));
-      if (c != null && c >= cfg.told.vectorSim) matched.set(r, { mref: parseRef(r), level: 'vague' });
+      if (c == null || c < cfg.told.vectorSim) continue;
+      const mref = parseRef(r);
+      const text = memoryFacts(core, mref, memo).text;
+      if (!text) continue;
+      const mf = retellingFeatures(core, text, { idf, memo, batch });
+      if (mref.kind === 'intention' && (uf.ambiguous || mf.ambiguous)) continue;
+      if (vectorEvidence(uf, mf)) {
+        matched.set(r, { mref, level: 'vague' });
+      }
     }
   }
   if (!matched.size) {
@@ -375,8 +389,10 @@ export async function runToldScan(core, job, opt = {}) {
       if (!m) continue;
       const f = memoryFacts(core, m, memo);
       if (!f.exists || !f.text) continue;
-      const s = overlapScore(core, uf, features(core, f.text, { idf, memo }), { memo });
-      if (s >= cfg.told.minOverlap + (h.dense ? 0 : 1)) matched.set(h.ref, { mref: m, level: 'vague' });
+      const mf = retellingFeatures(core, f.text, { idf, memo, batch });
+      if (m.kind === 'intention' && (uf.ambiguous || mf.ambiguous)) continue;
+      const s = retellingScore(core, uf, mf, memo);
+      if (s && s >= cfg.told.minOverlap + (h.dense ? 0 : 1)) matched.set(h.ref, { mref: m, level: 'vague' });
     }
   }
   // 意图的命中放前面（同一条意图又被全库比对认出来的，writeTold 按（记忆、这句话）只记一次，带着 byContent 的那一份先记）
@@ -406,16 +422,24 @@ async function matchIntentions(core, p, texts, { idf, uf, memo, vecOf, signal })
   const cfg = dcfg(core);
   const minCos = core.config.get().intention?.recheckCos ?? 0.6;
   const hits = new Set();
+  const comparable = new Map();
   for (const [id, list] of texts) {
-    const tf = features(core, list.join('\n'), { idf, memo });
+    // 每段都要有独立内容，不能把同名的向量相似当成已执行。
+    const eligible = list.filter((t) => {
+      const f = retellingFeatures(core, t, { idf, memo });
+      return !uf.ambiguous && !f.ambiguous && vectorEvidence(uf, f);
+    });
+    if (!eligible.length) continue;
+    comparable.set(id, eligible);
+    const tf = retellingFeatures(core, eligible.join('\n'), { idf, memo });
     let shared = 0;
     for (const x of uf.distinct) if (tf.distinct.has(x)) shared += 1;
-    if (shared >= cfg.told.minOverlap) hits.add(id);
+    if (shared >= cfg.told.minOverlap && contentOverlap(uf, tf)) hits.add(id);
   }
-  const rest = [...texts.keys()].filter((id) => !hits.has(id));
+  const rest = [...comparable.keys()].filter((id) => !hits.has(id));
   if (rest.length) {
     const v = await vecOf();
-    const all = [...new Set(rest.flatMap((id) => texts.get(id)))];
+    const all = [...new Set(rest.flatMap((id) => comparable.get(id)))];
     if (v && all.length) {
       const ms = cfg.told.scanMs.vector;
       const q = await raceDeadline(softAsync(core, 'worker.embedQuery', () => core.mods.worker.embedQuery(core, all, { deadlineMs: ms, signal }), null), ms + 20);
@@ -423,7 +447,7 @@ async function matchIntentions(core, p, texts, { idf, uf, memo, vecOf, signal })
       if (r?.vectors?.length === all.length && r.spaceId === v.spaceId) {
         const byText = new Map(all.map((t, i) => [t, r.vectors[i]]));
         for (const id of rest) {
-          if (texts.get(id).some((t) => { const c = cosine(v.vec, byText.get(t)); return c != null && c >= minCos; })) hits.add(id);
+          if (comparable.get(id).some((t) => { const c = cosine(v.vec, byText.get(t)); return c != null && c >= minCos; })) hits.add(id);
         }
       }
     }

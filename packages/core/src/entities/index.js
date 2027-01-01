@@ -36,7 +36,7 @@ export { ENTITY_DEFAULTS } from './params.js';
  * 名字匹配器（Aho-Corasick，零 LLM、亚毫秒级，§5.2、§8.1）。
  * @typedef {object} NameMatcher
  * @property {number} version
- * @property {(text: string, opt: object, batch: object) => {entityId: number, name: string}[]} mentions 同步比对专用，只取名字和 id，默认顺序同 scan。只做集合运算时可传 batch.unordered。
+ * @property {(text: string, opt: object, batch: object) => {entityId: number, name: string, start?: number, end?: number}[]} mentions 同步比对专用，默认顺序同 scan。batch.unordered 省略排序，batch.ranges 附原文区间。
  * @property {(text: string, opt?: {settingKey?: string, anchors?: number[], at?: number}) => {entityId: number, name: string, start: number, end: number, score: number, via?: 'name'|'relation', anchor?: number}[]} scan
  *           同名的几个档案都返回（score 按作用域和激活加权），由融合打分区分。
  *           【补】anchors：可选的锚点（通常是这句话的说话人）——正文里的关系词（数据里学到的「表哥」）挂在紧挨着的名字
@@ -267,7 +267,8 @@ export function nameMatcher(core) {
   /** @type {NameMatcher} */
   const api = Object.freeze({
     version, scan: (text, opt) => scanText(core, built, text, opt ?? {}),
-    mentions: (text, opt, batch) => scanText(core, built, text, opt, batch).map(({ entityId, name }) => ({ entityId, name })),
+    mentions: (text, opt, batch) => scanText(core, built, text, opt, batch).map(
+      ({ entityId, name, start, end }) => batch?.ranges ? { entityId, name, start, end } : { entityId, name }),
   });
   // 事务进行中建的可能含有还没提交的名字：不缓存（回滚了就会过时）
   if (!core.store.inTransaction) st.matcher = { version, cfgKey, api };

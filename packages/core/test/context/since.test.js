@@ -235,3 +235,25 @@ test('有了结果的计划：本周期给过、状态是在那之后才变的�
     assert.deepEqual(candidatesFor(core, { key, people: [owner], since, at: core.now(), sent }), []);
   });
 });
+
+test('D210：成员有多个档案时，回复顺序按本地编号，时间戳取符合条件的最大值', async () => {
+  await withWorld(async ({ core, w }) => {
+    const { owner, ming } = w.ids;
+    const key = w.key(GROUP);
+    const t = core.now() - 5000;
+    const q = { key, people: [owner, ming], at: t + 1000, pool: 8, oneOnOne: false };
+    percept(core, w, { actor: owner, at: t + 100, text: '甲' });
+    percept(core, w, { self: true, at: t + 320, text: '先接前一句' });
+    percept(core, w, { sid: OTHER, actor: owner, at: t + 820, text: '另一个场合' });
+    percept(core, w, { actor: ming, at: t + 180, text: '乙' });
+    percept(core, w, { self: true, at: t + 220, text: '再接后一句' });
+    percept(core, w, { actor: owner, at: t + 400, text: '这次还没有回答' });
+    percept(core, w, { self: true, at: t + 1500, text: '查询截止以后' });
+    assert.deepEqual(sinceOf(core, q), { since: t + 320, herAt: t + 320, hisAt: t + 180 });
+    assert.deepEqual(sinceOf(core, { ...q, pool: 1 }), { since: t + 220, herAt: t + 220, hisAt: t + 180 });
+    assert.deepEqual(sinceOf(core, { ...q, people: [owner], pool: 1 }),
+      { since: t + 100, herAt: null, hisAt: t + 100 });
+    assert.deepEqual(sinceOf(core, { ...q, oneOnOne: true }),
+      { since: t + 220, herAt: t + 220, hisAt: t + 180 });
+  });
+});

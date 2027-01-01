@@ -56,23 +56,25 @@ export function sinceOf(core, { key, people, oneOnOne, at, pool }) {
   const ph = marks(people);
   const sk = marks(SELF_KINDS);
   const hk = marks(HIS_KINDS);
+  // D210：找最后一条按场合和本地序号倒序读，时间只作过滤。
+  // 按时间索引扫完整个场合再按 id 重排会拖住同一进程里其他会话。
   // 她在这里最后一次开口（任何一句）：「眼前还没回的这一串」从它之后算起
-  const lastHer = core.store.get(`SELECT id, at FROM percepts WHERE setting_key = ? AND actor_self = 1 AND kind IN (${sk}) AND at <= ?
+  const lastHer = core.store.get(`SELECT id, at FROM percepts INDEXED BY percepts_setting WHERE setting_key = ? AND actor_self = 1 AND kind IN (${sk}) AND at <= ?
                                    ORDER BY id DESC LIMIT 1`, key, ...SELF_KINDS, at) ?? null;
   let herAt = null;
   if (lastHer) {
     if (oneOnOne) herAt = lastHer.at;
     else {
       // 群里：她接着回他的那一句（她那一句前面最近一条别人亲口说的是他）。一次只看她最近 pool 句
-      const r = core.store.get(`SELECT MAX(s.at) AS at FROM percepts s
-          WHERE s.id IN (SELECT id FROM percepts WHERE setting_key = ? AND actor_self = 1 AND kind IN (${sk}) AND at <= ? ORDER BY id DESC LIMIT ?)
-            AND (SELECT o.actor_entity_id FROM percepts o WHERE o.setting_key = s.setting_key AND o.id < s.id AND o.actor_self = 0 AND o.kind IN (${hk})
+      const r = core.store.get(`SELECT MAX(s.at) AS at FROM percepts s NOT INDEXED
+          WHERE s.id IN (SELECT id FROM percepts INDEXED BY percepts_setting WHERE setting_key = ? AND actor_self = 1 AND kind IN (${sk}) AND at <= ? ORDER BY id DESC LIMIT ?)
+            AND (SELECT o.actor_entity_id FROM percepts o INDEXED BY percepts_setting WHERE o.setting_key = s.setting_key AND o.id < s.id AND o.actor_self = 0 AND o.kind IN (${hk})
                  ORDER BY o.id DESC LIMIT 1) IN (${ph})`, key, ...SELF_KINDS, at, Math.max(1, Math.floor(pool)), ...HIS_KINDS, ...people);
       herAt = Number.isFinite(r?.at) ? r.at : null;
     }
   }
   // 他在这里最后一句：只算她最后一次开口之前的（之后的是这一轮正要回的）；她从没在这里开过口，他说的都还没回
-  const his = lastHer ? core.store.get(`SELECT MAX(at) AS at FROM percepts WHERE setting_key = ? AND actor_self = 0 AND actor_entity_id IN (${ph})
+  const his = lastHer ? core.store.get(`SELECT MAX(at) AS at FROM percepts INDEXED BY percepts_actor WHERE setting_key = ? AND actor_self = 0 AND actor_entity_id IN (${ph})
                                          AND kind IN (${hk}) AND id < ?`, key, ...people, ...HIS_KINDS, lastHer.id) : null;
   const hisAt = Number.isFinite(his?.at) ? his.at : null;
   const since = herAt == null && hisAt == null ? null : Math.max(herAt ?? -Infinity, hisAt ?? -Infinity);

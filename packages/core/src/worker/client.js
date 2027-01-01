@@ -38,6 +38,8 @@ export class ThreadClient {
   #settle(id, value) {
     const p = this.pending.get(id);
     if (!p) return;
+    // 主线程已放弃的检索尽快让出搜索线程，其他群不用排在失效任务后面。
+    if (p.stop && value.timedOut) Atomics.store(p.stop, 0, 1);
     this.pending.delete(id);
     if (p.timer) clearTimeout(p.timer);
     if (p.signal && p.onAbort) p.signal.removeEventListener('abort', p.onAbort);
@@ -65,7 +67,10 @@ export class ThreadClient {
     if (signal?.aborted) return Promise.resolve({ partials: [], timedOut: true, aborted: true });
     const id = ++this.seq;
     return new Promise((resolve) => {
-      const p = { resolve, partials: [], timer: null, signal, onAbort: null };
+      // 每次请求独立的取消位。普通消息必须等同步扫描结束才会被 worker 收到。
+      const stop = op === 'dense' && typeof SharedArrayBuffer === 'function'
+        ? new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)) : null;
+      const p = { resolve, partials: [], timer: null, signal, onAbort: null, stop };
       this.pending.set(id, p);
       if (this.pending.size === 1) this.worker.ref();
       if (Number.isFinite(deadlineAt)) {
@@ -75,7 +80,7 @@ export class ThreadClient {
         p.onAbort = () => this.#settle(id, { partials: p.partials, timedOut: true, aborted: true });
         signal.addEventListener('abort', p.onAbort, { once: true });
       }
-      try { this.worker.postMessage({ id, op, args }, transfer ?? []); } catch (e) {
+      try { this.worker.postMessage({ id, op, args: stop ? { ...args, stop } : args }, transfer ?? []); } catch (e) {
         this.#settle(id, { error: { code: e?.code ?? e?.name ?? 'Error' }, partials: [], timedOut: false });
       }
     });

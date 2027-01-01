@@ -17,7 +17,7 @@ export function features(core, text, opt = {}) {
     for (const w of fallbackTerms(t)) out.terms.add(w);
   }
   if (opt.termsOnly) return out;
-  const names = addMentions(core, t, out, opt);
+  const names = opt.withoutMentions ? [] : addMentions(core, t, out, opt);
   try {
     for (const w of core.mods.lang.distinctiveTerms(core, t, { idf: opt.idf, names, exclude: opt.exclude, minIdf: opt.minIdf, tokens }) ?? []) out.distinct.add(String(w));
   } catch {

@@ -187,19 +187,28 @@ function assertionsIn(q) {
     }
     for (const id of ids) if (!about.has(id)) byId.delete(id);
   }
-  // 场合：来源那条消息所在的场合（没有消息的按来源记的场合）；第一条来源的当这条事实的场合
+  // 只需第一条符合条件的来源。按 sources_owner 的编号顺序查到即停，
+  // 不把同一事实的所有来源搬到主线程。无消息时仍用来源记下的场合。
   const where = new Map();
-  for (const r of rowsByIds(q.db, `SELECT s.owner_id AS id, COALESCE(p.setting_key, s.perceived_in) AS k FROM sources s
-                                    LEFT JOIN percepts p ON p.id = s.percept_id WHERE s.owner_kind = 'assertion' AND s.owner_id IN (?*) ORDER BY s.id`, [...byId.keys()])) {
-    if (!where.has(r.id)) where.set(r.id, []);
-    if (r.k != null) where.get(r.id).push(r.k);
+  const filter = q.settings.size ? ' IN (SELECT value FROM json_each(?))' : ' IS NOT NULL';
+  const settings = JSON.stringify([...q.settings]);
+  const candidates = [...byId.keys()];
+  for (let i = 0; i < candidates.length; i += 500) {
+    const part = JSON.stringify(candidates.slice(i, i + 500));
+    const rows = q.db.all(`SELECT a.value AS id,
+        (SELECT COALESCE(p.setting_key, s.perceived_in)
+           FROM sources s INDEXED BY sources_owner LEFT JOIN percepts p ON p.id = s.percept_id
+          WHERE s.owner_kind = 'assertion' AND s.owner_id = a.value
+            AND COALESCE(p.setting_key, s.perceived_in)${filter}
+          ORDER BY s.id LIMIT 1) AS k
+        FROM json_each(?) a`, ...(q.settings.size ? [settings, part] : [part]));
+    for (const r of rows) if (r.k != null) where.set(r.id, r.k);
   }
   const out = [];
   for (const [id, r] of byId) {
-    const ks = where.get(id) ?? [];
-    if (q.settings.size && !ks.some((k) => q.settings.has(k))) continue;
+    if (q.settings.size && !where.has(id)) continue;
     const end = r.event_start != null ? Math.max(r.t, r.event_end ?? r.t) : r.t;
-    out.push({ ref: `a${id}`, tStart: r.t, tEnd: end, settingKey: (q.settings.size ? ks.find((k) => q.settings.has(k)) : ks[0]) ?? null });
+    out.push({ ref: `a${id}`, tStart: r.t, tEnd: end, settingKey: where.get(id) ?? null });
   }
   return out;
 }

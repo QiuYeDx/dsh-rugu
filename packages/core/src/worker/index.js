@@ -151,7 +151,7 @@ function localEngine(core) {
     }
     return { get: (q, ...a) => store.get(q, ...a), all: (q, ...a) => store.all(q, ...a), exec: (q) => store.exec(q) };
   };
-  s.local = new Engine({ main: open(core.store), vec: open(core.vectors), chunkRows: p.worker.chunkRows, loadBatch: p.worker.loadBatch });
+  s.local = new Engine({ main: open(core.store), vec: open(core.vectors), chunkRows: p.worker.chunkRows, loadBatch: p.worker.loadBatch, coldCacheMiB: p.worker.coldCacheMiB });
   return s.local;
 }
 
@@ -227,7 +227,7 @@ export async function start(core) {
   if (!core.store?.file || core.store.file === ':memory:') return fail('memory-db');
   const vecFile = core.vectors?.file && core.vectors.file !== ':memory:' ? core.vectors.file : null;
   const spaces = core.vectors ? loadableSpaces(core) : [];
-  const base = { mainFile: path.resolve(core.store.file), vecFile, opts: { chunkRows: p.worker.chunkRows, loadBatch: p.worker.loadBatch, busyMs: p.worker.busyMs } };
+  const base = { mainFile: path.resolve(core.store.file), vecFile, opts: { chunkRows: p.worker.chunkRows, loadBatch: p.worker.loadBatch, coldCacheMiB: p.worker.coldCacheMiB, busyMs: p.worker.busyMs } };
   let search;
   let db;
   let ready;
@@ -1469,7 +1469,7 @@ async function coverageOf(core, spaceId) {
 /**
  * 稠密扫描。vectors 是查询向量（1–2 条，每条记忆取较大相似度，§8.1）；只和 spaceId 相同的空间比。超时返回已有结果并标 timedOut。
  * spaceId 不给时用活动空间（伪查询向量来自 storedVectors，它们就在活动空间里）；可疑、退役、不认识的空间一律不查。
- * 记忆层热温层常驻内存，includeCold 时再从磁盘扫冷层；原文层二值常驻、int8 从磁盘取来精排。exclude 是预过滤（记忆引用）。
+ * 记忆层热温层常驻内存，includeCold 时再扫冷层（有界缓存，未驻留部分读磁盘）；原文层二值常驻、int8 从磁盘取来精排。exclude 是预过滤（记忆引用）。
  * 【D153】only（记忆引用的集合，比如 retrieve.scopeOf 的 refs）：只在这些记忆里比；条数 ≤ recall.scope.exactMax 时不走二值粗排、
  * 逐条用存的 int8 精确比，多了照常粗排但只在 only 里；topK、layers、exclude、includeCold 照旧。给了空集合就没有命中。
  * 线程和主线程本地引擎一样（传给线程的是数组）；降级时稠密路照旧是空的。没给 only 和原来一样。
