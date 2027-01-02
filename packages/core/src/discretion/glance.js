@@ -3,7 +3,7 @@
 // （about）、是不是要她做点什么（asks）、一句话的大概（gist）、不带名字数字细节的说法（vague）、是不是改掉了他前面的哪一句（replaces）。
 // 它只让说出口的分寸更准、更快，从不决定她知不知道；唯一的例外是收紧：别人的事、他叮嘱别外传而又没要她做什么（discretion/working.js）。
 //   - 按场合排队。普通多人场合从第一句起短等连发，急需即启动。已有在看的就排着，下一次把排着的一起看（最多 maxLinesPerCall 条）。
-//     全局最多 concurrency 个同时在看，一对一和对她说的先看。
+//     全局最多 concurrency 个同时在看。D214 多人场合有人在等时，不同发言人可以借一个空位，仍然一人一卡。
 //   - 卡片：要看的几行 + 前面 contextLines 行（按条数，不按时间），围栏里是数据；说话人只写「他 / 你 / 其他人A…」，不写名字。
 //     一张卡片只看一个人（他）的话和她回他的话；卡片上有别人写的字（mixed）时输出只能收紧，asks 不算数。
 //   - 代码核对：quote 必须是这一行（或卡片上同一个人的另一行）里的原文，否则不收紧；replaces 只认同一个人、同一场合、更早的一行；
@@ -70,6 +70,8 @@ function G(core) {
   st.glance.urgent ??= new Set();
   st.glance.holds ??= new Map();
   st.glance.claims ??= new Map();
+  st.glance.running ??= new Map();  // 每个场合正在看的卡片。多人场合最多两人，其他场合仍串行。
+  st.glance.enqueued ??= new Map(); // 进程内单调时钟，重排从本次入队计起
   return st.glance;
 }
 function gcfg(core) { return dcfg(core).glance ?? {}; }
@@ -299,9 +301,12 @@ export async function awaitAddressee(core, id, ms, signal = null) {
       const k = [...st.queue.entries()].find(([, q]) => q.has(id))?.[0];
       const at = k != null ? st.waiting.indexOf(k) : -1;
       if (at > 0) { st.waiting.splice(at, 1); st.waiting.unshift(k); }
+      if (k != null && st.inflight.has(k)) next(core);
       const got = await waitUntilReady(st, busy, ms, signal);
-      const done = got.done && !busy();
+      const done = !signal?.aborted && got.done && !busy();
+      const ready = done && !core.store.closed && core.store.get("SELECT 1 AS ok FROM glances WHERE percept_id = ? AND state = 'done'", id);
       metric(core, done ? 'glance.recallWait.done' : 'glance.recallWait.timeout');
+      metric(core, signal?.aborted ? 'glance.focus.cancelled' : ready ? 'glance.focus.ready' : done ? 'glance.focus.unavailable' : 'glance.focus.late');
       return done ? 'done' : 'timeout';
     } finally {
       const remaining = st.claims.get(id) - 1;
@@ -342,7 +347,12 @@ function enqueue(core, key, ids, merge = false) {
   if (!st.queue.has(key)) st.queue.set(key, new Set());
   const q = st.queue.get(key);
   for (const id of ids) if (!st.live.has(id)) q.add(id);
-  if (!q.size || st.inflight.has(key) || st.waiting.includes(key)) return;
+  for (const id of ids) if (q.has(id) && !st.enqueued.has(id)) st.enqueued.set(id, performance.now());
+  if (!q.size || st.waiting.includes(key)) return;
+  if (st.inflight.has(key)) {
+    if (!merge || st.urgent.size) next(core);
+    return;
+  }
   const ms = Math.min(1000, Math.max(0, Math.floor(gcfg(core).groupMergeMs ?? DEFAULTS.discretion.glance.groupMergeMs)));
   if (merge && ms > 0 && !st.hot.has(key) && q.size < (gcfg(core).maxLinesPerCall ?? 12)) {
     // 固定上界，从第一条算。新消息不续时，也不提前占住并发槽位。
@@ -362,8 +372,7 @@ function flushBatch(core, key) {
   clearTimeout(st.holds.get(key));
   st.holds.delete(key);
   if (core.store.closed || core.state.discretion.ctl?.signal.aborted || gcfg(core).enabled === false) {
-    st.queue.delete(key);
-    st.hot.delete(key);
+    dropQueue(st, key);
     wake(st);
     if (!core.store.closed) next(core);
     return;
@@ -371,34 +380,32 @@ function flushBatch(core, key) {
   pump(core, key);
 }
 
-/** 这个场合排着的里面有没有一对一的、对她说的（全局排队时先看）。 */
-function hotKey(core, key) {
-  const st = G(core);
-  return st.hot.has(key);
+function dropQueue(st, key) {
+  for (const id of st.queue.get(key) ?? []) st.enqueued.delete(id);
+  st.queue.delete(key);
+  st.hot.delete(key);
 }
 
 function pump(core, key) {
   const st = G(core);
-  if (st.inflight.has(key)) return;   // 在看：排着的等这一次看完一起看
-  const conc = Math.max(1, Math.floor(gcfg(core).concurrency ?? 2));
-  if (st.active >= conc) {
-    if (!st.waiting.includes(key)) st.waiting.push(key);
-    return;
-  }
-  start(core, key);
+  if (!st.inflight.has(key) && !st.waiting.includes(key)) st.waiting.push(key);
+  next(core);
 }
 
 function next(core) {
   const st = G(core);
-  const conc = Math.max(1, Math.floor(gcfg(core).concurrency ?? 2));
-  while (st.active < conc && st.waiting.length) {
-    // 回想正等着的那一句先看（D158），再是一对一、对她说的。
-    let i = st.urgent.size ? st.waiting.findIndex((k) => !st.inflight.has(k) && [...(st.queue.get(k) ?? [])].some((id) => st.urgent.has(id))) : -1;
-    if (i < 0) i = st.waiting.findIndex((k) => hotKey(core, k) && !st.inflight.has(k));
-    if (i < 0) i = st.waiting.findIndex((k) => !st.inflight.has(k));
-    if (i < 0) break;
-    const [k] = st.waiting.splice(i, 1);
-    if (st.queue.get(k)?.size) start(core, k);
+  const cfg = gcfg(core);
+  const conc = Math.max(1, Math.floor(cfg.concurrency ?? 2));
+  const urgent = (k) => st.urgent.size && [...(st.queue.get(k) ?? [])].some((id) => st.urgent.has(id));
+  // 先给尚未开工、有人等着回想的场合。普通积压不抢第二个位置。
+  while (st.active < conc && !core.store.closed && !core.state.discretion.ctl?.signal.aborted && cfg.enabled !== false) {
+    let i = st.waiting.findIndex(urgent);
+    if (i < 0 && st.urgent.size && spare(core, st, true)) continue;
+    if (i < 0) i = st.waiting.findIndex((k) => st.hot.has(k));
+    if (i < 0 && spare(core, st, false)) continue;
+    if (i < 0 && !st.waiting.length) break;
+    const [key] = st.waiting.splice(Math.max(i, 0), 1);
+    start(core, key, 'normal');
   }
   if (st.active === 0 && !st.waiting.length && ![...st.queue.values()].some((q) => q.size)) {
     const done = st.idle.splice(0);
@@ -406,26 +413,61 @@ function next(core) {
   }
 }
 
-function start(core, key) {
+function spare(core, st, urgent) {
+  if (gcfg(core).spareForFocus === false) return false;
+  for (const [key, cards] of st.running) {
+    if (cards.size !== 1 || !cards.values().next().value.shared) continue;
+    const q = st.queue.get(key);
+    if (!q?.size || !(urgent ? [...st.urgent].some((id) => q.has(id)) : st.hot.has(key))) continue;
+    if (start(core, key, urgent ? 'focus' : 'addressed')) return true;
+  }
+  return false;
+}
+
+function start(core, key, priority) {
   const st = G(core);
-  const q = st.queue.get(key);
-  if (!q?.size || core.store.closed) return;
+  if (!st.queue.get(key)?.size || core.store.closed) return false;
+  let card;
+  try { card = chooseCard(core, key, priority); }
+  catch (e) {
+    // 故障时仅释放进程队列。库内的 pending 可由 ensureGlances 重新排，避免无限空转。
+    warn(core, 'glance.select', { error: errCode(e) });
+    metric(core, 'glance.error');
+    dropQueue(st, key);
+    wake(st);
+    return false;
+  }
+  if (!card) return false;
+  if (!st.running.has(key)) st.running.set(key, new Set());
+  st.running.get(key).add(card);
   st.inflight.add(key);
   st.active += 1;
+  if (priority !== 'normal') metric(core, `glance.spare.${priority}`);
+  const { targets, teller } = card;
   const run = (async () => {
-    try { await runCall(core, key); } catch (e) {
+    try { await look(core, key, targets, teller, selfId(core)); } catch (e) {
       warn(core, 'glance.run', { error: errCode(e) });
       metric(core, 'glance.error');
     }
   })();
   run.finally(() => {
-    st.inflight.delete(key);
+    for (const p of targets) st.live.delete(p.id);
+    const cards = st.running.get(key);
+    cards?.delete(card);
+    if (!cards?.size) {
+      st.running.delete(key);
+      st.inflight.delete(key);
+      if (st.queue.get(key)?.size && !st.waiting.includes(key)) st.waiting.push(key);
+    }
     st.active = Math.max(0, st.active - 1);
-    if (core.store.closed) { st.queue.clear(); st.waiting.length = 0; next(core); wake(st); return; }
-    if (st.queue.get(key)?.size) { if (!st.waiting.includes(key)) st.waiting.unshift(key); }
+    if (core.store.closed || core.state.discretion.ctl?.signal.aborted || gcfg(core).enabled === false) {
+      for (const k of st.queue.keys()) dropQueue(st, k);
+      st.waiting.length = 0;
+    }
     next(core);
     wake(st);
   });
+  return true;
 }
 
 /** 测试和脚本用：等到这一刻起没有在看、也没有排着的第一眼。 */
@@ -441,6 +483,8 @@ export function disposeGlance(core) {
   if (!st) return;
   for (const timer of st.holds?.values() ?? []) clearTimeout(timer);
   st.holds?.clear();
+  st.enqueued?.clear();
+  st.hot.clear();
   st.queue.clear();
   st.waiting.length = 0;
   for (const w of st.waiters ?? []) { try { w.r(); } catch { /* 忽略 */ } }
@@ -454,33 +498,56 @@ const labelOf = (others) => (e) => {
   return others.get(e);
 };
 
-/** 一次看一个人（他）的话和她回他的话。 */
-async function runCall(core, key) {
+/** 挑卡只查排队行的身份和场合。正文仍由 look 读取并清洗。 */
+function chooseCard(core, key, priority) {
   const st = G(core);
-  const cfg = gcfg(core);
   const q = st.queue.get(key);
-  const me = selfId(core);
-  // 排着的按 id，挑这一次看谁：最早排着的那一行的说话人（她自己的行跟着她回的那个人）
   const queued = [...q].sort((a, b) => a - b);
-  const rows = new Map(core.store.all(`SELECT * FROM percepts WHERE id IN (${queued.map(() => '?').join(',')})`, ...queued).map((r) => [r.id, r]));
-  const tellerOf = (p) => (p.actor_self ? previousOther(core, p)?.actor_entity_id ?? null : p.actor_entity_id ?? null);
-  for (const id of queued) if (!rows.has(id)) q.delete(id);
-  const first = queued.find((id) => rows.has(id) && st.urgent.has(id))
-    ?? queued.find((id) => ADDRESSED.has(rows.get(id)?.addressed))
-    ?? queued.find((id) => rows.has(id));
-  if (first == null) return;
-  const teller = tellerOf(rows.get(first));
-  const max = Math.max(1, Math.floor(cfg.maxLinesPerCall ?? 12));
-  const targets = queued.filter((id) => rows.has(id) && tellerOf(rows.get(id)) === teller).slice(0, max);
-  if (!targets.includes(first)) targets[targets.length - 1] = first;
-  for (const id of targets) { q.delete(id); st.live.add(id); }
-  if (![...q].some(id => ADDRESSED.has(rows.get(id)?.addressed))) st.hot.delete(key);
-  if (!q.size) st.queue.delete(key);
-  try {
-    await look(core, key, targets.map((id) => rows.get(id)), teller, me);
-  } finally {
-    for (const id of targets) st.live.delete(id);
+  const rows = new Map();
+  for (let i = 0; i < queued.length; i += 400) {
+    const part = queued.slice(i, i + 400);
+    const found = core.store.all(`SELECT p.id,p.actor_self,p.actor_entity_id,p.snapshot_id,p.addressed,s.exposure_rank
+      FROM percepts p LEFT JOIN setting_snapshots s ON s.id=p.snapshot_id
+      WHERE p.setting_key=? AND p.id IN (${part.map(() => '?').join(',')})`, key, ...part);
+    for (const r of found) rows.set(r.id, r);
   }
+  for (const id of queued) if (!rows.has(id)) { q.delete(id); st.enqueued.delete(id); }
+  if (!q.size) { dropQueue(st, key); wake(st); return null; }
+  const busy = st.running.get(key)?.values().next().value;
+  const groupLine = (p) => !p.actor_self && p.actor_entity_id != null && p.exposure_rank > 0;
+  const usable = (p) => p && (!busy || (groupLine(p) && p.actor_entity_id !== busy.teller));
+  const first = (priority !== 'addressed' ? queued.find(id => st.urgent.has(id) && usable(rows.get(id))) : null)
+    ?? (priority !== 'focus' ? queued.find(id => ADDRESSED.has(rows.get(id)?.addressed) && usable(rows.get(id))) : null)
+    ?? (priority === 'normal' ? queued.find(id => rows.has(id)) : null);
+  if (first == null) return null;
+  // 她的回复归到对应的那个人，不能借空位越过同一个人较早的卡片。
+  const tellerOf = (p) => p.actor_self ? previousOther(core, { id: p.id, setting_key: key })?.actor_entity_id ?? null : p.actor_entity_id ?? null;
+  const teller = tellerOf(rows.get(first));
+  const max = Math.max(1, Math.floor(gcfg(core).maxLinesPerCall ?? 12));
+  const targets = [];
+  for (const id of queued) {
+    const p = rows.get(id);
+    if (p && tellerOf(p) === teller) targets.push(p);
+    if (targets.length >= max) break;
+  }
+  if (!targets.some(p => p.id === first)) targets[targets.length - 1] = rows.get(first);
+  const shared = targets.every(groupLine);
+  if (busy && (!shared || teller === busy.teller)) return null;
+  const now = performance.now();
+  let wait = 0;
+  for (const { id } of targets) {
+    q.delete(id); st.live.add(id);
+    wait += Math.max(0, now - (st.enqueued.get(id) ?? now));
+    st.enqueued.delete(id);
+  }
+  if (![...q].some(id => {
+    const p = rows.get(id);
+    return ADDRESSED.has(p.addressed) || p.actor_self || p.exposure_rank === 0;
+  })) st.hot.delete(key);
+  if (!q.size) st.queue.delete(key);
+  metric(core, 'glance.queue.ms', Math.round(wait));
+  metric(core, 'glance.queue.n', targets.length);
+  return { targets, teller, shared };
 }
 
 async function look(core, key, targets, teller, me) {
@@ -555,13 +622,18 @@ async function look(core, key, targets, teller, me) {
   const ver = promptVersion(core);
   const ts = timeoutSignal(Math.max(500, cfg.timeoutMs ?? DEFAULTS.discretion.glance.timeoutMs), core.state.discretion.ctl?.signal);
   let resp;
+  const portAt = performance.now();
   try {
     resp = await llm.complete({ use: 'glance', system: GLANCE_SYSTEM, messages: [{ role: 'user', content }], maxTokens: Math.max(100, cfg.maxTokens ?? 600), signal: ts.signal });
   } catch (e) {
     warn(core, 'glance.llm', { error: errCode(e) });
     fail('failed');
     return;
-  } finally { ts.done(); }
+  } finally {
+    ts.done();
+    metric(core, 'glance.port.ms', Math.round(performance.now() - portAt));
+    metric(core, 'glance.port.n');
+  }
   if (core.store.closed) return;
   const outs = parseJsonlObjects(resp?.text);
   const byI = new Map(lines.map((l) => [l.i, l]));

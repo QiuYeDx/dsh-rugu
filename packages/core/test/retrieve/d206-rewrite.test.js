@@ -3,6 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { retrieveCore, seedEntity, seedSetting, seedPercept, seedAssertion, DAY, T0 } from './fixtures.js';
+import { getEventListeners } from 'node:events';
+import { withDeadline } from '../../src/retrieve/util.js';
 import { store } from '../../src/retrieve/prefetch.js';
 
 const json = JSON.stringify({ cues: ['青瓷薄釉'], about: ['釉色'], shape: 'point', where: '手作社', time: '上次' });
@@ -200,3 +202,128 @@ for (const [name, options, expected] of [
     if (expected) assert.equal(count(core, 'rewrite.' + expected), 1);
   });
 }
+
+async function until(condition) {
+  const end = performance.now() + 2000;
+  while (!condition() && performance.now() < end) await delay(6);
+  assert(condition());
+}
+
+const burst = { intake: { prefetchDebounceMs: 18 }, recall: { rewrite: { burstWaitMs: 430 } } };
+
+test('D214 自动连发先交原话，改写只花一次预算，前台不用等', async t => {
+  const { core, r, calls, gates, note, notify, ports } = await fixture(t, { config: burst, answer: () => text() });
+  notify(note('上次提到的瓷窑'));
+  const id = note('还记得那种釉吗');
+  notify(id);
+  await until(() => gates.length === 1);
+  const pending = core.state.retrieve.pending.get('S');
+  assert.equal(typeof pending.resume, 'function');
+  const base = await r.recall(core, { settingKey: 'S', focusPerceptId: id, trigger: 'message' }, { mode: 'involuntary', foreground: true, deadlineMs: 500 });
+  assert.equal(base.cues.resolvedFocusId, id);
+  assert.equal(count(core, 'focus.rewrite.pending'), 1);
+  assert.equal(calls.length, 0);
+  const last = note('我是问手作社那种');
+  notify(last);
+  await pending.promise;
+  assert.equal(count(core, 'rewrite.coalesced'), 1);
+  assert.equal(count(core, 'rewrite.admitted'), 0);
+  await until(() => count(core, 'rewrite.applied') === 1);
+  assert.equal(calls.length, 1);
+  assert.equal(ports.budget.used.rewrite, 1);
+  assert.equal(count(core, 'rewrite.cancelled'), 0);
+  assert.equal(count(core, 'rewrite.admitted'), 1);
+  assert.equal(getEventListeners(pending.signal, 'abort').length, 0);
+  assert.match(calls[0].req.messages[0].content, /手作社那种/);
+  assert.equal(r.cached(core, 'S').cues.resolvedFocusId, last);
+  await r.recall(core, { settingKey: 'S', focusPerceptId: last, trigger: 'message' }, { mode: 'involuntary', foreground: true, deadlineMs: 500 });
+  assert.equal(count(core, 'focus.rewrite.ready'), 1);
+});
+
+for (const kind of ['self','dispose','explicit','budget','other']) test(`D214 自动预取等待中 ${kind}，不复用过时焦点或多记预算`, async t => {
+  const { core, r, calls, gates, note, notify, run, ports } = await fixture(t, { config: burst, answer: () => text() });
+  notify(note('那家店'));
+  notify(note('还在吗'));
+  await until(() => gates.length === 1);
+  const job = core.state.retrieve.pending.get('S');
+  assert.equal(calls.length, 0);
+  if (kind === 'self') notify(note('先回答了', { self: true, kind: 'self-utterance' }));
+  if (kind === 'dispose') r.dispose(core);
+  if (kind === 'explicit') await run();
+  if (kind === 'budget') { core.config.update({ budget: { preset: 'saving' } }); job.resume(); }
+  if (kind === 'other') {
+    notify(note('今天下雨呢', { addressed: 'ambient' }));
+    await until(() => gates.length === 2);
+    await run();
+  }
+  await job.promise;
+  const expected = ['explicit','other'].includes(kind) ? 1 : 0;
+  assert.equal(calls.length, expected);
+  assert.equal(ports.budget.used.rewrite ?? 0, expected);
+  assert.equal(getEventListeners(job.signal, 'abort').length, 0);
+  assert.equal(core.state.retrieve.pending.size, 0);
+  if (kind === 'other') {
+    assert.match(calls[0].req.messages[0].content, /还在吗/);
+    assert.doesNotMatch(calls[0].req.messages[0].content, /今天下雨呢/);
+  }
+});
+
+test('D214 底层不理会撤销时立即归还调用方，迟到的异常不泄漏；本地截止另记', async () => {
+  const ac = new AbortController(), pending = later(), start = later();
+  const p = withDeadline((signal) => { start.resolve(signal); return pending.promise; }, 5000, ac.signal);
+  const signal = await start.promise;
+  ac.abort();
+  const r = await p;
+  assert.equal(r.cancelled, true);
+  assert.equal(signal.aborted, true);
+  assert.equal(r.timedOut, false);
+  assert.equal(getEventListeners(ac.signal,'abort').length, 0);
+  pending.reject(new Error('late'));
+  let dispatched = false;
+  await withDeadline(() => { dispatched = true; }, 1000, ac.signal);
+  assert(!dispatched);
+  const [timeout] = await Promise.all([withDeadline(() => new Promise(() => {}), 12), delay(28)]);
+  assert.equal(timeout.timedOut, true);
+  assert(!timeout.cancelled);
+});
+
+test('D214 撤销时停止排后续词法、实体任务，取消不算检索失败或完整降级', { timeout: 4000 }, async t => {
+  const ac = new AbortController(), gate = later(), called = later();
+  let downstream = 0;
+  const downstreamJob = () => { downstream++; return { hits: [] }; };
+  const { core, r, note } = await fixture(t, { mods: { worker: {
+    termStats: () => { called.resolve(); return gate.promise; },
+    lexicalSearch: downstreamJob, pprSearch: downstreamJob,
+  } } });
+  const id = note('那家瓷器工作室呢');
+  const p = r.recall(core, { settingKey: 'S', focusPerceptId: id, trigger: 'message' }, { mode: 'involuntary', deadlineMs: 1400, signal: ac.signal });
+  await called.promise;
+  ac.abort();
+  const result = await p;
+  gate.resolve(new Map());
+  await delay(5);
+  assert.equal(result.cancelled, true);
+  assert.equal(downstream, 0);
+  for (const route of ['lexical','entity']) {
+    assert.equal(count(core, `route.${route}.error`), 0);
+    assert.equal(count(core, `route.${route}.cancelled`), 1);
+  }
+  assert.equal(count(core, 'recall.cancelled'), 1);
+  assert.equal(r.cached(core,'S'), null);
+});
+
+test('D214 真实的单路异常和线程返回的故障保留分类，其他路继续，错误文本不入指标', async t => {
+  const { core, r, note } = await fixture(t, { mods: { worker: {
+    lexicalSearch: () => { throw Object.assign(new Error('private-value'), { code: 'SQLITE_BUSY' }); },
+    pprSearch: () => ({ hits: [], timedOut: false, failure: { code: 'THREAD_DOWN' } }),
+  } } });
+  const id = note('上次的纸鸢');
+  const out = await r.recall(core, { settingKey: 'S', focusPerceptId: id, trigger: 'message' }, { mode: 'involuntary', deadlineMs: 1200 });
+  assert(!out.failed);
+  assert.equal(count(core, 'route.lexical.failure.busy'), 1);
+  assert.equal(count(core, 'route.entity.failure.worker'), 1);
+  assert.equal(count(core, 'route.lexical.error'), 1);
+  assert.equal(count(core, 'route.entity.error'), 1);
+  assert.equal(count(core, 'recall.involuntary'), 1);
+  assert.equal(core.store.get("SELECT count(*) AS n FROM metrics WHERE name LIKE '%private-value%'").n, 0);
+});

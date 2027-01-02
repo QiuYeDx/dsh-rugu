@@ -101,7 +101,7 @@ export function buildCues(core, s) { return buildCuesImpl(core, s); }
  * @param {import('../core-types.js').CoreContext} core
  * @param {{settingKey: string, focusPerceptId?: number|null, sessionId?: string|null, trigger: string}} s
  * @param {{mode: 'involuntary'|'deliberate', query?: string, about?: string, time?: string, where?: string, includeHistory?: boolean,
- *          deadlineMs: number, signal?: AbortSignal, recollect?: boolean}} opt
+ *          deadlineMs: number, signal?: AbortSignal, recollect?: boolean, foreground?: boolean}} opt
  * @returns {Promise<import('../core-types.js').CandidateSet>}
  */
 export async function recall(core, s, opt) {
@@ -115,6 +115,13 @@ export async function recall(core, s, opt) {
     const plain = !opt?.query && !opt?.about && !opt?.time && !opt?.where && !opt?.includeHistory;
     const entry = cacheEntry(core, s.settingKey, s.focusPerceptId);
     const fresh = entry && !entry.stale ? entry : null;
+    if (opt?.foreground && plain && s.trigger === 'message' && Number.isSafeInteger(s.focusPerceptId)) {
+      // 仅表示到本次正式检索开始时的可用性。预评估、工具和最终是否采纳不混进分母。
+      const job = st.pending.get(s.settingKey);
+      const waiting = job?.full && job.focus === s.focusPerceptId && !job.signal.aborted;
+      const state = fresh?.rewrite ? 'ready' : waiting ? 'pending' : fresh?.full ? 'base' : 'miss';
+      metric(core, `retrieve.focus.rewrite.${state}`);
+    }
     // 她自己开启的一轮（idle）沿用缓存、或者干脆不回想，都要「别处也没有新的事」（D132）：原来只看这个场合有没有新消息，
     // 安静了一夜的私聊里她主动开口时，拿到的是昨晚那一刻算好的候选（或者什么都没有），早上在别处发生的事一条都想不起来
     // 完整预取也可能在服务离线时降到 L3。端口恢复后，同一句话也要有一次正常检索的机会。

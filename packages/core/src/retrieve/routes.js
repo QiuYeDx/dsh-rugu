@@ -2,7 +2,7 @@
 //   稠密、词法、图扩散经 worker（只读连接）；时间、在场者近况在主线程（走索引的几条小查询）。
 //   预过滤（隐藏、忘掉、墓碑）在融合之后统一做；这里从不看「这里能不能说」（§8.2）。
 import { listPerceptShards, monthOf, normalizeToken } from '../store/fts.js';
-import { cosine, errKind, log, meanVector, metric, mrefOf, rowsByIds, safe, selfId, wall, withDeadline, sleep } from './util.js';
+import { cosine, routeFailure, meanVector, metric, mrefOf, rowsByIds, safe, selfId, wall, withDeadline, sleep } from './util.js';
 import { activeSpace, denseHealth, embedQueryTracked } from './level.js';
 import { fuse } from './fuse.js';
 import { entitySeeds } from './fan.js';
@@ -24,6 +24,7 @@ import { scopeOf } from './scope.js';
  * @property {boolean} noDense            旁听的便宜预取：不做稠密路（§8.1）
  * @property {{spaceId: string, vectors: Float32Array[], hash: string}|null} queryVectors
  * @property {boolean} embedFailed
+ * @property {Set<string>} [cancelledRoutes]
  * @property {boolean} pseudo
  * @property {Set<string>} exclude
  * @property {Record<string, number>} routeMs
@@ -77,6 +78,7 @@ export async function denseRoute(ctx, pseudoSources) {
     }
   }
   handVectors(ctx, qv ?? null);
+  if (ctx.signal?.aborted) return routeFailure(ctx, 'dense', null, 0, true);
   let vectors = qv?.vectors ?? null;
   let spaceId = qv?.spaceId ?? null;
   let layers = /** @type {('memory'|'raw')[]} */ (['memory', 'raw']);
@@ -164,6 +166,7 @@ export function blendRanks(lists, k, keep) {
 export async function lexicalRoute(ctx) {
   const { core, cues } = ctx;
   const t0 = wall();
+  if (ctx.signal?.aborted) return routeFailure(ctx, 'lexical', null, 0, true);
   const lx = ctx.p.recall.lexical;
   const entityIds = [...new Set([...cues.names.map((n) => n.entityId), ...cues.mentioned])].filter((e) => e !== selfId(core));
   const focusText = [cues.queryTexts.length && cues.queryTexts[0] !== cues.windowText ? cues.queryTexts[0] : null, cues.directedText,
@@ -183,6 +186,7 @@ export async function lexicalRoute(ctx) {
   const live = (cues.window ?? []).map((w) => w.perceptId).filter(Number.isInteger);
   const s = await withDeadline(() => core.mods.worker.termStats(core, all, live.length ? { excludePercepts: live } : undefined),
     Math.max(1, Math.min(remaining(ctx) / 3, 150)), ctx.signal);
+  if (ctx.signal?.aborted || s.cancelled) return routeFailure(ctx, 'lexical', null, wall() - t0, true);
   if (s.value instanceof Map) stats = s.value;
   const classOf = (t) => safe(core, 'termClass', () => core.mods.lang.termClass?.(core, t, { lang: cues.lang }) ?? null, null);
   const { terms, weights } = pickLexicalTerms(tiers, stats, { ...lx, classOf });
@@ -358,7 +362,10 @@ export async function entityRoute(ctx, lexicalP) {
   const { core, cues } = ctx;
   const t0 = wall();
   // 查询匹配到的前 5 条事实的实体：等词法路一小会儿，等不到就不要了
-  const lex = await Promise.race([lexicalP, sleep(Math.max(0, remaining(ctx) * ctx.p.x.entity.factWaitShare)).then(() => null)]);
+  if (ctx.signal?.aborted) return routeFailure(ctx, 'entity', null, 0, true);
+  const wait = await withDeadline(() => lexicalP, Math.max(0, remaining(ctx) * ctx.p.x.entity.factWaitShare), ctx.signal);
+  if (ctx.signal?.aborted || wait.cancelled) return routeFailure(ctx, 'entity', null, wall() - t0, true);
+  const lex = wait.value;
   const factIds = (lex?.hits ?? []).map((h) => mrefOf(h.ref)).filter((m) => m?.kind === 'assertion')
     .slice(0, ctx.p.recall.entity.seedFacts).map((m) => m.id);
   const factEntities = factIds.length ? (safe(core, 'factSeeds', () => rowsByIds(core.store,
@@ -661,11 +668,7 @@ function routeOf(route, r, t0, ctx) {
     metric(ctx.core, `retrieve.route.${route}.timeout`);
     return { route, hits: [], ms, timedOut: true };
   }
-  if (r.error) {
-    metric(ctx.core, `retrieve.route.${route}.error`);
-    log(ctx.core, 'debug', 'retrieve.route.error', { route, error: errKind(r.error) });
-    return { route, hits: [], ms, timedOut: false, failed: true };
-  }
+  if (r.cancelled || r.error || r.value?.failure) return routeFailure(ctx, route, r.error ?? r.value?.failure, ms, r.cancelled);
   const v = r.value ?? {};
   const hits = (Array.isArray(v.hits) ? v.hits : []).filter((h) => h && typeof h.ref === 'string' && Number.isFinite(h.score));
   if (v.timedOut) metric(ctx.core, `retrieve.route.${route}.partial`);

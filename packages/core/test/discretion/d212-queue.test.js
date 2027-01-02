@@ -8,10 +8,10 @@ import { onPercepts, awaitAddressee, waitForGlances, disposeGlance } from '../..
 
 async function fixture(t, config = {}) {
   const calls = [];
-  let fail = false, gate;
+  let fail = false, gate, blocked;
   const llm = new FakeLLM({ fallback: { glance: async req => {
     calls.push(readGlanceCard(req));
-    if (gate) await gate.promise;
+    if (gate && (!blocked || calls.length === blocked)) await gate.promise;
     if (fail) throw Error('simulated');
     return glancer()(req);
   } } });
@@ -32,7 +32,7 @@ async function fixture(t, config = {}) {
   }
   return { calls, core: w.core, idle, send,
     state: row => w.core.mods.discretion.glancesOf(w.core, [row.id]).get(row.id),
-    freeze: () => (gate = Promise.withResolvers()), fail: v => { fail = v; } };
+    freeze: (onlyNext = false) => { blocked = onlyNext ? calls.length + 1 : null; return gate = Promise.withResolvers(); }, fail: v => { fail = v; } };
 }
 
 test('D212 普通连发从首句计时，按发言人分卡片，隐私标注仍逐句核对', async t => {
@@ -128,4 +128,76 @@ test('D212 关闭合并及释放正在等待的批次', async t => {
   await pause(140);
   assert.equal(w.calls.length, 0);
   assert.equal(w.state(row).state, 'pending');
+});
+
+const metric = (w, name) => w.core.store.get('SELECT sum(value) AS n FROM metrics WHERE name=?', 'discretion.glance.' + name)?.n ?? 0;
+
+for (const explicit of [false, true]) test(`D214 同群别人的第一眼卡住，${explicit ? '明确称呼' : '前台焦点'}借用空位，仍然一人一卡`, async t => {
+  const w = await fixture(t, { concurrency: 2, groupMergeMs: 0 });
+  const st = w.core.state.discretion.glance;
+  const gate = w.freeze(true);
+  const older = await w.send('下周要体检，别外传', 'friend', 'to-her');
+  const newer = await w.send('陶杯烧好了吗', 'other', explicit ? 'to-her' : 'ambient');
+  if (!explicit) {
+    assert.equal(w.calls.length, 1);
+    const ready = await awaitAddressee(w.core, newer.id, 600);
+    assert.equal(ready, 'done');
+    assert.equal(metric(w, 'focus.ready'), 1);
+  } else await waitForGlances(w.core, [newer.id], 600);
+  assert.equal(w.calls.length, 2);
+  assert.deepEqual(w.calls.map(x => x.targets.map(t => t.text)), [['下周要体检，别外传'], ['陶杯烧好了吗']]);
+  assert.equal(w.state(newer).state, 'done');
+  assert.equal(w.state(newer).limit, 'none');
+  assert.equal(w.state(older).state, 'pending');
+  assert.equal(metric(w, 'spare.' + (explicit ? 'addressed' : 'focus')), 1);
+  assert.equal(st.active, 1);
+  assert.equal(st.inflight.size, 1);
+  gate.resolve();
+  await w.idle();
+  assert.equal(w.state(older).limit, 'strict');
+  assert(w.state(older).quoteOk);
+  assert.equal(st.active + st.running.size + st.inflight.size + st.live.size + st.queue.size + st.enqueued.size, 0);
+  assert(metric(w, 'port.n') >= 2);
+  assert(metric(w, 'queue.n') >= 2);
+});
+
+for (const kind of ['same', 'single', 'disabled', 'private', 'self']) test(`D214 ${kind} 不越过原卡片，不挤占额外配额`, async t => {
+  const w = await fixture(t, { concurrency: kind === 'single' ? 1 : 2, spareForFocus: kind !== 'disabled', groupMergeMs: 0 });
+  const dm = kind === 'private', room = dm ? 'oneOnOne' : 'smallGroup';
+  const gate = w.freeze(true);
+  const first = await w.send('前一个问题', dm ? 'principal' : 'friend', 'to-her', room);
+  if (kind === 'self') await w.send('她刚说的话', 'her');
+  const now = await w.send('后一个问题', dm ? 'principal' : ['same','self'].includes(kind) ? 'friend' : 'other', 'to-her', room);
+  assert.equal(await awaitAddressee(w.core, now.id, 28), 'timeout');
+  assert.equal(metric(w, 'focus.late'), 1);
+  assert.equal(w.calls.length, 1);
+  assert.equal(w.core.state.discretion.glance.active, 1);
+  gate.resolve();
+  await w.idle();
+  assert.equal(w.state(first).state, 'done');
+  assert.equal(w.state(now).state, 'done');
+  assert.equal(w.calls.length, 2);
+});
+
+test('D214 多场合竞争，共享并发上限；另一个场合腾出空位时及时提拔前台焦点', async t => {
+  const w = await fixture(t, { concurrency: 2, groupMergeMs: 0 });
+  const a = w.freeze();
+  const first = await w.send('要等一等', 'friend', 'to-her');
+  const b = w.freeze();
+  const dm = await w.send('私聊', 'principal', 'to-her', 'oneOnOne');
+  const focused = await w.send('继续', 'other');
+  const result = awaitAddressee(w.core, focused.id, 650);
+  const st = w.core.state.discretion.glance;
+  assert.equal(w.calls.length, 2);
+  assert.equal(st.active, 2);
+  b.resolve();
+  try {
+    assert.equal(await result, 'done');
+    assert.equal(w.calls.length, 3);
+    assert.equal(w.state(first).state, 'pending');
+    assert.equal(w.state(dm).state, 'done');
+    assert.equal(w.state(focused).state, 'done');
+  } finally { a.resolve(); }
+  await w.idle();
+  assert.equal(st.active + st.urgent.size + st.claims.size + st.waiting.length + st.enqueued.size, 0);
 });

@@ -1523,7 +1523,7 @@ export async function denseSearch(core, q, opt = { deadlineMs: 800 }) {
  * @param {import('../core-types.js').CoreContext} core
  * @param {{terms: string[], weights?: number[], tables: string[], limit: number, only?: Iterable<string>}} q
  * @param {{deadlineMs: number, signal?: AbortSignal}} opt
- * @returns {Promise<{hits: Hit[], timedOut: boolean}>}
+ * @returns {Promise<{hits: Hit[], timedOut: boolean, failure?: {code: string}}>}
  */
 export async function lexicalSearch(core, q, opt = { deadlineMs: 800 }) {
   const s = st(core);
@@ -1548,7 +1548,8 @@ export async function lexicalSearch(core, q, opt = { deadlineMs: 800 }) {
     };
     if (q.only != null) args.only = [...q.only];
     const r = await call(core, 'db', 'lexical', args, { deadlineMs: opt?.deadlineMs ?? p.deadlineMs, signal: opt?.signal });
-    if (r.error) { log(core, 'warn', 'worker.lexical.error', { error: r.error.code }); return empty; }
+    if (r.aborted) return empty;
+    if (r.error) { log(core, 'warn', 'worker.lexical.error', { error: r.error.code }); return { ...empty, failure: { code: r.error.code } }; }
     if (r.result) return { hits: r.result.hits.map(({ ref, score }) => ({ ref, score })), timedOut: !!r.result.timedOut };
     const best = new Map();
     for (const h of r.partials.flatMap((x) => x.hits ?? [])) { const o = best.get(h.ref); if (!o || h.score > o.score) best.set(h.ref, { ref: h.ref, score: h.score }); }
@@ -1556,7 +1557,7 @@ export async function lexicalSearch(core, q, opt = { deadlineMs: 800 }) {
     return { hits: [...best.values()].sort((a, b) => b.score - a.score).slice(0, limit), timedOut: true };
   } catch (e) {
     log(core, 'warn', 'worker.lexical.error', { error: errKind(e) });
-    return empty;
+    return { ...empty, failure: { code: errKind(e) } };
   }
 }
 
@@ -1643,7 +1644,7 @@ const idfOf = (N, d) => Math.log(1 + (N - d + 0.5) / (d + 0.5));
  * @param {import('../core-types.js').CoreContext} core
  * @param {{seeds: {entityId: number, weight: number}[], maxHops: number, limit: number}} q
  * @param {{deadlineMs: number, signal?: AbortSignal}} opt
- * @returns {Promise<{hits: Hit[], timedOut: boolean}>}
+ * @returns {Promise<{hits: Hit[], timedOut: boolean, failure?: {code: string}}>}
  */
 export async function pprSearch(core, q, opt = { deadlineMs: 800 }) {
   const s = st(core);
@@ -1661,12 +1662,13 @@ export async function pprSearch(core, q, opt = { deadlineMs: 800 }) {
       maxPushes: Math.max(100, Math.floor(p.ppr.maxPushes * scale)), maxExpand: Math.max(50, Math.floor(p.ppr.maxExpand * scale)),
     };
     const r = await call(core, 'db', 'ppr', args, { deadlineMs: opt?.deadlineMs ?? p.deadlineMs, signal: opt?.signal });
-    if (r.error) { log(core, 'warn', 'worker.ppr.error', { error: r.error.code }); return empty; }
+    if (r.aborted) return empty;
+    if (r.error) { log(core, 'warn', 'worker.ppr.error', { error: r.error.code }); return { ...empty, failure: { code: r.error.code } }; }
     if (!r.result) { metric(core, 'worker.ppr.timeout'); return { hits: [], timedOut: true }; }
     return { hits: r.result.hits, timedOut: !!r.result.timedOut };
   } catch (e) {
     log(core, 'warn', 'worker.ppr.error', { error: errKind(e) });
-    return empty;
+    return { ...empty, failure: { code: errKind(e) } };
   }
 }
 

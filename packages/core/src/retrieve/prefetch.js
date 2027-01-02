@@ -43,7 +43,10 @@ export function onPercepts(core, settingKey, rows) {
     if (!live.length) return;
     const others = live.filter((r) => !r.actor_self && !String(r.kind ?? '').startsWith('self-'));
     const active = st.pending.get(settingKey);
-    if (active && active.key !== latestPerceptOf(core, settingKey)) active.controller.abort();
+    const superseded = active && active.key !== latestPerceptOf(core, settingKey);
+    // 只继承尚未交给模型的完整预取意图，下一轮按新窗口重建线索。已经发出的请求不补发。
+    const held = superseded && active.resume && !active.signal.aborted;
+    if (superseded) active.controller.abort();
     if (!others.length) {
       // 她已经发言时，上一轮还没开始的预取也不必再花一次模型额度。
       const timer = st.timers.get(settingKey);
@@ -53,7 +56,7 @@ export function onPercepts(core, settingKey, rows) {
     // 有人说话就先把查询模型备好（实测问题 #1：模型闲久了被卸掉，第一次加载要好几秒，正好错过这一轮回想的截止）
     try { core.mods.worker.warmQuery(core); } catch { /* 预热不了不影响预取 */ }
     const full = others.some((r) => DIRECTED.has(r.addressed));
-    schedule(core, settingKey, full);
+    schedule(core, settingKey, full || !!held, !!superseded || others.length > 1);
   } catch (e) {
     metric(core, 'retrieve.onPercepts.error');
     log(core, 'warn', 'retrieve.onPercepts.error', { error: errKind(e) });
@@ -61,7 +64,7 @@ export function onPercepts(core, settingKey, rows) {
 }
 
 /** 按场合防抖。等待期间来了对她说的消息，这一次就升级成完整预取。 */
-function schedule(core, settingKey, full) {
+function schedule(core, settingKey, full, burst) {
   const st = core.state.retrieve;
   const prev = st.timers.get(settingKey);
   const wantFull = full || !!prev?.full;
@@ -70,7 +73,10 @@ function schedule(core, settingKey, full) {
   const timer = setTimeout(() => {
     st.timers.delete(settingKey);
     if (st.disposed) return;
-    prefetch(core, settingKey, { full: wantFull }).catch(() => {});
+    // 只给自动连发的付费部分一点余量。完整原话检索及预评估仍在防抖到点时启动。
+    const quietMs = wantFull && (prev || burst) && delay > 0
+      ? Math.min(1000, Math.max(0, Number(params(core).x.rewrite.burstWaitMs ?? 650))) : 0;
+    prefetch(core, settingKey, { full: wantFull }, quietMs).catch(() => {});
   }, delay);
   timer.unref?.();
   st.timers.set(settingKey, { timer, full: wantFull });
@@ -82,7 +88,7 @@ function schedule(core, settingKey, full) {
  * @param {{full: boolean, focusPerceptId?: number|null, signal?: AbortSignal}} opt
  * @returns {Promise<void>}
  */
-export async function prefetch(core, settingKey, opt = { full: false }) {
+export async function prefetch(core, settingKey, opt = { full: false }, quietMs = 0) {
   try {
     const st = core.state.retrieve;
     if (!st || st.disposed || !settingKey || opt.signal?.aborted) return;
@@ -96,6 +102,7 @@ export async function prefetch(core, settingKey, opt = { full: false }) {
     // 相同焦点的同时请求共享一次预取与预算。完整预取可以取代便宜的，反过来不行。
     const active = st.pending.get(settingKey);
     if (same(active) && !active.signal.aborted) {
+      if (opt.full && !quietMs) active.resume?.();
       metric(core, 'retrieve.prefetch.join');
       return await active.promise;
     }
@@ -105,7 +112,7 @@ export async function prefetch(core, settingKey, opt = { full: false }) {
     const controller = new AbortController();
     const signal = opt.signal ? AbortSignal.any([controller.signal, opt.signal]) : controller.signal;
     const job = { key: cues.latestPerceptId, cueHash: cues.hash, focus: cues.resolvedFocusId,
-      full: !!opt.full, ...clock, controller, signal, promise: null };
+      full: !!opt.full, ...clock, controller, signal, quietMs, resume: null, promise: null };
     st.pending.set(settingKey, job);
     try {
       job.promise = prepare(core, settingKey, job, cues, prev);
@@ -132,7 +139,7 @@ async function prepare(core, settingKey, job, cues, prev) {
   const id = { settingKey, focusPerceptId: cues.focusPerceptId, trigger: 'prefetch' };
   const opt = { mode: 'involuntary', deadlineMs: params(core).recall.involuntary.deadlineMs, signal };
   const entry = { key, cueHash, full, at, day, any: latestPerceptAnywhere(core) };
-  const enhanced = full ? rewriteCues(core, cues, signal).catch(() => {
+  const enhanced = full ? rewriteCues(core, cues, job, current).catch(() => {
     metric(core, 'retrieve.rewrite.error');
     return null;
   }) : null;
@@ -251,11 +258,28 @@ export function cachedRewrite(core, settingKey) {
  * D154：回的是一小段 JSON（REWRITE_SYSTEM），宽容解析（parseRewrite）；线索照旧当 rewrites，其余给「读懂问题」。
  * @returns {Promise<RewriteResult|null>}  没做、失败给 null
  */
-async function rewriteCues(core, cues, signal) {
-  const { x, cfg } = params(core);
-  if (!core.ports.llm || !cues.directedText || !cues.window.length || signal?.aborted) return null;
-  if (budgetLimits(cfg).prefetchRewrite === false || x.rewrite.timeoutMs <= 0) return null;
-  if (core.ports.llm.ready?.('rewrite') === false) return null;
+async function rewriteCues(core, cues, job, current) {
+  const { signal } = job;
+  const enabled = () => core.ports.llm && !signal.aborted && budgetLimits(core.config.get()).prefetchRewrite !== false
+    && params(core).x.rewrite.timeoutMs > 0 && core.ports.llm.ready?.('rewrite') !== false;
+  if (!cues.directedText || !cues.window.length || !enabled()) return null;
+  if (job.quietMs > 0) {
+    await new Promise((resolve) => {
+      const timer = setTimeout(resume, job.quietMs);
+      timer.unref?.();
+      function resume() {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', resume);
+        job.resume = null;
+        resolve();
+      }
+      job.resume = resume;
+      signal.addEventListener('abort', resume, { once: true });
+      if (signal.aborted) resume();
+    });
+    if (!current() || !enabled()) { metric(core, 'retrieve.rewrite.coalesced'); return null; }
+  }
+  const { x } = params(core);
   const sanitize = (t) => safe(core, 'sanitize', () => core.mods.intake.sanitizeForPrompt(core, t), null);
   // 同一轮里可能还有旁听消息。只把焦点及之前的窗口发出去，焦点清洗失败绝不能改用另一句。
   const index = cues.window.findIndex((row) => row.perceptId === cues.resolvedFocusId);
@@ -268,6 +292,7 @@ async function rewriteCues(core, cues, signal) {
   const est = Math.ceil((REWRITE_SYSTEM.length + content.length) * 1.2) + x.rewrite.maxTokens;
   const allowed = safe(core, 'budget', () => core.ports.budget.allow('rewrite', est, { sourceKey: cues.settingKey }), false);
   if (!allowed) { metric(core, 'retrieve.rewrite.denied'); return null; }
+  metric(core, 'retrieve.rewrite.admitted');
   safe(core, 'promptVersion', () => registerPromptVersion(core.store, 'rewrite', REWRITE_VER, REWRITE_SYSTEM), null);
   const r = await withDeadline((sig) => core.ports.llm.complete({
     use: 'rewrite', system: REWRITE_SYSTEM, messages: [{ role: 'user', content }], maxTokens: x.rewrite.maxTokens, signal: sig,

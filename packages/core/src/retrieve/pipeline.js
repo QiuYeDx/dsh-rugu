@@ -10,7 +10,7 @@ import { fuse, mmr } from './fuse.js';
 import { hydrate, occTime } from './hydrate.js';
 import { params } from './params.js';
 import { rerankUsable, staticLevel, vectorsCurrent } from './level.js';
-import { clamp, cosine, errKind, log, metric, mrefOf, rowsByIds, safe, selfId, wall, withDeadline } from './util.js';
+import { clamp, cosine, errKind, log, metric, mrefOf, rowsByIds, safe, selfId, wall, withDeadline, routeFailure } from './util.js';
 import { normalizeToken } from '../store/fts.js';
 import { entitySeeds } from './fan.js';
 
@@ -77,7 +77,12 @@ export async function runRecall(core, s, opt, internal = {}) {
   const presP = guard(ctx, 'present', presentRoute(ctx));
   const denseP = guard(ctx, 'dense', denseRoute(ctx, [lexP, entP]));
   const routes = await Promise.all([denseP, lexP, entP, timeP, presP]);
-  ctx.vectorGate.resolve(ctx.pseudo ? null : ctx.queryVectors);
+  ctx.vectorGate.resolve(ctx.pseudo || ctx.signal?.aborted ? null : ctx.queryVectors);
+  const cancelled = () => {
+    metric(core, 'retrieve.recall.cancelled');
+    return { set: emptySet(cues, level0, { routeMs: ctx.routeMs, cancelled: true }), queryVectors: null };
+  };
+  if (ctx.signal?.aborted) return cancelled();
 
   // ── 预过滤（只看能不能访问：隐藏 / 忘掉 / 墓碑；眼前的对话；没被线索点到的档案卡）→ 融合 → 元数据 ──
   // 先过滤再融合：被剔掉的不占各路的名次，也不占 fuseKeep 的名额
@@ -127,11 +132,13 @@ export async function runRecall(core, s, opt, internal = {}) {
   // 那一层的名额就是空的——主人两分钟前在别处定下的游戏规则排在第 40 名，连关口①都到不了。两组各自做 MMR，再按 A 合并。
   const limit = (mode === 'deliberate' ? p.x.maxItems.deliberate : p.x.maxItems.involuntary) * p.x.poolFactor;
   const presentLimit = Math.max(0, Number(p.x.present.maxItems) || 0);
+  if (ctx.signal?.aborted) return cancelled();
   const general = sampled.filter((c) => !viaPresent(c));
   const pool = general.slice(0, limit * 2);
   const presentPool = sampled.filter(viaPresent).slice(0, presentLimit * 2);
   const both = [...pool, ...presentPool];
   const vecs = both.length > 1 && remaining(ctx) > 20 ? await vectorsFor(core, ctx, both.map((c) => c.ref)) : new Map();
+  if (ctx.signal?.aborted) return cancelled();
   const tokens = tokenSets(core, cues.lang, both);
   // 几乎一样的文字（同一种记忆、同一批场合）合并成一条：MMR 只往后排，名额够时两段几乎一样的情节照样都占名额
   const dupJ = Number.isFinite(p.recall.mmrDupJaccard) ? p.recall.mmrDupJaccard : 0.8;
@@ -212,17 +219,15 @@ export function inWindow(core, cues) {
 /** 一路到点还没完成就丢掉（硬截止，§8.8）。 */
 async function guard(ctx, route, promise) {
   const ms = Math.max(1, remaining(ctx) + ctx.p.x.routeReserveMs / 2);
-  const r = await withDeadline(() => promise, ms);
+  // 路由的 Promise 已启动。父请求可能在下一微任务前取消，仍须处理其拒绝。
+  if (ctx.signal) promise.catch(() => {});
+  const r = await withDeadline(() => promise, ms, ctx.signal);
   if (r.timedOut) {
     ctx.routeMs[route] = Math.round(r.ms);
     metric(ctx.core, `retrieve.route.${route}.timeout`);
     return { route, hits: [], ms: r.ms, timedOut: true };
   }
-  if (r.error) {
-    log(ctx.core, 'debug', 'retrieve.route.error', { route, error: errKind(r.error) });
-    metric(ctx.core, `retrieve.route.${route}.error`);
-    return { route, hits: [], ms: r.ms, timedOut: false, failed: true };
-  }
+  if (r.cancelled || r.error) return routeFailure(ctx, route, r.error, r.ms, r.cancelled);
   return r.value;
 }
 

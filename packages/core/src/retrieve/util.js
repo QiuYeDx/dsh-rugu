@@ -37,19 +37,21 @@ export function safe(core, what, fn, fallback) {
  * @param {(signal: AbortSignal) => Promise<T>|T} run
  * @param {number} ms
  * @param {AbortSignal} [parent]
- * @returns {Promise<{value?: T, error?: unknown, timedOut: boolean, ms: number}>}
+ * @returns {Promise<{value?: T, error?: unknown, timedOut: boolean, cancelled?: boolean, ms: number}>}
  */
 export function withDeadline(run, ms, parent) {
   const ac = new AbortController();
   const t0 = wall();
-  const onAbort = () => ac.abort();
-  if (parent) {
-    if (parent.aborted) ac.abort();
-    else parent.addEventListener('abort', onAbort, { once: true });
-  }
-  let timer;
+  // 父调用作废立即交还控制权，即使底层只读任务不响应信号，也继续吸收其迟到结果或拒绝。
+  let timer, onAbort;
   const timeout = new Promise((resolve) => {
-    timer = setTimeout(() => { ac.abort(); resolve({ timedOut: true }); }, Math.max(0, ms));
+    onAbort = () => {
+      resolve({ timedOut: false, cancelled: true, error: abortError() });
+      ac.abort();
+    };
+    if (parent?.aborted) { onAbort(); return; }
+    parent?.addEventListener('abort', onAbort, { once: true });
+    timer = setTimeout(() => { resolve({ timedOut: true }); ac.abort(); }, Math.max(0, ms));
     timer.unref?.();
   });
   const work = Promise.resolve()
@@ -61,6 +63,25 @@ export function withDeadline(run, ms, parent) {
     return { ...r, ms: wall() - t0 };
   });
 }
+/** 一次召回的同一路只记一次放弃。错误按固定类别汇总，不记录消息、路径或任意错误值。 */
+export function routeFailure(ctx, route, error, ms, cancelled = false) {
+  if (cancelled || error?.name === 'AbortError' || ['ABORTED', 'ABORT_ERR'].includes(error?.code)) {
+    ctx.cancelledRoutes ??= new Set();
+    if (!ctx.cancelledRoutes.has(route)) metric(ctx.core, `retrieve.route.${route}.cancelled`);
+    ctx.cancelledRoutes.add(route);
+    return { route, hits: [], ms, timedOut: false, cancelled: true };
+  }
+  const code = errKind(error);
+  const category = ['SQLITE_BUSY', 'SQLITE_LOCKED'].includes(code) ? 'busy'
+    : ['THREAD_DOWN', 'WORKER_INIT', 'START_TIMEOUT', 'ERR_WORKER_NOT_RUNNING'].includes(code) ? 'worker'
+    : ['ERR_SQLITE_ERROR', 'SQLITE_ERROR', 'SQLITE_CORRUPT', 'SQLITE_IOERR'].includes(code) ? 'storage'
+    : ['TypeError', 'RangeError', 'ERR_INVALID_ARG_TYPE'].includes(code) ? 'invalid' : 'other';
+  metric(ctx.core, `retrieve.route.${route}.error`);
+  metric(ctx.core, `retrieve.route.${route}.failure.${category}`);
+  log(ctx.core, 'debug', 'retrieve.route.error', { route, category });
+  return { route, hits: [], ms, timedOut: false, failed: true };
+}
+
 function abortError() {
   const e = new Error('aborted');
   e.name = 'AbortError';
